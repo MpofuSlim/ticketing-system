@@ -11,10 +11,11 @@ import java.time.Duration;
  * V24, TIC-70) and how much one generator run may do.
  *
  * <ul>
- *   <li><b>Off</b> (the default): {@code /events/series} answers 404 and the
+ *   <li><b>Off:</b> {@code /events/series} answers 404 and the
  *       generator does nothing. Existing events are untouched.</li>
- *   <li><b>On:</b> organizers set up series, and the generator makes their
- *       dates inside each series' booking window.</li>
+ *   <li><b>On</b> (the default since 2026-11-30): organizers set up series,
+ *       and the generator makes their dates inside each series' booking
+ *       window.</li>
  * </ul>
  */
 @Component
@@ -25,7 +26,7 @@ public class SeriesPolicy {
     private final int maxDatesPerRun;
     private final Duration runBudget;
 
-    public SeriesPolicy(@Value("${events.series.enabled:false}") boolean enabled,
+    public SeriesPolicy(@Value("${events.series.enabled:true}") boolean enabled,
                         @Value("${events.series.max-dates-per-run:100}") int maxDatesPerRun,
                         @Value("${events.series.run-budget:PT25S}") Duration runBudget) {
         this.enabled = enabled;

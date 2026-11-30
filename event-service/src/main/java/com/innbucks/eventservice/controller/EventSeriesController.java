@@ -51,9 +51,9 @@ import java.util.UUID;
 /**
  * Recurring events (V24, TIC-70). A series is a schedule and a template event;
  * its dates are ordinary events made from the template inside the booking
- * window. Changed after set-up through the edit endpoints (TIC-71). Off by
- * default per cell ({@code EVENTS_SERIES_ENABLED}): every endpoint here is
- * then a 404.
+ * window. Changed after set-up through the edit endpoints (TIC-71). On by
+ * default; a cell that sets {@code EVENTS_SERIES_ENABLED=false} answers 404
+ * on every endpoint here.
  */
 @RestController
 @RequestMapping("/events/series")

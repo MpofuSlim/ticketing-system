@@ -31,3 +31,10 @@ jwt:
 events:
   cache:
     enabled: false
+  # Both switches default to ON in application.yaml. Tests keep them off so a
+  # publish goes live directly and /events/series is a 404; the review and
+  # series tests switch them on themselves.
+  review:
+    required: false
+  series:
+    enabled: false

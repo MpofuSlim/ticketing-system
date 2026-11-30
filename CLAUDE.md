@@ -4085,12 +4085,15 @@ UTC via `MarketTimeZone` before anything reads them; responses stay UTC with the
 
 ## Events go through review behind a switch (event-service V17)
 
-**`EVENTS_REVIEW_REQUIRED` (default `false`) decides whether an organizer's
-publish (`PUT /events/{id}/activate`) puts the event live or submits it for
-staff review.** Owner decisions (2026-11-03): build the review step behind a
-per-cell switch, flip it once the Foundry portal shows "Awaiting approval";
-staff are told about every new event either way; an event approved once is
-never reviewed again.
+**`EVENTS_REVIEW_REQUIRED` (default `true` since 2026-11-30) decides whether
+an organizer's publish (`PUT /events/{id}/activate`) puts the event live or
+submits it for staff review.** Owner decisions (2026-11-03): build the review
+step behind a switch, flip it once the Foundry portal shows "Awaiting
+approval" (it did; on in both ZW cells, then made the code default so no cell
+file carries the key, 2026-11-30); staff are told about every new event either
+way; an event approved once is never reviewed again. A host sets it `false`
+only to switch review off. The test profiles pin it `false`;
+`EventReviewPostgresIT` switches it on.
 
 - **The status is derived, never stored** (`ReviewStatus.of`): `rejected` →
   REJECTED, `approved_at` → APPROVED, `submitted_at` → SUBMITTED, else DRAFT.
@@ -4275,9 +4278,11 @@ of a series" is not built (the schedule and future-dates edits move dates).
 
 **An organizer sets a series up once (`POST /events/series`): a schedule and a
 TEMPLATE event. The generator makes an ordinary event for every start the
-schedule has inside the booking window, each a copy of the template.** Off per
-cell: `EVENTS_SERIES_ENABLED` (default false) makes every `/events/series`
-endpoint a 404 and the generator do nothing.
+schedule has inside the booking window, each a copy of the template.** On by
+default since 2026-11-30 (both ZW cells ran it on first, so no cell file
+carries the key): `EVENTS_SERIES_ENABLED=false` on a host makes every
+`/events/series` endpoint a 404 and the generator do nothing. The test
+profiles pin it `false`; the series ITs switch it on.
 
 - **The template is an event row** (`events.series_state = TEMPLATE`), set up
   with the ordinary endpoints: seat categories, price tiers and add-ons
@@ -4332,8 +4337,9 @@ endpoint a 404 and the generator do nothing.
   TEMPLATE rows, and `ScannerService.upcomingFor` skips anything not READY.
 - Event responses carry `seriesId` and `seriesState`, NON_NULL, so a one-off
   event's JSON is unchanged (cached pages too: `EventSnapshot`).
-- **Deploy order:** seat-service, then event-service (V24 is additive). Switch
-  it on per cell once both run.
+- **Deploy order:** seat-service, then event-service (V24 is additive). Series
+  are on by default, so a new cell needs seat-service's layout copy before its
+  first series date is made.
 
 ## Editing a series (event-service V25, seat-service, TIC-71)
 
