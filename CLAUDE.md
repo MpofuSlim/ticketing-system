@@ -4303,11 +4303,25 @@ for the Cloudflare reason ("Cloudflare blocks `PUT` + multipart").
 - **One change at a time**: the series' `@Version` is checked, then the template
   row is locked (`lockById`) before its old hash is read, so two banner changes
   queue and the second compares against the first's banner.
-- **`PUT .../future-dates` keeps a date's own description the same way**: a
-  date whose description is not the template's description before the edit
-  keeps it (`keptOwn: ["description"]`); its other fields still change, and a
-  date with nothing else to change is `KEPT_OWN`. Title, venue, category and
-  location are not compared: they still reach every date.
+- **`PUT .../future-dates` keeps a date's own title, description, venue,
+  location and category the same way (TIC-124, owner's go 2026-11-30: one rule
+  for every field, so an organizer never has to re-fix a date after a
+  series-wide edit).** A sent field reaches a date only while the date still
+  holds the template's value from BEFORE the edit (`SeriesValues.keptBy`);
+  otherwise the date keeps its own and `keptOwn` names it, in the order title,
+  description, venue, location, category. Its other fields still change; a
+  date with nothing else to change is `KEPT_OWN`.
+  - **Venue and location are one pair**: a date whose venue OR pin differs
+    keeps BOTH whenever either is sent (`keptOwn` names both), so a date is
+    never left with a new venue name on its old pin, or the reverse. Pins
+    compare by latitude and longitude, null and all-null coordinates alike
+    (`sameLocation`).
+  - **A start-time move is unchanged**: it is not a field, and moves every
+    date it reaches.
+  - **A date that kept its venue is not messaged** about a venue change: the
+    event-change notice goes only for what actually changed on the date.
+  - Category is compared as the enum. Before TIC-124 those four fields reached
+    every date whatever the date held.
 - **Known edges, stated:** a date being generated at the very moment of a
   banner change can keep the old banner (it read the template before the
   commit). A change made to the TEMPLATE directly (`POST

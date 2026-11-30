@@ -357,8 +357,12 @@ public class EventSeriesController {
                     stays where it is. Each date keeps its length and its sales window's distance from the start.
                     Everyone booked on a date that MOVED, or whose venue changed, is sent the same message as for a
                     change to one event (activeBookings says how many were booked, when that could be counted).
-                    A date given its own description (PUT /events/{id}) keeps it: keptOwn ["description"] says so,
-                    and a date with nothing else to change is KEPT_OWN. Its other fields still change.""")
+                    A date given its own title, description, venue, location or category (PUT /events/{id}) keeps
+                    it: a sent field reaches a date only while the date still has the series' value from before the
+                    change. keptOwn lists what it kept, in the order title, description, venue, location, category.
+                    Venue and location are one pair: a date with its own venue or its own pin keeps both, so keptOwn
+                    names both. Its other fields still change; a date with nothing else to change is KEPT_OWN, and a
+                    date that kept its venue is not messaged about a venue change.""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Changed",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Moved",
@@ -375,7 +379,10 @@ public class EventSeriesController {
                                           "startDateTime":"2026-12-04T19:30:00+02:00","outcome":"MOVED","activeBookings":3},
                                         {"eventId":"9e8d7c6b-5a49-4382-a716-152433425160",
                                           "startDateTime":"2026-12-04T21:30:00+02:00","outcome":"UPDATED",
-                                          "keptOwn":["description"]}]}}"""))),
+                                          "keptOwn":["description"]},
+                                        {"eventId":"2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091",
+                                          "startDateTime":"2026-12-25T19:30:00+02:00","outcome":"MOVED",
+                                          "activeBookings":12,"keptOwn":["title","venue","location"]}]}}"""))),
             @ApiResponse(responseCode = "400", description = "Nothing to change, or a field is wrong",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Nothing", value = """

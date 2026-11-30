@@ -54,7 +54,7 @@ public class SeriesChangeDTO {
         NO_SUCH_TICKET_TYPE,
         /** A price tier still open on the date is at or above the new price; {@code message} says which. */
         PRICE_REFUSED,
-        /** Unchanged: the date has its own banner or description, so it kept it ({@code keptOwn} says which). */
+        /** Unchanged: the date has its own value of every field sent, so it kept them ({@code keptOwn} says which). */
         KEPT_OWN
     }
 
@@ -84,9 +84,10 @@ public class SeriesChangeDTO {
         @JsonInclude(JsonInclude.Include.NON_NULL)
         private Long activeBookings;
 
-        @Schema(description = "What the date kept of its own instead of taking the series' new value (banner, "
-                + "description), because it was given its own on that date. Absent when it kept nothing.",
-                example = "[\"description\"]")
+        @Schema(description = "What the date kept of its own instead of taking the series' new value, because "
+                + "it was given its own on that date: banner, or any of title, description, venue, location, "
+                + "category (in that order). Venue and location are always kept together. Absent when it kept "
+                + "nothing.", example = "[\"title\", \"venue\", \"location\"]")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         private List<String> keptOwn;
 

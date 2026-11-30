@@ -5,6 +5,7 @@ import com.innbucks.eventservice.client.BookingGateway;
 import com.innbucks.eventservice.client.BookingNotificationGateway;
 import com.innbucks.eventservice.client.SeatLayoutGateway;
 import com.innbucks.eventservice.config.MarketTimeZone;
+import com.innbucks.eventservice.dto.LocationDTO;
 import com.innbucks.eventservice.dto.series.FutureDatesRequestDTO;
 import com.innbucks.eventservice.dto.series.FuturePriceRequestDTO;
 import com.innbucks.eventservice.dto.series.SeriesChangeDTO;
@@ -12,8 +13,10 @@ import com.innbucks.eventservice.dto.series.SeriesChangeDTO.DateChange;
 import com.innbucks.eventservice.dto.series.SeriesChangeDTO.Outcome;
 import com.innbucks.eventservice.dto.series.SeriesScheduleRequestDTO;
 import com.innbucks.eventservice.entity.Event;
+import com.innbucks.eventservice.entity.EventCategory;
 import com.innbucks.eventservice.entity.EventSalesWindowChange;
 import com.innbucks.eventservice.entity.EventSeries;
+import com.innbucks.eventservice.entity.Location;
 import com.innbucks.eventservice.entity.SeriesState;
 import com.innbucks.eventservice.exception.BadRequestException;
 import com.innbucks.eventservice.exception.ConflictException;
@@ -401,6 +404,115 @@ class SeriesEditServiceTest {
 
         assertThat(follows.getDescription()).isEqualTo("Stand-up every Friday.");
         assertThat(row(result, follows).getOutcome()).isEqualTo(Outcome.UPDATED);
+    }
+
+    // ---- Keeping a date's own title, venue, location, category (TIC-124) ------
+
+    @Test
+    void aTitleChange_skipsADateGivenItsOwnTitle() {
+        Event follows = date(utc(4, 17, 0));
+        Event own = date(utc(11, 17, 0));
+        own.setTitle("Christmas Special");
+
+        FutureDatesRequestDTO request = new FutureDatesRequestDTO();
+        request.setTitle("Friday Comedy: Live");
+        SeriesChangeDTO result = service.updateFutureDates(ORGANIZER, false, SERIES, request);
+
+        assertThat(store.get(TEMPLATE).getTitle()).isEqualTo("Friday Comedy: Live");
+        assertThat(follows.getTitle()).isEqualTo("Friday Comedy: Live");
+        assertThat(own.getTitle()).isEqualTo("Christmas Special");
+        assertThat(row(result, follows).getOutcome()).isEqualTo(Outcome.UPDATED);
+        assertThat(row(result, follows).getKeptOwn()).isNull();
+        assertThat(row(result, own).getOutcome()).isEqualTo(Outcome.KEPT_OWN);
+        assertThat(row(result, own).getKeptOwn()).containsExactly("title");
+    }
+
+    @Test
+    void aVenueChange_skipsADateAtItsOwnVenue_keepsItsPin_andMessagesOnlyTheOthers() {
+        Location park = new Location(-17.82, 31.05);
+        store.get(TEMPLATE).setLocation(park);
+        Event follows = date(utc(4, 17, 0));
+        follows.setLocation(new Location(-17.82, 31.05));
+        Event own = date(utc(11, 17, 0));
+        own.setVenue("Rainbow Towers, Harare");
+        own.setLocation(new Location(-17.83, 31.04));
+
+        FutureDatesRequestDTO request = new FutureDatesRequestDTO();
+        request.setVenue("Reps Theatre, Harare");
+        request.setLocation(new LocationDTO(-17.80, 31.06));
+        SeriesChangeDTO result = service.updateFutureDates(ORGANIZER, false, SERIES, request);
+
+        assertThat(follows.getVenue()).isEqualTo("Reps Theatre, Harare");
+        assertThat(follows.getLocation()).isEqualTo(new Location(-17.80, 31.06));
+        assertThat(own.getVenue()).isEqualTo("Rainbow Towers, Harare");
+        assertThat(own.getLocation()).isEqualTo(new Location(-17.83, 31.04));
+        assertThat(row(result, own).getOutcome()).isEqualTo(Outcome.KEPT_OWN);
+        assertThat(row(result, own).getKeptOwn()).containsExactly("venue", "location");
+        verify(notices).notifyEventChange(eq(follows.getEventId()), anyString(), anyString(), isNull(),
+                eq("Reps Theatre, Harare"));
+        verify(notices, never()).notifyEventChange(eq(own.getEventId()), anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void aPinChange_skipsADateWithItsOwnPin_andItsVenueStays() {
+        store.get(TEMPLATE).setLocation(new Location(-17.82, 31.05));
+        Event follows = date(utc(4, 17, 0));
+        follows.setLocation(new Location(-17.82, 31.05));
+        Event ownPin = date(utc(11, 17, 0));
+        ownPin.setLocation(new Location(-17.90, 31.10));
+
+        FutureDatesRequestDTO request = new FutureDatesRequestDTO();
+        request.setLocation(new LocationDTO(-17.80, 31.06));
+        SeriesChangeDTO result = service.updateFutureDates(ORGANIZER, false, SERIES, request);
+
+        assertThat(follows.getLocation()).isEqualTo(new Location(-17.80, 31.06));
+        assertThat(ownPin.getLocation()).isEqualTo(new Location(-17.90, 31.10));
+        assertThat(row(result, ownPin).getOutcome()).isEqualTo(Outcome.KEPT_OWN);
+        assertThat(row(result, ownPin).getKeptOwn()).containsExactly("venue", "location");
+    }
+
+    @Test
+    void aCategoryChange_skipsADateGivenItsOwnCategory() {
+        store.get(TEMPLATE).setCategory(EventCategory.COMEDY);
+        Event follows = date(utc(4, 17, 0));
+        follows.setCategory(EventCategory.COMEDY);
+        Event own = date(utc(11, 17, 0));
+        own.setCategory(EventCategory.CONCERT);
+
+        FutureDatesRequestDTO request = new FutureDatesRequestDTO();
+        request.setCategory(EventCategory.THEATRE);
+        SeriesChangeDTO result = service.updateFutureDates(ORGANIZER, false, SERIES, request);
+
+        assertThat(follows.getCategory()).isEqualTo(EventCategory.THEATRE);
+        assertThat(own.getCategory()).isEqualTo(EventCategory.CONCERT);
+        assertThat(row(result, own).getKeptOwn()).containsExactly("category");
+    }
+
+    @Test
+    void aDateWithItsOwnVenueAndTitle_takesTheFieldsItStillFollows() {
+        Event own = date(utc(4, 17, 0));
+        own.setVenue("Rainbow Towers, Harare");
+        own.setTitle("Christmas Special");
+        own.setDescription(null);
+
+        FutureDatesRequestDTO request = new FutureDatesRequestDTO();
+        request.setTitle("Friday Comedy: Live");
+        request.setVenue("Reps Theatre, Harare");
+        request.setDescription("Stand-up and music.");
+        SeriesChangeDTO result = service.updateFutureDates(ORGANIZER, false, SERIES, request);
+
+        assertThat(own.getTitle()).isEqualTo("Christmas Special");
+        assertThat(own.getVenue()).isEqualTo("Rainbow Towers, Harare");
+        assertThat(own.getDescription()).isEqualTo("Stand-up and music.");
+        assertThat(row(result, own).getOutcome()).isEqualTo(Outcome.UPDATED);
+        assertThat(row(result, own).getKeptOwn()).containsExactly("title", "venue", "location");
+    }
+
+    @Test
+    void aPinWithNoCoordinates_isTheSameAsNoPin() {
+        assertThat(SeriesEditService.sameLocation(null, new Location(null, null))).isTrue();
+        assertThat(SeriesEditService.sameLocation(null, new Location(-17.8, 31.0))).isFalse();
+        assertThat(SeriesEditService.sameLocation(new Location(-17.8, 31.0), new Location(-17.8, 31.0))).isTrue();
     }
 
     private static final byte[] PNG = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3};
