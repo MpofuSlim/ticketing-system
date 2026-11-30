@@ -274,7 +274,7 @@ public final class LayoutValidator {
             for (Map.Entry<String, List<LayoutContent.SeatFlag>> entry : row.seatFlags().entrySet()) {
                 String flagPath = path + ".seatFlags." + entry.getKey();
                 Integer seat = seatNumber(entry.getKey());
-                if (seat == null || !inRow(seat, from, to, step) || removed.contains(seat)) {
+                if (!inRow(seat, from, to, step) || removed.contains(seat)) {
                     errors.add(flagPath, "There is no seat " + entry.getKey() + " in this row.");
                     continue;
                 }

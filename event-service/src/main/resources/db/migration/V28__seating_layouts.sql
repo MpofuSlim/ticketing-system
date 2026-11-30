@@ -98,7 +98,10 @@ CREATE TABLE seating_layout_versions (
            AND standing_capacity >= 0 AND total_capacity >= 0),
     CONSTRAINT chk_seating_layout_versions_image
         CHECK ((image_key IS NULL AND image_width IS NULL AND image_height IS NULL)
-            OR (image_key IS NOT NULL AND image_width > 0 AND image_height > 0)),
+            -- IS NOT NULL spelled out: "image_width > 0" alone is NULL for a
+            -- missing width, and a CHECK that is NULL passes.
+            OR (image_key IS NOT NULL AND image_width IS NOT NULL AND image_height IS NOT NULL
+                AND image_width > 0 AND image_height > 0)),
     -- A rejection always says why.
     CONSTRAINT chk_seating_layout_versions_rejection
         CHECK (status <> 'REJECTED' OR rejection_reason IS NOT NULL)
