@@ -93,6 +93,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PUT, "/events/*/banner").authenticated()
                         .requestMatchers(HttpMethod.DELETE, "/events/*/banner").authenticated()
                         .requestMatchers(HttpMethod.GET, "/events/**").permitAll()
+                        // An APPROVED seating layout version (TIC-35), for anyone: it never
+                        // changes and carries no owner. Exactly this path; every other
+                        // /venues and /seating-layouts call needs a session.
+                        .requestMatchers(HttpMethod.GET, "/seating-layouts/approved/*").permitAll()
                         // Internal: booking-service decrements availability on confirm.
                         .requestMatchers(HttpMethod.PATCH, "/events/*/availability/consume").permitAll()
                         // Internal: booking-service restores availability on reverse of a

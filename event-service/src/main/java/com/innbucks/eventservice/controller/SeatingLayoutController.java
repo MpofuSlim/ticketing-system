@@ -1,0 +1,316 @@
+package com.innbucks.eventservice.controller;
+
+import com.innbucks.eventservice.dto.ApiResult;
+import com.innbucks.eventservice.dto.seating.CopyLayoutRequestDTO;
+import com.innbucks.eventservice.dto.seating.CreateLayoutRequestDTO;
+import com.innbucks.eventservice.dto.seating.LayoutCheckDTO;
+import com.innbucks.eventservice.dto.seating.LayoutContentRequestDTO;
+import com.innbucks.eventservice.dto.seating.LayoutDTO;
+import com.innbucks.eventservice.dto.seating.LayoutVersionDTO;
+import com.innbucks.eventservice.dto.seating.RenameLayoutRequestDTO;
+import com.innbucks.eventservice.dto.seating.SaveDraftRequestDTO;
+import com.innbucks.eventservice.service.SeatingCaller;
+import com.innbucks.eventservice.service.SeatingLayoutService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Duration;
+import java.util.UUID;
+
+/** Seating layouts and their versions (TIC-33, TIC-35). See {@link SeatingLayoutService}. */
+@RestController
+@RequestMapping("/seating-layouts")
+@Validated
+@RequiredArgsConstructor
+@Tag(name = "Seating: layouts", description = "How a venue is set out: sections, rows, seats, tables and gates. "
+        + "A layout has numbered versions; only a DRAFT changes, and an APPROVED version never does.")
+public class SeatingLayoutController {
+
+    private static final String READERS = VenueController.READERS;
+    private static final String WRITERS = VenueController.WRITERS;
+    private static final String MAP_400 = "Every problem with the map, keyed by its place";
+
+    private final SeatingLayoutService layouts;
+
+    @PostMapping
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Create a layout with its first draft",
+            description = """
+                    A new layout on a venue the caller can see, with version 1 as a DRAFT holding `content`.
+                    An organizer's layout is its own, on its own venue or a shared one. A layout created by
+                    SUPER_ADMIN or PRODUCT_MANAGER joins InnBucks' shared catalogue and must be on a shared venue.
+
+                    The map is checked in full: every problem comes back at once, keyed by its place in the body
+                    (`content.sections[0].rows[1].seatTo`). A field the map does not have is refused, never
+                    dropped. Body at most 5 MB.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "201", description = "Created", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"201 CREATED\",\"message\":\"Layout created\",\"data\":"
+                    + SeatingExamples.LAYOUT + "}"))),
+            @ApiResponse(responseCode = "400", description = MAP_400, content = @Content(examples = {
+                    @ExampleObject(name = "Map", value = SeatingExamples.VALIDATION_400),
+                    @ExampleObject(name = "Vehicle", value = """
+                            {"code":"400 BAD_REQUEST","message":"Validation failed",
+                             "data":{"kind":"Vehicle layouts are not available yet."}}"""),
+                    @ExampleObject(name = "Venue", value = """
+                            {"code":"400 BAD_REQUEST","message":"Validation failed",
+                             "data":{"venueId":"Venue not found."}}""")})),
+            @ApiResponse(responseCode = "413", description = "Body over 5 MB", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"413 PAYLOAD_TOO_LARGE","message":"The map is too large. Send at most 5 MB.","data":null}""")))
+    })
+    public ResponseEntity<ApiResult<LayoutDTO>> create(@Valid @RequestBody CreateLayoutRequestDTO request,
+                                                       Authentication authentication) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResult.created("Layout created",
+                layouts.create(SeatingCaller.of(authentication), request)));
+    }
+
+    @PostMapping("/copy")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Copy a version into a new layout of your own",
+            description = """
+                    Copies a version the caller can see (one of its own, or an APPROVED version of InnBucks'
+                    shared catalogue) into a new layout owned by the caller, as version 1, a DRAFT.
+                    `copiedFromVersionId` records where it came from. `venueId` defaults to the source's venue.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "201", description = "Copied", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"201 CREATED\",\"message\":\"Layout copied\",\"data\":"
+                    + SeatingExamples.LAYOUT + "}"))),
+            @ApiResponse(responseCode = "404", description = "A version the caller can't see",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.VERSION_404)))
+    })
+    public ResponseEntity<ApiResult<LayoutDTO>> copy(@Valid @RequestBody CopyLayoutRequestDTO request,
+                                                     Authentication authentication) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResult.created("Layout copied",
+                layouts.copy(SeatingCaller.of(authentication), request)));
+    }
+
+    @PostMapping("/validate")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Check a map without saving it",
+            description = "The same checks as a save. 200 with the map's counts, or one 400 with every problem.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "A valid map", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"200 OK","message":"The map is valid","data":{"sectionCount":2,"seatCount":40,
+                     "unitCount":0,"standingCapacity":500,"totalCapacity":540}}"""))),
+            @ApiResponse(responseCode = "400", description = MAP_400, content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.VALIDATION_400)))
+    })
+    public ResponseEntity<ApiResult<LayoutCheckDTO>> validate(@RequestBody LayoutContentRequestDTO request) {
+        return ResponseEntity.ok(ApiResult.ok("The map is valid", layouts.check(request.getContent())));
+    }
+
+    @GetMapping
+    @PreAuthorize(READERS)
+    @Operation(summary = "List layouts",
+            description = """
+                    An organizer gets its own layouts and InnBucks' shared ones; staff get every layout. Each
+                    carries its newest approved version and its open draft, without the map. On a shared
+                    layout an organizer sees approved versions only. Filter by `venueId`.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "A page of layouts", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Layouts retrieved\",\"data\":{\"content\":["
+                    + SeatingExamples.LAYOUT_IN_LIST + "],\"totalElements\":1,\"totalPages\":1,\"number\":0,"
+                    + "\"size\":20}}")))
+    })
+    public ResponseEntity<ApiResult<Page<LayoutDTO>>> list(
+            @RequestParam(required = false) UUID venueId,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size,
+            Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Layouts retrieved",
+                layouts.list(SeatingCaller.of(authentication), venueId, page, size)));
+    }
+
+    @GetMapping("/{layoutId}")
+    @PreAuthorize(READERS)
+    @Operation(summary = "One layout, with its versions (no maps)")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The layout", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Layout retrieved\",\"data\":"
+                    + SeatingExamples.LAYOUT + "}"))),
+            @ApiResponse(responseCode = "404", description = "Unknown, deleted or another organizer's",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.LAYOUT_404)))
+    })
+    public ResponseEntity<ApiResult<LayoutDTO>> get(@PathVariable UUID layoutId, Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Layout retrieved",
+                layouts.get(SeatingCaller.of(authentication), layoutId)));
+    }
+
+    @PatchMapping("/{layoutId}")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Rename a layout")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Renamed", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Layout renamed\",\"data\":"
+                    + SeatingExamples.LAYOUT + "}"))),
+            @ApiResponse(responseCode = "403", description = "A shared layout, renamed by an organizer",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.SHARED_LAYOUT_403))),
+            @ApiResponse(responseCode = "404", description = "Unknown, deleted or another organizer's",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.LAYOUT_404)))
+    })
+    public ResponseEntity<ApiResult<LayoutDTO>> rename(@PathVariable UUID layoutId,
+                                                       @Valid @RequestBody RenameLayoutRequestDTO request,
+                                                       Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Layout renamed",
+                layouts.rename(SeatingCaller.of(authentication), layoutId, request.getName())));
+    }
+
+    @DeleteMapping("/{layoutId}")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Delete a layout",
+            description = "It leaves every list. Its approved versions stay readable by id, so nothing that uses "
+                    + "one breaks.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Deleted", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Layout deleted\",\"data\":null}"))),
+            @ApiResponse(responseCode = "403", description = "A shared layout, deleted by an organizer",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.SHARED_LAYOUT_403))),
+            @ApiResponse(responseCode = "404", description = "Unknown, deleted or another organizer's",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.LAYOUT_404)))
+    })
+    public ResponseEntity<ApiResult<Void>> delete(@PathVariable UUID layoutId, Authentication authentication) {
+        layouts.delete(SeatingCaller.of(authentication), layoutId);
+        return ResponseEntity.ok(ApiResult.ok("Layout deleted", null));
+    }
+
+    @PostMapping("/{layoutId}/versions")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Start a new draft",
+            description = "From `content` when sent, else a copy of the newest version. Refused while the layout "
+                    + "already has a draft or a version waiting for review.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "201", description = "Started", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"201 CREATED\",\"message\":\"Draft started\",\"data\":"
+                    + SeatingExamples.LAYOUT + "}"))),
+            @ApiResponse(responseCode = "409", description = "A draft or a submitted version is open",
+                    content = @Content(examples = @ExampleObject(value = """
+                            {"code":"409 CONFLICT","message":"This layout already has a draft (version 2). Edit that one.",
+                             "data":{"errorCode":"OPEN_VERSION_EXISTS","number":2,"status":"DRAFT"}}""")))
+    })
+    public ResponseEntity<ApiResult<LayoutDTO>> startDraft(@PathVariable UUID layoutId,
+                                                           @RequestBody(required = false) LayoutContentRequestDTO request,
+                                                           Authentication authentication) {
+        Object content = request == null ? null : request.getContent();
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResult.created("Draft started",
+                layouts.startDraft(SeatingCaller.of(authentication), layoutId, content)));
+    }
+
+    @GetMapping("/{layoutId}/versions/{number}")
+    @PreAuthorize(READERS)
+    @Operation(summary = "One version, with its map",
+            description = "A draft is seen by its owner and InnBucks staff only. Keep `revision` for the save.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The version", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Version retrieved\",\"data\":"
+                    + SeatingExamples.VERSION + "}"))),
+            @ApiResponse(responseCode = "404", description = "Unknown, or a draft the caller can't see",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.VERSION_404)))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> getVersion(@PathVariable UUID layoutId,
+                                                                  @PathVariable int number,
+                                                                  Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Version retrieved",
+                layouts.getVersion(SeatingCaller.of(authentication), layoutId, number)));
+    }
+
+    @PutMapping("/{layoutId}/versions/{number}")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Save a draft",
+            description = """
+                    Replaces the draft's map. Send the `revision` you loaded: if someone saved the draft since,
+                    the save is a 409 and nothing changes. The answer carries the new revision for the next save.
+                    Only a DRAFT can be saved.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Saved", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Draft saved\",\"data\":"
+                    + SeatingExamples.VERSION + "}"))),
+            @ApiResponse(responseCode = "400", description = MAP_400, content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.VALIDATION_400))),
+            @ApiResponse(responseCode = "409", description = "Saved by someone else since, or not a draft",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Changed", value = """
+                                    {"code":"409 CONFLICT","message":"Someone else saved this draft after you opened it. Reload it and make your change again.",
+                                     "data":{"errorCode":"LAYOUT_CHANGED","revision":4}}"""),
+                            @ExampleObject(name = "Not a draft", value = SeatingExamples.NOT_DRAFT_409)}))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> saveDraft(@PathVariable UUID layoutId,
+                                                                 @PathVariable int number,
+                                                                 @Valid @RequestBody SaveDraftRequestDTO request,
+                                                                 Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Draft saved", layouts.saveDraft(SeatingCaller.of(authentication),
+                layoutId, number, request.getRevision(), request.getContent())));
+    }
+
+    @DeleteMapping("/{layoutId}/versions/{number}")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Delete a draft")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Deleted", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Draft deleted\",\"data\":null}"))),
+            @ApiResponse(responseCode = "409", description = "Not a draft", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.NOT_DRAFT_409)))
+    })
+    public ResponseEntity<ApiResult<Void>> deleteDraft(@PathVariable UUID layoutId, @PathVariable int number,
+                                                       Authentication authentication) {
+        layouts.deleteDraft(SeatingCaller.of(authentication), layoutId, number);
+        return ResponseEntity.ok(ApiResult.ok("Draft deleted", null));
+    }
+
+    @GetMapping("/approved/{versionId}")
+    @SecurityRequirements
+    @Operation(summary = "An approved version, for anyone",
+            description = """
+                    No sign-in. An APPROVED version never changes, so the answer is cached for a year
+                    (`Cache-Control: public, max-age=31536000, immutable`) with an `ETag`; send it back as
+                    `If-None-Match` for a 304. It carries nothing that can change (no layout or venue name).
+                    Anything not approved is a 404.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The version", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Version retrieved\",\"data\":"
+                    + SeatingExamples.APPROVED_VERSION + "}"))),
+            @ApiResponse(responseCode = "304", description = "Unchanged since your copy"),
+            @ApiResponse(responseCode = "404", description = "Unknown, or not approved",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.VERSION_404)))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> approved(
+            @Parameter(description = "The version's id") @PathVariable UUID versionId,
+            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) {
+        LayoutVersionDTO version = layouts.approved(versionId);
+        String etag = "\"" + versionId + "\"";
+        CacheControl cache = CacheControl.maxAge(Duration.ofDays(365)).cachePublic().immutable();
+        if (etag.equals(ifNoneMatch)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(cache).build();
+        }
+        return ResponseEntity.ok().eTag(etag).cacheControl(cache).body(ApiResult.ok("Version retrieved", version));
+    }
+}

@@ -476,6 +476,34 @@ spring:
                     redis-rate-limiter.requestedTokens: 1
                     key-resolver: "#{@gatewayKeyResolver}"
 
+            # Venues and seating layouts (TIC-33, TIC-35), in event-service. The same
+            # bearer-keyed limiter as the event route. GET /seating-layouts/approved/{id}
+            # is the one anonymous call: an approved version never changes, so
+            # event-service answers it with a year-long Cache-Control and an ETag.
+            - id: event-venues-route
+              uri: lb://event-service
+              predicates:
+                - Path=/venues/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH_PER_SECOND:50}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST_CAPACITY:100}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@gatewayKeyResolver}"
+
+            - id: event-seating-layouts-route
+              uri: lb://event-service
+              predicates:
+                - Path=/seating-layouts/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH_PER_SECOND:50}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST_CAPACITY:100}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@gatewayKeyResolver}"
+
             - id: seat-service-seat-route
               uri: lb://seat-service
               predicates:
