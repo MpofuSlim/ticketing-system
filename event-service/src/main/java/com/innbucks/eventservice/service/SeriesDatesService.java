@@ -6,6 +6,7 @@ import com.innbucks.eventservice.client.SeatCategoryGateway;
 import com.innbucks.eventservice.config.MarketTimeZone;
 import com.innbucks.eventservice.dto.AvailabilityLevel;
 import com.innbucks.eventservice.dto.EventResponseDTO;
+import com.innbucks.eventservice.dto.SalesStatus;
 import com.innbucks.eventservice.dto.series.SeriesMonthDTO;
 import com.innbucks.eventservice.dto.series.SeriesPublicDateDTO;
 import com.innbucks.eventservice.entity.Event;
@@ -148,7 +149,11 @@ public class SeriesDatesService {
                     .eventId(dto.getEventId())
                     .startDateTime(dto.getStartDateTime())
                     .endDateTime(dto.getEndDateTime())
-                    .salesStatus(dto.getSalesStatus())
+                    // Worked out at this call's own instant, the one the dates were filtered by, so a
+                    // date never reads ENDED in a list that kept it as not ended.
+                    .salesStatus(SalesStatus.of(snapshot.active(), snapshot.rejected(),
+                            snapshot.salesStartDateTime(), snapshot.salesEndDateTime(),
+                            snapshot.endDateTime(), nowUtc))
                     .salesStartDateTime(dto.getSalesStartDateTime())
                     .salesEndDateTime(dto.getSalesEndDateTime())
                     .priceFrom(summary == null ? null : summary.priceFrom())
