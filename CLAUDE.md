@@ -4607,6 +4607,101 @@ date picker (`GET /events/series/{seriesId}/dates`) shows the rest.
   page with no series) and `EventSeriesPostgresIT` (every list, a filter moves
   the card, a date taken down moves it and the count).
 
+## Seating layouts: venues, layouts and frozen versions (event-service V28, TIC-1, TIC-34)
+
+**A venue (a stadium, a theatre) has layouts ("Football", "Concert, north
+stage"), and a layout has numbered versions. A seating plan (TIC-6) is pinned
+to an APPROVED version, and the database never lets an approved version change
+or be deleted.** Owner's go (2026-11-30). This is the seating foundation's
+first slice: model and validation only. No endpoint, no client change, nothing
+visible in production.
+
+- **Decisions this slice rests on (owner, 2026-11-30, compared with seats.io,
+  Ticketmaster and Eventbrite reserved seating):**
+  - **A plan is pinned to the EVENT**, or to a series' template, whose dates
+    copy it as they copy seat categories. A one-off event never becomes a
+    series of one (TIC-6's wording). An event keeps the exact map it sells on
+    because approved versions are frozen.
+  - **booking-service is the one owner of plan and stock** (TIC-6). Layouts
+    live here, in event-service: they change rarely and cache well.
+    seat-service keeps only a display copy for plan events (TIC-38), never a
+    second count. Retiring seat-service is a separate decision.
+  - **Venues first.** `kind` (VENUE / VEHICLE) is in the schema from day one,
+    so the vehicle grid (TIC-74) adds no constraint change. Units sold whole
+    (tables, boxes) are part of the venue model now.
+  - **A layout is owned by an organizer** (`owner_organizer_uuid`, the key
+    every event is owned by), or shared by InnBucks when it is null. TIC-1
+    said "organization", but ticketing owns everything by the organizer's
+    account. If layouts were owned by the organization while events stay owned
+    by the person, the two could disagree about who may use a map. Layouts and
+    events move to organizations together, if that ever happens.
+- **Tables (V28):**
+  - `venues`, with an optional pin. The coordinates come in pairs or not at
+    all.
+  - `seating_layouts`, CHECK `(kind = 'VENUE') = (venue_id IS NOT NULL)`.
+  - `seating_layout_versions`:
+    - the document is `content` (TEXT JSON, like the rest of this service);
+    - its counts are stored beside it (`section_count`, `seat_count`,
+      `unit_count`, `standing_capacity`, `total_capacity`);
+    - the image columns (TIC-2) are all three or none;
+    - the review columns (TIC-12) are there now, so TIC-12 needs no
+      migration, and a REJECTED version always has a reason;
+    - `revision` is the optimistic lock a save will carry (TIC-33).
+- **The freeze is a trigger, not a convention**
+  (`seating_layout_versions_guard`):
+  - An APPROVED row refuses every UPDATE and DELETE.
+  - A SUBMITTED or REJECTED row keeps its content, schema version and image;
+    only its review columns move.
+  - No row ever moves to another layout or number.
+  - **Changing an approved layout means a new DRAFT version.**
+    `uq_seating_layout_versions_open` allows at most one DRAFT or SUBMITTED
+    version per layout, and `nextNumber` numbers it.
+- **The document (`seating/LayoutContent`, schema version 1):**
+  - Gates have a code, a name and an optional position.
+  - Sections have a code, name, type, shape, approved `capacity`, gates and
+    flags (ACCESSIBLE, FAMILY, AWAY_END, RESTRICTED_VIEW).
+  - STANDING sections are a capacity only. SEATED sections have rows. UNITS
+    sections have units sold whole, each with its own capacity.
+  - **Rows are compact**: a label, `seatFrom`..`seatTo`, numbering
+    CONSECUTIVE / ODD / EVEN (theatre sides), `removedSeats`, per-seat
+    `seatFlags` (ACCESSIBLE, PRIORITY, RESTRICTED_VIEW, CREW), and an optional
+    start and end point. The seats between are drawn evenly. A 60,000-seat
+    stadium is a few thousand rows, not 60,000 objects.
+  - Coordinates are fractions of the map image, 0 to 1 from the top left.
+- **Seat keys are stable** (`SeatKeys`): `N1:A:12` for a seat, `VIP:T4` for a
+  unit. They are built from the codes the organizer chose, never from list
+  positions. Codes are unique case-insensitively, so two keys never differ only
+  in case. Codes can't contain `:`. Plans and tickets will name seats by these
+  keys.
+- **Writing a document goes through `SeatingLayoutVersion.setContent`**. It
+  validates the layout, stamps the schema version and takes the counts in one
+  step, so the counts always describe the document. The builder's `content(..)`
+  bypasses all that: it is for tests only. `LayoutContentCodec` refuses unknown
+  properties and trailing tokens, so a misspelt field is an error and is never
+  silently dropped.
+- **Validation (`LayoutValidator`, TIC-34)**
+  - **Shape of the answer:** every problem comes back at once, keyed by its
+    place (`sections[2].rows[0].seatTo`), as one 400 "Validation failed"
+    (`FieldErrorsException`, the bean-validation shape). The list is capped at
+    100, plus a `content` line saying there are more.
+  - **Shapes:** 3 to 200 points, each between 0 and 1.
+  - **Codes:** unique codes, valid row labels, and every gate a section names
+    must exist.
+  - **Numbering:** an ODD or EVEN row starts and ends on its parity. A removed
+    seat or a flagged seat must be in the row, written one way (`"12"`, never
+    `"012"`), and a row keeps at least one seat.
+  - **Capacity:** seats, or units' capacities, never exceed the section's
+    approved capacity.
+  - **Bounds:** at most 500 sections, 300 rows a section, 1,000 seats a row,
+    150,000 seats and 500,000 capacity per layout.
+  - **Not yet checked:** the vehicle rule (seat count = licensed seats) arrives
+    with the grid in TIC-74.
+- Pinned by `LayoutValidatorTest`, and by `SeatingLayoutPostgresIT`: the
+  trigger whoever asks, one open version, the CHECKs, and the venue list being
+  "mine plus InnBucks'".
+- **Deploy:** event-service alone. V28 adds three tables and touches nothing
+  else; the previous image ignores them.
+
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 
 **An organizer can set `salesStartDateTime` on an event: the event is listed
