@@ -13,6 +13,14 @@ updates:
     labels:
       - "dependencies"
       - "java"
+    # Spring Boot minor versions wait for the Spring Cloud train built for them.
+    # Boot 4.2.0 beside Spring Cloud 2025.1 (built for Boot 4.1) dropped
+    # reactor-extra, and api-gateway could not start (#838, 2026-11-30). Move
+    # spring.boot.version and spring.cloud.version together, by hand, in one PR,
+    # and drop this ignore then. Boot patch versions still come through.
+    ignore:
+      - dependency-name: "org.springframework.boot:*"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     commit-message:
       prefix: "deps"
       include: "scope"
