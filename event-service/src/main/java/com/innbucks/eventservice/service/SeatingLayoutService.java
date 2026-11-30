@@ -64,7 +64,7 @@ import java.util.stream.Collectors;
  *       changes, so it can be cached for good.</li>
  * </ul>
  * Vehicle layouts are refused until their seat-grid rules ship (TIC-74).
- * Submit and approve are TIC-12.
+ * Submit and approve are {@link SeatingLayoutReviewService} (TIC-12).
  */
 @Service
 @RequiredArgsConstructor
@@ -219,7 +219,7 @@ public class SeatingLayoutService {
         if (!maySeeVersion(caller, layout, version.getStatus())) {
             throw new NotFoundException(VERSION_NOT_FOUND);
         }
-        return toDto(version, true);
+        return toDto(version, true, caller.staffReader());
     }
 
     /** Saves a draft's map. The revision must be the one the caller loaded. */
@@ -239,7 +239,7 @@ public class SeatingLayoutService {
         }
         version.setContent(checked(LayoutContentCodec.parse(content, "content")));
         SeatingLayoutVersion saved = versions.saveAndFlush(version);
-        return toDto(saved, true);
+        return toDto(saved, true, caller.staffReader());
     }
 
     @Transactional
@@ -273,7 +273,7 @@ public class SeatingLayoutService {
         SeatingLayoutVersion version = versions.findById(versionId)
                 .filter(v -> v.getStatus() == SeatingLayoutVersion.Status.APPROVED)
                 .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
-        return toDto(version, false);
+        return toDto(version, false, false);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -314,7 +314,7 @@ public class SeatingLayoutService {
         }
     }
 
-    private static void requireVenueKind(SeatingLayout.Kind kind) {
+    static void requireVenueKind(SeatingLayout.Kind kind) {
         if (kind == SeatingLayout.Kind.VEHICLE) {
             throw new FieldErrorsException(Map.of("kind", "Vehicle layouts are not available yet."));
         }
@@ -338,7 +338,8 @@ public class SeatingLayoutService {
         return venue;
     }
 
-    private SeatingLayout visible(SeatingCaller caller, UUID layoutId) {
+    /** A layout the caller can see, not deleted, else the 404 a missing one gets. */
+    public SeatingLayout visible(SeatingCaller caller, UUID layoutId) {
         SeatingLayout layout = layouts.findById(layoutId).orElseThrow(() -> new NotFoundException(NOT_FOUND));
         if (layout.getDeletedAt() != null || !caller.maySee(layout.getOwnerOrganizerUuid())) {
             throw new NotFoundException(NOT_FOUND);
@@ -346,7 +347,8 @@ public class SeatingLayoutService {
         return layout;
     }
 
-    private SeatingLayout changeable(SeatingCaller caller, UUID layoutId) {
+    /** A layout the caller can see and change: 404 when hidden, 403 when only visible. */
+    public SeatingLayout changeable(SeatingCaller caller, UUID layoutId) {
         SeatingLayout layout = visible(caller, layoutId);
         if (!caller.mayChange(layout.getOwnerOrganizerUuid())) {
             throw new ForbiddenException("Only InnBucks can change a shared layout. Copy it to make your own.");
@@ -400,7 +402,7 @@ public class SeatingLayoutService {
         List<SeatingLayoutVersionRow> seen = rows.stream()
                 .filter(r -> unapproved || r.status() == SeatingLayoutVersion.Status.APPROVED)
                 .toList();
-        Function<SeatingLayoutVersionRow, LayoutVersionSummaryDTO> summary = SeatingLayoutService::summary;
+        Function<SeatingLayoutVersionRow, LayoutVersionSummaryDTO> summary = r -> summary(r, caller.staffReader());
         return LayoutDTO.builder()
                 .layoutId(layout.getLayoutId())
                 .kind(layout.getKind())
@@ -422,7 +424,7 @@ public class SeatingLayoutService {
                 .build();
     }
 
-    private static LayoutVersionSummaryDTO summary(SeatingLayoutVersionRow r) {
+    private static LayoutVersionSummaryDTO summary(SeatingLayoutVersionRow r, boolean staff) {
         return LayoutVersionSummaryDTO.builder()
                 .versionId(r.versionId())
                 .number(r.number())
@@ -434,15 +436,32 @@ public class SeatingLayoutService {
                 .standingCapacity(r.standingCapacity())
                 .totalCapacity(r.totalCapacity())
                 .submittedAt(r.submittedAt())
+                .submittedBy(staff ? r.submittedBy() : null)
                 .decidedAt(r.decidedAt())
+                .decidedBy(decidedBy(r.decidedAt(), r.decidedBy(), staff))
                 .rejectionReason(r.rejectionReason())
                 .createdAt(r.createdAt())
                 .updatedAt(r.updatedAt())
                 .build();
     }
 
-    /** {@code withWorkFields}: revision and review fields, for owners and staff; off on the public read. */
-    private static LayoutVersionDTO toDto(SeatingLayoutVersion v, boolean withWorkFields) {
+    /**
+     * Who decided, as a caller may see it: staff see the staff member, everyone
+     * else "InnBucks" (an organizer never learns which staff account decided,
+     * as for event review and price history).
+     */
+    static String decidedBy(java.time.LocalDateTime decidedAt, String decidedBy, boolean staff) {
+        if (decidedAt == null) {
+            return null;
+        }
+        return staff && decidedBy != null ? decidedBy : "InnBucks";
+    }
+
+    /**
+     * {@code withWorkFields}: revision and review fields, for owners and staff;
+     * off on the public read. {@code staff}: who submitted and decided, by name.
+     */
+    static LayoutVersionDTO toDto(SeatingLayoutVersion v, boolean withWorkFields, boolean staff) {
         return LayoutVersionDTO.builder()
                 .layoutId(v.getLayoutId())
                 .versionId(v.getVersionId())
@@ -455,7 +474,10 @@ public class SeatingLayoutService {
                 .unitCount(v.getUnitCount())
                 .standingCapacity(v.getStandingCapacity())
                 .totalCapacity(v.getTotalCapacity())
+                .submittedAt(withWorkFields ? v.getSubmittedAt() : null)
+                .submittedBy(withWorkFields && staff ? v.getSubmittedBy() : null)
                 .decidedAt(v.getDecidedAt())
+                .decidedBy(withWorkFields ? decidedBy(v.getDecidedAt(), v.getDecidedBy(), staff) : null)
                 .rejectionReason(withWorkFields ? v.getRejectionReason() : null)
                 .createdAt(withWorkFields ? v.getCreatedAt() : null)
                 .updatedAt(withWorkFields ? v.getUpdatedAt() : null)

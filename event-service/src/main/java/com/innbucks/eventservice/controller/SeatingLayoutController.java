@@ -7,9 +7,13 @@ import com.innbucks.eventservice.dto.seating.LayoutCheckDTO;
 import com.innbucks.eventservice.dto.seating.LayoutContentRequestDTO;
 import com.innbucks.eventservice.dto.seating.LayoutDTO;
 import com.innbucks.eventservice.dto.seating.LayoutVersionDTO;
+import com.innbucks.eventservice.dto.seating.RejectVersionRequestDTO;
 import com.innbucks.eventservice.dto.seating.RenameLayoutRequestDTO;
+import com.innbucks.eventservice.dto.seating.ReviewQueueItemDTO;
 import com.innbucks.eventservice.dto.seating.SaveDraftRequestDTO;
+import com.innbucks.eventservice.dto.seating.SubmitVersionRequestDTO;
 import com.innbucks.eventservice.service.SeatingCaller;
+import com.innbucks.eventservice.service.SeatingLayoutReviewService;
 import com.innbucks.eventservice.service.SeatingLayoutService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -56,9 +60,14 @@ public class SeatingLayoutController {
 
     private static final String READERS = VenueController.READERS;
     private static final String WRITERS = VenueController.WRITERS;
+    /** Who decides a review (TIC-12): never PRODUCT_OFFICER (read-only), never an organizer. */
+    private static final String REVIEWERS = "hasAnyRole('SUPER_ADMIN','PRODUCT_MANAGER')";
+    /** Who reads the review queue. */
+    private static final String STAFF_READERS = "hasAnyRole('SUPER_ADMIN','PRODUCT_OFFICER','PRODUCT_MANAGER')";
     private static final String MAP_400 = "Every problem with the map, keyed by its place";
 
     private final SeatingLayoutService layouts;
+    private final SeatingLayoutReviewService review;
 
     @PostMapping
     @PreAuthorize(WRITERS)
@@ -284,6 +293,147 @@ public class SeatingLayoutController {
                                                        Authentication authentication) {
         layouts.deleteDraft(SeatingCaller.of(authentication), layoutId, number);
         return ResponseEntity.ok(ApiResult.ok("Draft deleted", null));
+    }
+
+    // ------------------------------------------------------------ review (TIC-12)
+
+    @PostMapping("/{layoutId}/versions/{number}/submit")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Send a draft for review",
+            description = """
+                    The layout's owner (or InnBucks, for a shared layout) sends a DRAFT to InnBucks for review.
+                    Send the `revision` you last loaded or saved: if someone saved the draft since, it is a 409
+                    and nothing is sent. The map is checked again. Once SUBMITTED the version can't be edited
+                    and no new draft can be started until it is decided or withdrawn. InnBucks staff are told
+                    (bell and email).""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Submitted", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Sent for review\",\"data\":"
+                    + SeatingExamples.SUBMITTED_VERSION + "}"))),
+            @ApiResponse(responseCode = "400", description = MAP_400 + ", or no revision",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Map", value = SeatingExamples.VALIDATION_400),
+                            @ExampleObject(name = "Revision", value = """
+                                    {"code":"400 BAD_REQUEST","message":"Validation failed",
+                                     "data":{"revision":"Send the revision you loaded."}}""")})),
+            @ApiResponse(responseCode = "403", description = "A shared layout, for an organizer",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.SHARED_LAYOUT_403))),
+            @ApiResponse(responseCode = "404", description = "Unknown, or a layout the caller can't see",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.LAYOUT_404))),
+            @ApiResponse(responseCode = "409", description = "Saved by someone else since, or not a draft",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Changed", value = """
+                                    {"code":"409 CONFLICT","message":"Someone else saved this draft after you opened it. Reload it and check it before sending it for review.",
+                                     "data":{"errorCode":"LAYOUT_CHANGED","revision":4}}"""),
+                            @ExampleObject(name = "Not a draft", value = """
+                                    {"code":"409 CONFLICT","message":"Only a draft can be sent for review.",
+                                     "data":{"errorCode":"VERSION_NOT_DRAFT","status":"SUBMITTED"}}""")}))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> submit(@PathVariable UUID layoutId, @PathVariable int number,
+                                                              @Valid @RequestBody SubmitVersionRequestDTO request,
+                                                              Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Sent for review",
+                review.submit(SeatingCaller.of(authentication), layoutId, number, request.getRevision())));
+    }
+
+    @PostMapping("/{layoutId}/versions/{number}/withdraw")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Take a submitted version back to a draft",
+            description = "The owner withdraws a version waiting for review, to change it. It becomes a DRAFT "
+                    + "again and can be edited and sent again. Nobody is told.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Withdrawn", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Withdrawn from review\",\"data\":"
+                    + SeatingExamples.VERSION + "}"))),
+            @ApiResponse(responseCode = "409", description = "Not waiting for review", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"409 CONFLICT","message":"Only a version waiting for review can be withdrawn.",
+                     "data":{"errorCode":"VERSION_NOT_SUBMITTED","status":"APPROVED"}}""")))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> withdraw(@PathVariable UUID layoutId,
+                                                                @PathVariable int number,
+                                                                Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Withdrawn from review",
+                review.withdraw(SeatingCaller.of(authentication), layoutId, number)));
+    }
+
+    @PostMapping("/{layoutId}/versions/{number}/approve")
+    @PreAuthorize(REVIEWERS)
+    @Operation(summary = "Approve a submitted version",
+            description = """
+                    SUPER_ADMIN or PRODUCT_MANAGER. The version becomes APPROVED and never changes again: it is
+                    public by its id and can be used for an event's seating plan. Who approved is recorded on
+                    the version (`decidedBy`, shown to staff only). The organizer is told.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Approved", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Layout approved\",\"data\":"
+                    + SeatingExamples.APPROVED_VERSION_STAFF + "}"))),
+            @ApiResponse(responseCode = "403", description = "Not SUPER_ADMIN or PRODUCT_MANAGER",
+                    content = @Content(examples = @ExampleObject(value = """
+                            {"code":"403 FORBIDDEN","message":"Forbidden - you do not have the required role (SUPER_ADMIN or PRODUCT_MANAGER)",
+                             "data":null}"""))),
+            @ApiResponse(responseCode = "404", description = "Unknown layout or version",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.VERSION_404))),
+            @ApiResponse(responseCode = "409", description = "Not waiting for review (already decided, or "
+                    + "withdrawn)", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.NOT_SUBMITTED_409)))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> approve(@PathVariable UUID layoutId,
+                                                               @PathVariable int number,
+                                                               Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Layout approved",
+                review.approve(SeatingCaller.of(authentication), layoutId, number)));
+    }
+
+    @PostMapping("/{layoutId}/versions/{number}/reject")
+    @PreAuthorize(REVIEWERS)
+    @Operation(summary = "Reject a submitted version, saying why",
+            description = """
+                    SUPER_ADMIN or PRODUCT_MANAGER. `reason` is required: it is kept on the version and sent to
+                    the organizer. A rejected version never changes again; to try again the owner starts a new
+                    draft (it copies the newest version), changes it and sends it again.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Rejected", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Layout rejected\",\"data\":"
+                    + SeatingExamples.REJECTED_VERSION_STAFF + "}"))),
+            @ApiResponse(responseCode = "400", description = "No reason", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"400 BAD_REQUEST","message":"Validation failed",
+                     "data":{"reason":"Say why it is rejected."}}"""))),
+            @ApiResponse(responseCode = "403", description = "Not SUPER_ADMIN or PRODUCT_MANAGER",
+                    content = @Content(examples = @ExampleObject(value = """
+                            {"code":"403 FORBIDDEN","message":"Forbidden - you do not have the required role (SUPER_ADMIN or PRODUCT_MANAGER)",
+                             "data":null}"""))),
+            @ApiResponse(responseCode = "409", description = "Not waiting for review", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"409 CONFLICT","message":"Only a version waiting for review can be rejected.",
+                     "data":{"errorCode":"VERSION_NOT_SUBMITTED","status":"REJECTED"}}""")))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> reject(@PathVariable UUID layoutId,
+                                                              @PathVariable int number,
+                                                              @Valid @RequestBody RejectVersionRequestDTO request,
+                                                              Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Layout rejected",
+                review.reject(SeatingCaller.of(authentication), layoutId, number, request.getReason())));
+    }
+
+    @GetMapping("/review-queue")
+    @PreAuthorize(STAFF_READERS)
+    @Operation(summary = "Versions waiting for review",
+            description = "InnBucks staff. Every SUBMITTED version of a layout that is not deleted, oldest "
+                    + "submission first, without the map. Open one with GET .../versions/{number}.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "A page of versions", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Review queue retrieved\",\"data\":"
+                    + "{\"content\":[" + SeatingExamples.QUEUE_ITEM + "],\"totalElements\":1,\"totalPages\":1,"
+                    + "\"number\":0,\"size\":20}}")))
+    })
+    public ResponseEntity<ApiResult<Page<ReviewQueueItemDTO>>> reviewQueue(
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size,
+            Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Review queue retrieved",
+                review.queue(SeatingCaller.of(authentication), page, size)));
     }
 
     @GetMapping("/approved/{versionId}")

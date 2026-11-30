@@ -4762,12 +4762,63 @@ layout until TIC-6. That switch belongs on TIC-6.
   versions stay readable there.
 - **Lists never load a map:** `findRowsByLayoutIds` projects every version
   column except `content` into `SeatingLayoutVersionRow`.
-- **Not built yet:** submit and approve (TIC-12; until then nothing reaches
-  APPROVED), map images (TIC-2), refusing to delete a layout an event's plan
-  uses (TIC-6).
+- **Not built yet:** map images (TIC-2), refusing to delete a layout an
+  event's plan uses (TIC-6). Review is the next section.
 - Pinned by `SeatingLayoutServiceTest`, `SeatingCallerTest`,
   `LayoutContentCodecParseTest`, `LayoutBodySizeFilterTest` and
   `SeatingLayoutApiPostgresIT` (real security chain and Postgres).
+
+## Seating layout review: submit, approve, reject (event-service V29, TIC-12)
+
+**A layout version reaches APPROVED only through review: its owner submits a
+DRAFT, and SUPER_ADMIN or PRODUCT_MANAGER approve it or reject it with a
+reason.** `SeatingLayoutReviewService`, endpoints under
+`/seating-layouts/{layoutId}/versions/{n}/` plus `GET /seating-layouts/review-queue`.
+Owner's go (2026-11-30). No switch: nothing sells on a layout until TIC-6.
+
+- **Submit** (`.../submit`, `{revision}`): the owner, or a staff writer for a
+  shared layout or anyone's (`SeatingCaller.mayChange`). The revision must be
+  the one the caller last saw (409 `LAYOUT_CHANGED`), so what is reviewed is
+  what they looked at; the map is checked again. SUBMITTED means no edit and
+  no new draft (the V28 one-open-version index).
+- **Withdraw** (`.../withdraw`): the owner takes a SUBMITTED version back to a
+  DRAFT. Nobody is told.
+- **Approve / reject** (`.../approve`, `.../reject {reason}`): SUPER_ADMIN and
+  PRODUCT_MANAGER only (`REVIEWERS`; never PRODUCT_OFFICER, never an
+  organizer). Only a SUBMITTED version (409 `VERSION_NOT_SUBMITTED`). The
+  reason is required, stripped of markup, at most 1000. A rejected version
+  stays as history; the owner starts a new draft (it copies the newest
+  version) and submits again. Submitter and approver may be the same staff
+  member (owner decision: no two-person rule; both names are recorded).
+- **Every change locks the version row first** (`lockByLayoutIdAndNumber`),
+  so two reviewers, or a decision and a withdraw, queue and the second sees
+  the first. Each runs in a `TransactionTemplate` phase; the notices go after
+  the commit, best-effort.
+- **The record is the row, and the database keeps it** (event-service has no
+  audit log). `submitted_by` / `decided_by` hold the token's name (an email for
+  staff); V29's trigger refuses any change or delete of an APPROVED or
+  REJECTED row, any delete but a DRAFT's, and any status move but
+  DRAFT->SUBMITTED, SUBMITTED->DRAFT and SUBMITTED->APPROVED/REJECTED.
+  Inserts are unchecked (the service always inserts a DRAFT).
+- **Who decided is staff-only.** Staff get `submittedBy` and `decidedBy`; an
+  organizer gets `decidedBy: "InnBucks"` and no `submittedBy`; the public
+  approved read gets neither (`SeatingLayoutService.decidedBy` / `toDto`).
+- **Notices:** a submission goes to the event-review staff as
+  `SEATING_LAYOUT_SUBMITTED` (user-service's `StaffNotificationService.AUDIENCES`,
+  same roles as event review), bell and email, linking
+  `/ticketing/seating-layouts/{layoutId}/versions/{n}`. A decision goes to the
+  layout's organizer (`SEATING_LAYOUT_APPROVED` / `_REJECTED`, with the
+  reason) through the ordinary internal notify. A shared layout tells nobody.
+- **The queue** lists SUBMITTED versions of layouts not deleted, oldest first,
+  without the map (`findReviewQueue`, index `idx_seating_layout_versions_submitted`),
+  with venue and organizer names (best-effort).
+- **Deploy order:** user-service, then event-service. The other way round,
+  staff notices about submissions are refused (400), logged and dropped until
+  user-service knows the type; nothing else breaks. Rollback is clean.
+- Pinned by `SeatingLayoutReviewServiceTest`, the layout cases in
+  `StaffNotificationGatewayContractTest` and
+  `OrganizerNotificationGatewayContractTest`, `SeatingLayoutPostgresIT`
+  (the trigger) and `SeatingLayoutApiPostgresIT` (the whole flow).
 
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 

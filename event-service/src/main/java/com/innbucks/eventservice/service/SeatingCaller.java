@@ -26,7 +26,14 @@ import java.util.stream.Collectors;
  * No new permission (owner decision, 2026-11-30): event-service authorizes on
  * these role names, like publish, series and review.
  */
-public record SeatingCaller(UUID organizerUuid, boolean staffReader, boolean staffWriter) {
+public record SeatingCaller(UUID organizerUuid, boolean staffReader, boolean staffWriter, String actor) {
+
+    /** Longest name recorded as who submitted or decided (the column is 255). */
+    static final int ACTOR_MAX = 254;
+
+    public SeatingCaller(UUID organizerUuid, boolean staffReader, boolean staffWriter) {
+        this(organizerUuid, staffReader, staffWriter, null);
+    }
 
     public static SeatingCaller of(Authentication authentication) {
         Set<String> roles = authentication == null ? Set.of() : authentication.getAuthorities().stream()
@@ -34,7 +41,17 @@ public record SeatingCaller(UUID organizerUuid, boolean staffReader, boolean sta
         boolean writer = roles.contains("ROLE_SUPER_ADMIN") || roles.contains("ROLE_PRODUCT_MANAGER");
         UUID organizer = roles.contains("ROLE_EVENT_ORGANIZER") ? AuthenticatedCaller.organizerUuid(authentication)
                 : null;
-        return new SeatingCaller(organizer, AuthenticatedCaller.isPlatformStaff(authentication), writer);
+        return new SeatingCaller(organizer, AuthenticatedCaller.isPlatformStaff(authentication), writer,
+                actorOf(authentication));
+    }
+
+    /** Who is acting, for {@code submitted_by} / {@code decided_by}: the token's name (an email for staff). */
+    private static String actorOf(Authentication authentication) {
+        if (authentication == null || authentication.getName() == null || authentication.getName().isBlank()) {
+            return null;
+        }
+        String name = authentication.getName().trim();
+        return name.length() <= ACTOR_MAX ? name : name.substring(0, ACTOR_MAX);
     }
 
     /** May see something owned by {@code owner} (null = InnBucks' shared catalogue). */

@@ -137,6 +137,39 @@ class SeatingLayoutPostgresIT extends PostgresIntegrationTestBase {
     }
 
     @Test
+    void review_movesOnlyForward_andADecisionIsFinal() {
+        SeatingLayoutVersion version = draft(layout());
+        UUID id = version.getVersionId();
+
+        // A draft is never decided without being submitted, and only a draft is deleted.
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_layout_versions SET status = 'APPROVED' WHERE version_id = ?",
+                id))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("can't go from DRAFT to APPROVED");
+        jdbc.update("UPDATE seating_layout_versions SET status = 'SUBMITTED' WHERE version_id = ?", id);
+        assertThatThrownBy(() -> jdbc.update("DELETE FROM seating_layout_versions WHERE version_id = ?", id))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("Only a draft seating layout version can be deleted");
+        // Withdraw and submit again are allowed.
+        assertThat(jdbc.update("UPDATE seating_layout_versions SET status = 'DRAFT' WHERE version_id = ?", id))
+                .isEqualTo(1);
+        jdbc.update("UPDATE seating_layout_versions SET status = 'SUBMITTED' WHERE version_id = ?", id);
+
+        jdbc.update("UPDATE seating_layout_versions SET status = 'REJECTED', rejection_reason = 'Gate 3 is missing',"
+                + " decided_by = 'reviewer@innbucks.co.zw', decided_at = now() WHERE version_id = ?", id);
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_layout_versions SET decided_by = 'someone' WHERE version_id = ?",
+                id))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("A rejected seating layout version can never change");
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_layout_versions SET status = 'SUBMITTED' WHERE version_id = ?",
+                id))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("DELETE FROM seating_layout_versions WHERE version_id = ?", id))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("A rejected seating layout version can never change");
+    }
+
+    @Test
     void aLayout_hasOneVersionBeingWorkedOn_atATime() {
         SeatingLayout layout = layout();
         draft(layout);

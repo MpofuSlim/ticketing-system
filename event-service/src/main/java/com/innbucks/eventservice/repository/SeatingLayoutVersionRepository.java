@@ -2,6 +2,8 @@ package com.innbucks.eventservice.repository;
 
 import com.innbucks.eventservice.entity.SeatingLayoutVersion;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -37,6 +39,22 @@ public interface SeatingLayoutVersionRepository extends JpaRepository<SeatingLay
     Optional<SeatingLayoutVersion> lockByLayoutIdAndNumber(@Param("layoutId") UUID layoutId,
                                                            @Param("number") int number);
 
+    /**
+     * The versions waiting for review (TIC-12), oldest submission first, with
+     * their layout, WITHOUT the map. A deleted layout's are left out.
+     */
+    @Query(value = "SELECT new com.innbucks.eventservice.repository.SeatingReviewRow("
+            + "v.versionId, v.layoutId, v.number, v.sectionCount, v.seatCount, v.unitCount, v.standingCapacity,"
+            + " v.totalCapacity, v.submittedAt, v.submittedBy, l.name, l.kind, l.venueId, l.ownerOrganizerUuid)"
+            + " FROM SeatingLayoutVersion v, SeatingLayout l WHERE l.layoutId = v.layoutId"
+            + " AND l.deletedAt IS NULL"
+            + " AND v.status = com.innbucks.eventservice.entity.SeatingLayoutVersion.Status.SUBMITTED"
+            + " ORDER BY v.submittedAt, v.versionId",
+            countQuery = "SELECT COUNT(v) FROM SeatingLayoutVersion v, SeatingLayout l WHERE l.layoutId = v.layoutId"
+                    + " AND l.deletedAt IS NULL"
+                    + " AND v.status = com.innbucks.eventservice.entity.SeatingLayoutVersion.Status.SUBMITTED")
+    Page<SeatingReviewRow> findReviewQueue(Pageable pageable);
+
     /** The next number for a new version of this layout. */
     @Query("SELECT COALESCE(MAX(v.number), 0) + 1 FROM SeatingLayoutVersion v WHERE v.layoutId = :layoutId")
     int nextNumber(@Param("layoutId") UUID layoutId);
@@ -47,8 +65,8 @@ public interface SeatingLayoutVersionRepository extends JpaRepository<SeatingLay
      */
     @Query("SELECT new com.innbucks.eventservice.repository.SeatingLayoutVersionRow("
             + "v.versionId, v.layoutId, v.number, v.status, v.revision, v.schemaVersion, v.sectionCount,"
-            + " v.seatCount, v.unitCount, v.standingCapacity, v.totalCapacity, v.submittedAt, v.decidedAt,"
-            + " v.rejectionReason, v.createdAt, v.updatedAt)"
+            + " v.seatCount, v.unitCount, v.standingCapacity, v.totalCapacity, v.submittedAt, v.submittedBy,"
+            + " v.decidedAt, v.decidedBy, v.rejectionReason, v.createdAt, v.updatedAt)"
             + " FROM SeatingLayoutVersion v WHERE v.layoutId IN :layoutIds ORDER BY v.layoutId, v.number DESC")
     List<SeatingLayoutVersionRow> findRowsByLayoutIds(@Param("layoutIds") Collection<UUID> layoutIds);
 }

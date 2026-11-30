@@ -191,9 +191,11 @@ class SeatingLayoutApiPostgresIT extends PostgresIntegrationTestBase {
         String versionId = created.get("openVersion").get("versionId").asText();
 
         mvc.perform(get("/seating-layouts/approved/" + versionId)).andExpect(status().isNotFound());
-        // Approval itself is TIC-12; the database lets a draft become APPROVED.
-        jdbc.update("UPDATE seating_layout_versions SET status = 'APPROVED', decided_at = now() "
-                + "WHERE version_id = ?", UUID.fromString(versionId));
+        mvc.perform(post("/seating-layouts/" + layoutId + "/versions/1/submit").with(staff())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":0}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/seating-layouts/" + layoutId + "/versions/1/approve").with(staff()))
+                .andExpect(status().isOk());
 
         MvcResult result = mvc.perform(get("/seating-layouts/approved/" + versionId))
                 .andExpect(status().isOk())
@@ -253,5 +255,116 @@ class SeatingLayoutApiPostgresIT extends PostgresIntegrationTestBase {
         mvc.perform(delete("/seating-layouts/" + layoutId).with(me())).andExpect(status().isOk());
         mvc.perform(delete("/venues/" + venueId).with(me())).andExpect(status().isOk());
         mvc.perform(get("/venues/" + venueId).with(me())).andExpect(status().isNotFound());
+    }
+
+    private static RequestPostProcessor officer() {
+        return as(null, "PRODUCT_OFFICER");
+    }
+
+    private String submit(RequestPostProcessor who, String layoutId, int number, long revision) throws Exception {
+        return mvc.perform(post("/seating-layouts/" + layoutId + "/versions/" + number + "/submit").with(who)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":" + revision + "}"))
+                .andReturn().getResponse().getContentAsString();
+    }
+
+    @Test
+    void review_submitWithdrawRejectThenApprove_andOnlyStaffDecide() throws Exception {
+        String venueId = venue(me(), "Review venue " + tag);
+        String layoutId = layout(me(), venueId, "Review " + tag).get("layoutId").asText();
+        String base = "/seating-layouts/" + layoutId + "/versions/1";
+
+        // A stale revision sends nothing.
+        mvc.perform(post(base + "/submit").with(me()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":99}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("LAYOUT_CHANGED"))
+                .andExpect(jsonPath("$.data.revision").value(0));
+        mvc.perform(post(base + "/submit").with(me()).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.revision").value("Send the revision you loaded."));
+        // Only the owner (or InnBucks) submits.
+        mvc.perform(post(base + "/submit").with(them()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
+                .andExpect(status().isNotFound());
+
+        JsonNode submitted = JSON.readTree(submit(me(), layoutId, 1, 0)).get("data");
+        assertThat(submitted.get("status").asText()).isEqualTo("SUBMITTED");
+        assertThat(submitted.has("submittedAt")).isTrue();
+        assertThat(submitted.has("submittedBy")).isFalse();
+
+        // Waiting: no edit, no new draft, no second submit.
+        mvc.perform(put(base).with(me()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":" + submitted.get("revision").asLong() + ",\"content\":"
+                                + JSON.writeValueAsString(LayoutFixtures.stadium()) + "}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("VERSION_NOT_DRAFT"));
+        mvc.perform(post("/seating-layouts/" + layoutId + "/versions").with(me()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("OPEN_VERSION_EXISTS"));
+
+        // Staff see it in the queue; an organizer can't, and only SUPER_ADMIN or PRODUCT_MANAGER decide.
+        mvc.perform(get("/seating-layouts/review-queue").with(officer()).param("size", "100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[?(@.layoutId=='" + layoutId + "')].number").value(1))
+                .andExpect(jsonPath("$.data.content[?(@.layoutId=='" + layoutId + "')].submittedBy")
+                        .value("someone@example.com"));
+        mvc.perform(get("/seating-layouts/review-queue").with(me())).andExpect(status().isForbidden());
+        mvc.perform(post(base + "/approve").with(me())).andExpect(status().isForbidden());
+        mvc.perform(post(base + "/approve").with(officer())).andExpect(status().isForbidden());
+
+        // The owner withdraws it, fixes nothing, and sends it again.
+        JsonNode withdrawn = data(mvc.perform(post(base + "/withdraw").with(me()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DRAFT")).andReturn());
+        JSON.readTree(submit(me(), layoutId, 1, withdrawn.get("revision").asLong()));
+
+        // A rejection needs a reason; the organizer sees it, and "InnBucks" as who decided.
+        mvc.perform(post(base + "/reject").with(staff()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"  \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.reason").exists());
+        mvc.perform(post(base + "/reject").with(staff()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Gate 3 is missing.\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.decidedBy").value("someone@example.com"));
+        mvc.perform(get(base).with(me()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.rejectionReason").value("Gate 3 is missing."))
+                .andExpect(jsonPath("$.data.decidedBy").value("InnBucks"))
+                .andExpect(jsonPath("$.data.submittedBy").doesNotExist());
+        // Decided once: never again.
+        mvc.perform(post(base + "/approve").with(staff()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("VERSION_NOT_SUBMITTED"))
+                .andExpect(jsonPath("$.data.status").value("REJECTED"));
+        mvc.perform(post(base + "/withdraw").with(me())).andExpect(status().isConflict());
+        mvc.perform(get("/seating-layouts/review-queue").with(officer()).param("size", "100"))
+                .andExpect(jsonPath("$.data.content[?(@.layoutId=='" + layoutId + "')]").isEmpty());
+
+        // Try again: a new draft copies the rejected one; approve it.
+        mvc.perform(post("/seating-layouts/" + layoutId + "/versions").with(me()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.openVersion.number").value(2));
+        JsonNode second = JSON.readTree(submit(me(), layoutId, 2, 0)).get("data");
+        assertThat(second.get("status").asText()).isEqualTo("SUBMITTED");
+        mvc.perform(post("/seating-layouts/" + layoutId + "/versions/2/approve").with(staff()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("APPROVED"));
+        mvc.perform(get("/seating-layouts/approved/" + second.get("versionId").asText()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.decidedBy").doesNotExist());
+        mvc.perform(get("/seating-layouts/" + layoutId).with(me()))
+                .andExpect(jsonPath("$.data.latestApproved.number").value(2))
+                .andExpect(jsonPath("$.data.latestApproved.decidedBy").value("InnBucks"))
+                .andExpect(jsonPath("$.data.openVersion").doesNotExist());
+
+        // The database keeps the record: neither decided row can be rewritten.
+        UUID rejectedId = UUID.fromString(submitted.get("versionId").asText());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update(
+                        "UPDATE seating_layout_versions SET decided_by = 'someone else' WHERE version_id = ?",
+                        rejectedId))
+                .hasMessageContaining("A rejected seating layout version can never change");
     }
 }

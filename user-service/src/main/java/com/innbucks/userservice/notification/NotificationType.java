@@ -37,6 +37,14 @@ public final class NotificationType {
     public static final String EVENT_REJECTED = "EVENT_REJECTED";
     public static final String EVENT_DEACTIVATED = "EVENT_DEACTIVATED";
 
+    // --- Seating layouts (event-service V29, TIC-12) — WIRED -----------
+    // A layout version was sent for review: to the event-review staff through
+    // POST /users/internal/staff-notifications. The decision goes to the
+    // layout's organizer through the ordinary internal notify.
+    public static final String SEATING_LAYOUT_SUBMITTED = "SEATING_LAYOUT_SUBMITTED";
+    public static final String SEATING_LAYOUT_APPROVED = "SEATING_LAYOUT_APPROVED";
+    public static final String SEATING_LAYOUT_REJECTED = "SEATING_LAYOUT_REJECTED";
+
     // --- A business's services (V53) — WIRED --------------------------
     // To the business's OWNERs and ADMINs when SUPER_ADMIN suspends or
     // reinstates one of its services.

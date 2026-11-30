@@ -34,8 +34,13 @@ public class LayoutVersionSummaryDTO {
     private Integer standingCapacity;
     private Integer totalCapacity;
     private LocalDateTime submittedAt;
+    @Schema(description = "Who sent it for review. InnBucks staff only.", example = "events@organizer.example")
+    private String submittedBy;
     @Schema(description = "When it was approved or rejected.")
     private LocalDateTime decidedAt;
+    @Schema(description = "Who approved or rejected it: the staff member's email for InnBucks staff, "
+            + "\"InnBucks\" for everyone else.", example = "InnBucks")
+    private String decidedBy;
     private String rejectionReason;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
