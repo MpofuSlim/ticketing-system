@@ -363,6 +363,41 @@ class SeriesEditPostgresIT extends PostgresIntegrationTestBase {
     }
 
     @Test
+    void aVenueAndTitleForEveryDate_leaveADateWithItsOwn_andItsPinStays() {
+        EventSeriesResponseDTO series = publishedDailySeries(4);
+        generator.run();
+        List<Event> future = futureDatesOf(series.getSeriesId());
+        assertThat(future).hasSizeGreaterThanOrEqualTo(2);
+        Event own = eventRepository.findById(future.get(1).getEventId()).orElseThrow();
+        own.setVenue("Rainbow Towers, Harare");
+        own.setTitle("Christmas Special");
+        own.setLocation(new com.innbucks.eventservice.entity.Location(-17.83, 31.04));
+        eventRepository.save(own);
+
+        FutureDatesRequestDTO request = new FutureDatesRequestDTO();
+        request.setVenue("Reps Theatre, Harare");
+        request.setTitle("Daily Tour: Live");
+        request.setLocation(new com.innbucks.eventservice.dto.LocationDTO(-17.80, 31.06));
+        SeriesChangeDTO result = editService.updateFutureDates(organizer, false, series.getSeriesId(), request);
+
+        Event follows = eventRepository.findById(future.get(0).getEventId()).orElseThrow();
+        assertThat(follows.getVenue()).isEqualTo("Reps Theatre, Harare");
+        assertThat(follows.getTitle()).isEqualTo("Daily Tour: Live");
+        assertThat(follows.getLocation().getLatitude()).isEqualTo(-17.80);
+        Event kept = eventRepository.findById(own.getEventId()).orElseThrow();
+        assertThat(kept.getVenue()).isEqualTo("Rainbow Towers, Harare");
+        assertThat(kept.getTitle()).isEqualTo("Christmas Special");
+        assertThat(kept.getLocation().getLatitude()).isEqualTo(-17.83);
+        assertThat(eventRepository.findById(series.getTemplateEventId()).orElseThrow().getVenue())
+                .isEqualTo("Reps Theatre, Harare");
+        assertThat(result.getDates()).filteredOn(c -> c.getEventId().equals(own.getEventId()))
+                .singleElement().satisfies(c -> {
+                    assertThat(c.getOutcome()).isEqualTo(Outcome.KEPT_OWN);
+                    assertThat(c.getKeptOwn()).containsExactly("title", "venue", "location");
+                });
+    }
+
+    @Test
     void ending_removesTheUnbookedDates_andDeletesTheTemplate() {
         EventSeriesResponseDTO series = publishedDailySeries(3);
         generator.run();

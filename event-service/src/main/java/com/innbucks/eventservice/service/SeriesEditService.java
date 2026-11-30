@@ -15,6 +15,7 @@ import com.innbucks.eventservice.dto.series.SeriesScheduleRequestDTO;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventSalesWindowChange;
 import com.innbucks.eventservice.entity.EventSeries;
+import com.innbucks.eventservice.entity.EventCategory;
 import com.innbucks.eventservice.entity.Location;
 import com.innbucks.eventservice.entity.SeriesState;
 import com.innbucks.eventservice.exception.BadRequestException;
@@ -83,7 +84,11 @@ public class SeriesEditService {
             + "any price already changed stays as it is.";
     static final String DATE_NOT_FOUND = "Date not found";
     static final String DATE_STARTED = "This date has already started.";
+    static final String KEPT_TITLE = "title";
     static final String KEPT_DESCRIPTION = "description";
+    static final String KEPT_VENUE = "venue";
+    static final String KEPT_LOCATION = "location";
+    static final String KEPT_CATEGORY = "category";
     static final String KEPT_BANNER = "banner";
 
     private final EventSeriesService seriesService;
@@ -208,6 +213,13 @@ public class SeriesEditService {
      * along too, so its start stays blocked and the generator never makes it
      * again; an extra start is never moved. Everyone booked on a date that
      * moved, or whose venue changed, is messaged after the commit.
+     *
+     * <p>A date the organizer changed on its own keeps what they gave it
+     * (TIC-121, TIC-124): a field sent here reaches a date only while the
+     * date's value is still the template's from before this change. Venue and
+     * location are one pair, so a date's venue name and map pin never
+     * disagree. What a date kept is listed in its row's {@code keptOwn}; a date
+     * left with nothing to change is {@link Outcome#KEPT_OWN}.
      */
     public SeriesChangeDTO updateFutureDates(UUID organizerUuid, boolean staff, UUID seriesId,
                                              FutureDatesRequestDTO request) {
@@ -253,19 +265,17 @@ public class SeriesEditService {
         LocalTime moveTo = to;
         LocalDateTime nowUtc = nowUtc();
 
-        boolean otherFields = request.getTitle() != null || request.getVenue() != null
-                || request.getCategory() != null || request.getLocation() != null;
-
         List<Edited> edited = new ArrayList<>();
         List<DateChange> changes = inTx(() -> {
             EventSeries locked = lockedSeries(seriesId, version);
-            // The description every date still showing the series' own carries.
-            // A date whose description differs was given its own and keeps it.
+            // What every date still following the series carries, read before
+            // the template changes. A date whose value differs was given its
+            // own and keeps it.
             Optional<Event> template = eventRepository.findById(locked.getTemplateEventId())
                     .filter(t -> !t.isDeleted());
-            String seriesDescription = template.map(Event::getDescription).orElse(null);
+            SeriesValues before = template.map(SeriesValues::of).orElse(null);
             template.ifPresent(t -> {
-                applyFields(t, request, true);
+                applyFields(t, request, Set.of());
                 eventRepository.save(t);
             });
             List<Event> dates = move == null
@@ -283,9 +293,8 @@ public class SeriesEditService {
             List<DateChange> rows = new ArrayList<>();
             for (Event date : dates) {
                 boolean live = !date.isDeleted();
-                boolean ownDescription = request.getDescription() != null && template.isPresent()
-                        && !Objects.equals(date.getDescription(), seriesDescription);
-                boolean changesSomething = otherFields || (request.getDescription() != null && !ownDescription);
+                Set<String> kept = before == null ? Set.of() : before.keptBy(date, request);
+                boolean changesSomething = requestedFields(request).stream().anyMatch(f -> !kept.contains(f));
                 Outcome outcome = live && fields ? (changesSomething ? Outcome.UPDATED : Outcome.KEPT_OWN) : null;
                 boolean moved = false;
                 if (move != null) {
@@ -307,7 +316,7 @@ public class SeriesEditService {
                 }
                 String oldVenue = date.getVenue();
                 if (live && fields) {
-                    applyFields(date, request, !ownDescription);
+                    applyFields(date, request, kept);
                 }
                 eventRepository.save(date);
                 if (outcome == null) {
@@ -319,7 +328,7 @@ public class SeriesEditService {
                             moved ? date.getStartDateTime() : null, venueChanged ? date.getVenue() : null));
                 }
                 rows.add(DateChange.builder().eventId(date.getEventId()).startDateTime(date.getStartDateTime())
-                        .outcome(outcome).keptOwn(live && ownDescription ? List.of(KEPT_DESCRIPTION) : null)
+                        .outcome(outcome).keptOwn(live && !kept.isEmpty() ? keptInOrder(kept) : null)
                         .build());
             }
             if (move != null) {
@@ -339,21 +348,95 @@ public class SeriesEditService {
         return result(organizerUuid, staff, seriesId, changes);
     }
 
-    private static void applyFields(Event event, FutureDatesRequestDTO request, boolean description) {
-        // OWASP A03: the same sanitising as PUT /events/{id}.
+    /** The order {@code keptOwn} lists fields in, whatever order they were found. */
+    private static final List<String> KEPT_ORDER =
+            List.of(KEPT_TITLE, KEPT_DESCRIPTION, KEPT_VENUE, KEPT_LOCATION, KEPT_CATEGORY);
+
+    private static List<String> keptInOrder(Set<String> kept) {
+        return KEPT_ORDER.stream().filter(kept::contains).toList();
+    }
+
+    /** The fields the request asks to change, by their {@code keptOwn} names. */
+    private static Set<String> requestedFields(FutureDatesRequestDTO request) {
+        Set<String> fields = new HashSet<>();
         if (request.getTitle() != null) {
-            event.setTitle(HtmlSanitizer.stripAll(request.getTitle()));
+            fields.add(KEPT_TITLE);
         }
-        if (description && request.getDescription() != null) {
-            event.setDescription(HtmlSanitizer.sanitizeRichText(request.getDescription()));
+        if (request.getDescription() != null) {
+            fields.add(KEPT_DESCRIPTION);
         }
         if (request.getVenue() != null) {
-            event.setVenue(HtmlSanitizer.stripAll(request.getVenue()));
-        }
-        if (request.getCategory() != null) {
-            event.setCategory(request.getCategory());
+            fields.add(KEPT_VENUE);
         }
         if (request.getLocation() != null) {
+            fields.add(KEPT_LOCATION);
+        }
+        if (request.getCategory() != null) {
+            fields.add(KEPT_CATEGORY);
+        }
+        return fields;
+    }
+
+    /**
+     * The template's values before a change: what a date still following the
+     * series carries. A sent field whose value on a date differs was given to
+     * that date on its own, and the date keeps it.
+     */
+    private record SeriesValues(String title, String description, String venue, Location location,
+                                EventCategory category) {
+
+        static SeriesValues of(Event template) {
+            return new SeriesValues(template.getTitle(), template.getDescription(), template.getVenue(),
+                    template.getLocation(), template.getCategory());
+        }
+
+        /** The fields {@code date} keeps of its own, of those {@code request} sends. */
+        Set<String> keptBy(Event date, FutureDatesRequestDTO request) {
+            Set<String> kept = new HashSet<>();
+            if (request.getTitle() != null && !Objects.equals(date.getTitle(), title)) {
+                kept.add(KEPT_TITLE);
+            }
+            if (request.getDescription() != null && !Objects.equals(date.getDescription(), description)) {
+                kept.add(KEPT_DESCRIPTION);
+            }
+            // Venue and location are one pair: a date that moved to another
+            // venue on its own keeps both, so its name and map pin agree.
+            if ((request.getVenue() != null || request.getLocation() != null)
+                    && (!Objects.equals(date.getVenue(), venue) || !sameLocation(date.getLocation(), location))) {
+                kept.add(KEPT_VENUE);
+                kept.add(KEPT_LOCATION);
+            }
+            if (request.getCategory() != null && date.getCategory() != category) {
+                kept.add(KEPT_CATEGORY);
+            }
+            return kept;
+        }
+    }
+
+    /** A missing pin and one with no coordinates are the same pin. */
+    static boolean sameLocation(Location a, Location b) {
+        Double aLat = a == null ? null : a.getLatitude();
+        Double aLon = a == null ? null : a.getLongitude();
+        Double bLat = b == null ? null : b.getLatitude();
+        Double bLon = b == null ? null : b.getLongitude();
+        return Objects.equals(aLat, bLat) && Objects.equals(aLon, bLon);
+    }
+
+    private static void applyFields(Event event, FutureDatesRequestDTO request, Set<String> kept) {
+        // OWASP A03: the same sanitising as PUT /events/{id}.
+        if (request.getTitle() != null && !kept.contains(KEPT_TITLE)) {
+            event.setTitle(HtmlSanitizer.stripAll(request.getTitle()));
+        }
+        if (request.getDescription() != null && !kept.contains(KEPT_DESCRIPTION)) {
+            event.setDescription(HtmlSanitizer.sanitizeRichText(request.getDescription()));
+        }
+        if (request.getVenue() != null && !kept.contains(KEPT_VENUE)) {
+            event.setVenue(HtmlSanitizer.stripAll(request.getVenue()));
+        }
+        if (request.getCategory() != null && !kept.contains(KEPT_CATEGORY)) {
+            event.setCategory(request.getCategory());
+        }
+        if (request.getLocation() != null && !kept.contains(KEPT_LOCATION)) {
             event.setLocation(Location.builder()
                     .latitude(request.getLocation().getLatitude())
                     .longitude(request.getLocation().getLongitude())
