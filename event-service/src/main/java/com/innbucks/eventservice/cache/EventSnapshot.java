@@ -54,7 +54,14 @@ public record EventSnapshot(
         Integer termsVersion,
         UUID seriesId,
         String seriesState,
-        Long seriesDateCount
+        Long seriesDateCount,
+        LocalDateTime cancelledAt,
+        String cancellationReason,
+        LocalDateTime postponedAt,
+        LocalDateTime originalStartDateTime,
+        LocalDateTime originalEndDateTime,
+        String postponementReason,
+        LocalDateTime refundWindowUntil
 ) {
 
     /** Null in, null out (a mocked mapper may answer null). */
@@ -88,7 +95,14 @@ public record EventSnapshot(
                 dto.getTermsVersion(),
                 dto.getSeriesId(),
                 dto.getSeriesState(),
-                dto.getSeriesDateCount());
+                dto.getSeriesDateCount(),
+                dto.getCancelledAt(),
+                dto.getCancellationReason(),
+                dto.getPostponedAt(),
+                dto.getOriginalStartDateTime(),
+                dto.getOriginalEndDateTime(),
+                dto.getPostponementReason(),
+                dto.getRefundWindowUntil());
     }
 
     /** A new, independent DTO carrying exactly what the mapper produced. */
@@ -109,7 +123,7 @@ public record EventSnapshot(
                 .endDateTime(endDateTime)
                 .salesStartDateTime(salesStartDateTime)
                 .salesEndDateTime(salesEndDateTime)
-                .salesStatus(SalesStatus.of(active, rejected, salesStartDateTime, salesEndDateTime, endDateTime,
+                .salesStatus(SalesStatus.of(active, rejected, cancelledAt != null, salesStartDateTime, salesEndDateTime, endDateTime,
                         LocalDateTime.now(ZoneOffset.UTC)))
                 .termsVersion(termsVersion)
                 .totalCapacity(totalCapacity)
@@ -121,6 +135,13 @@ public record EventSnapshot(
                 .seriesId(seriesId)
                 .seriesState(seriesState)
                 .seriesDateCount(seriesDateCount)
+                .cancelledAt(cancelledAt)
+                .cancellationReason(cancellationReason)
+                .postponedAt(postponedAt)
+                .originalStartDateTime(originalStartDateTime)
+                .originalEndDateTime(originalEndDateTime)
+                .postponementReason(postponementReason)
+                .refundWindowUntil(refundWindowUntil)
                 .build();
     }
 }

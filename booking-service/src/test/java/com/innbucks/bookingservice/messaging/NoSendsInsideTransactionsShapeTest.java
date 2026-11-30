@@ -50,6 +50,10 @@ class NoSendsInsideTransactionsShapeTest {
                 java.util.UUID.class, String.class, String.class, String.class, String.class);
         assertThat(broadcast.isAnnotationPresent(Async.class)).isTrue();
         assertNotTransactional(broadcast);
+        Method postponed = EventChangeNotificationService.class.getMethod("broadcast", java.util.UUID.class,
+                String.class, String.class, String.class, String.class, String.class, String.class);
+        assertThat(postponed.isAnnotationPresent(Async.class)).isTrue();
+        assertNotTransactional(postponed);
 
         for (Method remind : new Method[] {
                 EventReminderScheduler.class.getMethod("remind"),

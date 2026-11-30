@@ -72,6 +72,8 @@ class EventServiceCachingTest {
     void setUp() {
         repo = mock(EventRepository.class);
         bookings = mock(BookingGateway.class);
+        // A delete asks whether anyone holds a ticket (TIC-58); nobody does here.
+        when(bookings.activeCountsIfKnown(any())).thenReturn(java.util.Optional.of(java.util.Map.of()));
         organizers = mock(OrganizerGateway.class);
         seats = mock(SeatCategoryGateway.class);
         EventMapper mapper = new EventMapper();

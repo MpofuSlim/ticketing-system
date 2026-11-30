@@ -99,6 +99,10 @@ public class SeriesEditService {
     private final BookingNotificationGateway notifications;
     private final SeatLayoutGateway seatLayoutGateway;
     private final MarketTimeZone marketTimeZone;
+
+    /** How a time is written in a message to buyers, at the market's local time. */
+    private static final java.time.format.DateTimeFormatter NOTICE_TIME =
+            java.time.format.DateTimeFormatter.ofPattern("EEE d MMM yyyy 'at' HH:mm", java.util.Locale.ENGLISH);
     private final PublicEventCatalog publicEventCatalog;
     private final EventSalesWindowChangeRepository salesWindowChanges;
     private final TransactionTemplate writeTx;
@@ -501,7 +505,10 @@ public class SeriesEditService {
                 continue;
             }
             notifications.notifyEventChange(date.eventId(), BookingNotificationGateway.CHANGE_UPDATED, date.title(),
-                    date.newStart() == null ? null : String.valueOf(date.newStart()), date.newVenue());
+                    // In words at the market's local time: it goes straight into the
+                    // buyers' message (it used to be the raw UTC value, e.g. 2026-12-04T17:30).
+                    date.newStart() == null ? null
+                            : NOTICE_TIME.format(marketTimeZone.toMarketLocal(date.newStart())), date.newVenue());
         }
     }
 

@@ -48,6 +48,8 @@ class StaffNotificationServiceTest {
                 .containsExactlyInAnyOrder("SUPER_ADMIN", "PRODUCT_MANAGER", "PRODUCT_OFFICER");
         assertThat(StaffNotificationService.AUDIENCES.get(NotificationType.EVENT_PUBLISHED))
                 .containsExactlyInAnyOrder("SUPER_ADMIN", "PRODUCT_MANAGER", "PRODUCT_OFFICER");
+        assertThat(StaffNotificationService.AUDIENCES.get(NotificationType.EVENT_CANCELLED))
+                .containsExactlyInAnyOrder("SUPER_ADMIN", "PRODUCT_MANAGER", "PRODUCT_OFFICER");
         assertThat(StaffNotificationService.AUDIENCES.values()).allSatisfy(roles -> assertThat(roles)
                 .noneMatch(role -> role.startsWith("CALL_CENTER") || role.equals("FRAUD_DESK")));
     }

@@ -114,6 +114,11 @@ public class SecurityConfig {
                         // The partner yes/no ticket check: no session, its own
                         // X-Api-Key checked in TicketCheckController. Exact path only.
                         .requestMatchers(HttpMethod.POST, "/bookings/ticket-check").permitAll()
+                        // A buyer with no session asks for the refund a postponement
+                        // offered by their booking link token (TIC-58), which only the
+                        // buyer is ever given. Exact shape only; the session route
+                        // POST /bookings/{id}/postponement-refund stays authenticated.
+                        .requestMatchers(HttpMethod.POST, "/bookings/view/*/postponement-refund").permitAll()
                         // Confirm is called by payment-service after a payment.
                         // No JWT is involved — payment-service authenticates via
                         // the shared `X-Internal-Token` checked inside

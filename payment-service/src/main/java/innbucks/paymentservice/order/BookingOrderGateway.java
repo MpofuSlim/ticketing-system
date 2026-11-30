@@ -108,6 +108,9 @@ public class BookingOrderGateway implements OrderGateway {
     static final String EVENT_ENDED = "EVENT_ENDED";
     static final String SALES_CLOSED_MESSAGE = "Ticket sales for this event have closed.";
     static final String EVENT_ENDED_MESSAGE = "This event has ended, so tickets are no longer on sale.";
+    /** booking-service's errorCode when the organizer cancelled the event (TIC-58). */
+    static final String EVENT_CANCELLED = "EVENT_CANCELLED";
+    static final String EVENT_CANCELLED_MESSAGE = "This event has been cancelled, so tickets are no longer on sale.";
 
     @Override
     public void extendHold(String orderRef, Instant payableUntil) {
@@ -135,6 +138,13 @@ public class BookingOrderGateway implements OrderGateway {
                 log.info("[booking-gateway] hold extension refused, the event has ended bookingId={}"
                         + " — payment refused pre-mint", bookingId);
                 throw new InvalidPaymentRequestException(EVENT_ENDED_MESSAGE, 409);
+            }
+            if (e.getStatusCode() == 409 && EVENT_CANCELLED.equals(e.getErrorCode())) {
+                // TIC-58: no payment starts for a cancelled event; it would only
+                // become a refund owed. "Book again" would send the buyer in a circle.
+                log.info("[booking-gateway] hold extension refused, the event was cancelled bookingId={}"
+                        + " — payment refused pre-mint", bookingId);
+                throw new InvalidPaymentRequestException(EVENT_CANCELLED_MESSAGE, 409);
             }
             if (e.getStatusCode() == 404 || e.getStatusCode() == 409 || e.getStatusCode() == 400) {
                 log.warn("[booking-gateway] hold extension refused bookingId={} status={} — payment refused pre-mint: {}",

@@ -68,6 +68,21 @@ public class BookingCancelledNotificationListener {
     private final SmsNotificationClient sms;
     private final WhatsAppNotificationClient whatsApp;
 
+    private com.innbucks.bookingservice.refund.BookingRefundRepository refunds;
+    private com.innbucks.bookingservice.refund.EventCancellationRepository eventCancellations;
+
+    /** Refunds owed (V37, TIC-58); absent in hand-built tests, where no event is ever cancelled. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRefunds(com.innbucks.bookingservice.refund.BookingRefundRepository refunds) {
+        this.refunds = refunds;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEventCancellations(
+            com.innbucks.bookingservice.refund.EventCancellationRepository eventCancellations) {
+        this.eventCancellations = eventCancellations;
+    }
+
     public BookingCancelledNotificationListener(BookingRepository bookingRepository,
                                                 EmailNotificationClient email,
                                                 SmsNotificationClient sms,
@@ -99,6 +114,36 @@ public class BookingCancelledNotificationListener {
         if (event.reason() == Booking.CancelReason.EXPIRED && booking.getPaymentOpenUntil() == null) {
             log.debug("BookingCancelled listener: unpaid hold lapsed, no payment was ever started bookingId={} "
                     + "— no notice", booking.getId());
+            return;
+        }
+
+        // The organizer cancelled or postponed the event (TIC-58): the notice
+        // says what the buyer gets back and from whom.
+        if (event.reason() == Booking.CancelReason.ORGANIZER_CANCELLED
+                || event.reason() == Booking.CancelReason.POSTPONEMENT_REFUND) {
+            if (event.reason() == Booking.CancelReason.ORGANIZER_CANCELLED && !booking.isAvailabilityReleased()) {
+                // An unpaid hold: nothing was bought, so nothing to tell. A payment
+                // that lands later is recorded as a refund owed and announced then.
+                log.debug("BookingCancelled listener: unpaid hold of a cancelled event bookingId={} — no notice",
+                        booking.getId());
+                return;
+            }
+            com.innbucks.bookingservice.refund.BookingRefund refund = refunds == null ? null
+                    : refunds.findByBookingId(booking.getId()).orElse(null);
+            com.innbucks.bookingservice.refund.EventCancellation cancellation =
+                    event.reason() == Booking.CancelReason.ORGANIZER_CANCELLED && eventCancellations != null
+                            ? eventCancellations.findById(booking.getEventId()).orElse(null) : null;
+            String title = refund != null && refund.getEventTitle() != null ? refund.getEventTitle()
+                    : cancellation != null ? cancellation.getTitle() : null;
+            String text = event.reason() == Booking.CancelReason.ORGANIZER_CANCELLED
+                    ? eventCancelledText(booking, title, cancellation == null ? null : cancellation.getReason(), refund)
+                    : postponementRefundText(booking, title, refund);
+            String subj = event.reason() == Booking.CancelReason.ORGANIZER_CANCELLED
+                    ? "Event cancelled - your InnBucks booking " + booking.getConfirmationNumber()
+                    : "Your refund for InnBucks booking " + booking.getConfirmationNumber();
+            String reference = "CANCEL-" + booking.getConfirmationNumber() + "-"
+                    + java.util.UUID.randomUUID().toString().substring(0, 6);
+            sendEverywhere(booking, subj, text, reference);
             return;
         }
 
@@ -141,6 +186,82 @@ public class BookingCancelledNotificationListener {
             log.warn("BookingCancelled listener: no email or phone on booking {} — no cancel notice sent",
                     booking.getConfirmationNumber());
         }
+    }
+
+    private void sendEverywhere(Booking booking, String subject, String message, String ref) {
+        String emailAddr = booking.getUserEmail();
+        if (emailAddr != null && !emailAddr.isBlank()) {
+            try {
+                email.sendEmail(emailAddr, subject, message, ref);
+                log.info("Booking-cancel email sent bookingId={} ref={}", booking.getId(), ref);
+            } catch (RuntimeException ex) {
+                log.warn("Organizer-cancel or refund email failed bookingId={} ref={}: {}",
+                        booking.getId(), ref, ex.getMessage());
+            }
+        }
+        String phone = booking.getPhoneNumber();
+        if (phone != null && !phone.isBlank()) {
+            deliverToPhone(phone, message, ref, booking);
+        }
+    }
+
+    /**
+     * The organizer cancelled the event (TIC-58). Plain ASCII with no
+     * {@code ! : / ? " * ;}: the same text goes by SMS. Amounts are written
+     * "USD 25.00", because the gateway refuses "$".
+     */
+    static String eventCancelledText(Booking booking, String title, String reason,
+                                     com.innbucks.bookingservice.refund.BookingRefund refund) {
+        StringBuilder sb = new StringBuilder("InnBucks. ")
+                .append(title == null || title.isBlank() ? "Your event" : oneLine(title, 120))
+                .append(" has been cancelled by the organiser.");
+        if (reason != null && !reason.isBlank()) {
+            String why = oneLine(reason, 200);
+            sb.append(" They said ").append(why).append(why.endsWith(".") ? "" : ".");
+        }
+        sb.append(" Your booking ").append(booking.getConfirmationNumber())
+                .append(" is cancelled and its tickets no longer get you in.");
+        sb.append(moneyBack(refund));
+        return sb.toString();
+    }
+
+    /** The buyer took the refund their organizer offered after a postponement (TIC-58). */
+    static String postponementRefundText(Booking booking, String title,
+                                         com.innbucks.bookingservice.refund.BookingRefund refund) {
+        StringBuilder sb = new StringBuilder("InnBucks. Your booking ").append(booking.getConfirmationNumber());
+        if (title != null && !title.isBlank()) {
+            sb.append(" for ").append(oneLine(title, 120));
+        }
+        sb.append(" is cancelled, as you asked, and its tickets no longer get you in.");
+        sb.append(moneyBack(refund));
+        return sb.toString();
+    }
+
+    private static String moneyBack(com.innbucks.bookingservice.refund.BookingRefund refund) {
+        if (refund == null) {
+            return " Nothing was charged for it.";
+        }
+        StringBuilder sb = new StringBuilder();
+        boolean money = refund.getAmount() != null && refund.getAmount().signum() > 0;
+        String amount = money ? refund.getCurrency() + " " + refund.getAmount().setScale(2,
+                java.math.RoundingMode.HALF_UP).toPlainString() : null;
+        if (money && refund.getRefundedBy() == com.innbucks.bookingservice.refund.BookingRefund.RefundedBy.ORGANIZER) {
+            sb.append(" You paid cash at the box office, so please collect your ").append(amount)
+                    .append(" from the organiser.");
+        } else if (money) {
+            sb.append(" You will get ").append(amount)
+                    .append(" back. InnBucks will send it to you and let you know when it is on its way.");
+        }
+        if (refund.getPointsUsed() != null && refund.getPointsUsed().signum() > 0) {
+            sb.append(" The points you paid with will be given back too.");
+        }
+        return sb.toString();
+    }
+
+    private static String oneLine(String text, int max) {
+        String flat = text.replaceAll("[\\r\\n\\t]+", " ").replaceAll("[!:/?\"*;]", " ")
+                .replaceAll(" {2,}", " ").trim();
+        return flat.length() <= max ? flat : flat.substring(0, max - 3).trim() + "...";
     }
 
     /**

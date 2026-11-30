@@ -2215,7 +2215,9 @@ public class BookingController {
                 request == null ? null : request.changeType(),
                 request == null ? null : request.eventTitle(),
                 request == null ? null : request.newStartDateTime(),
-                request == null ? null : request.newVenue());
+                request == null ? null : request.newVenue(),
+                request == null ? null : request.refundUntil(),
+                request == null ? null : request.reason());
         return ResponseEntity.accepted()
                 .body(ApiResult.<Void>builder()
                         .code("202 ACCEPTED")

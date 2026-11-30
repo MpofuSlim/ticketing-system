@@ -30,6 +30,9 @@ public final class NotificationType {
     // through POST /users/internal/staff-notifications (StaffNotificationService).
     public static final String EVENT_SUBMITTED = "EVENT_SUBMITTED";
     public static final String EVENT_PUBLISHED = "EVENT_PUBLISHED";
+    // An organizer cancelled an event (TIC-58): its buyers are owed refunds,
+    // which InnBucks pays. Reaches the event-review staff the same way.
+    public static final String EVENT_CANCELLED = "EVENT_CANCELLED";
     public static final String EVENT_APPROVED = "EVENT_APPROVED";
     public static final String EVENT_REJECTED = "EVENT_REJECTED";
     public static final String EVENT_DEACTIVATED = "EVENT_DEACTIVATED";

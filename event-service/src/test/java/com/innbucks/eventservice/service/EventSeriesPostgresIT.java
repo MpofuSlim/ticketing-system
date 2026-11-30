@@ -59,6 +59,14 @@ class EventSeriesPostgresIT extends PostgresIntegrationTestBase {
     @MockitoBean StaffNotificationGateway staffNotices;
     @MockitoBean com.innbucks.eventservice.client.ScannerInviteGateway scannerInvites;
     @MockitoBean com.innbucks.eventservice.client.OrganizerGateway organizerGateway;
+    // A delete asks booking-service whether anyone holds a ticket (TIC-58); nobody does here.
+    @MockitoBean com.innbucks.eventservice.client.BookingGateway bookingGateway;
+
+    @BeforeEach
+    void nobodyHoldsATicket() {
+        org.mockito.Mockito.when(bookingGateway.activeCountsIfKnown(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(java.util.Map.of()));
+    }
 
     @Autowired EventSeriesService seriesService;
     @Autowired SeriesDateGenerator generator;

@@ -286,7 +286,14 @@ public class Booking {
         /** A SUPER_ADMIN reversed a CONFIRMED booking: the money is being returned, never resurrected. */
         ADMIN_REVERSED(false),
         /** The organizer voided a box office cash sale (V35): the cash went back over the counter. */
-        CASH_VOIDED(false);
+        CASH_VOIDED(false),
+        /**
+         * The event was cancelled (V37, TIC-58). A payment that lands afterwards
+         * never brings the booking back: it is recorded as a refund owed.
+         */
+        ORGANIZER_CANCELLED(false),
+        /** The event was postponed and the buyer asked for their money back in the refund window (V37). */
+        POSTPONEMENT_REFUND(false);
 
         private final boolean resurrectable;
 

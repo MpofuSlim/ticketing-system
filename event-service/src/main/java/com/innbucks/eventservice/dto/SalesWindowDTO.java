@@ -28,7 +28,7 @@ public class SalesWindowDTO {
     private UUID eventId;
 
     @Schema(example = "ON_SALE",
-            description = "ON_SALE, NOT_YET_ON_SALE, SALES_CLOSED, ENDED, NOT_PUBLISHED or NOT_FOUND.")
+            description = "ON_SALE, NOT_YET_ON_SALE, SALES_CLOSED, ENDED, NOT_PUBLISHED, CANCELLED or NOT_FOUND.")
     private String status;
 
     @Schema(nullable = true, description = "When sales open (UTC on this S2S path). Null: no schedule.")
@@ -38,8 +38,24 @@ public class SalesWindowDTO {
             + "event ends.")
     private LocalDateTime salesEndDateTime;
 
+    @Schema(nullable = true, description = "The event's start (UTC). Null for NOT_FOUND.")
+    private LocalDateTime startDateTime;
+
     @Schema(nullable = true)
     private LocalDateTime endDateTime;
+
+    @Schema(nullable = true, description = "When the event was cancelled (V26, UTC); null when it was not.")
+    private LocalDateTime cancelledAt;
+
+    @Schema(nullable = true, description = "When the event was last postponed (V26, UTC); null when never.")
+    private LocalDateTime postponedAt;
+
+    @Schema(nullable = true, description = "Until when a buyer who bought before the postponement may ask for "
+            + "a refund (UTC); null when no refund is offered.")
+    private LocalDateTime refundWindowUntil;
+
+    @Schema(nullable = true, description = "The event's title, for the messages booking-service sends.")
+    private String title;
 
     @Schema(nullable = true, description = "The owning organizer, which booking-service stamps on the booking.")
     private UUID tenantUserUuid;

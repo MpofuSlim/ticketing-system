@@ -328,7 +328,7 @@ class SeriesEditServiceTest {
         assertThat(result.getDates()).noneMatch(c -> c.getEventId().equals(skipped.getEventId()));
 
         verify(notices).notifyEventChange(eq(booked.getEventId()), eq(BookingNotificationGateway.CHANGE_UPDATED),
-                eq("Friday Comedy Night"), eq("2026-12-04T17:30"), isNull());
+                eq("Friday Comedy Night"), eq("Fri 4 Dec 2026 at 19:30"), isNull());
         verify(notices, times(1)).notifyEventChange(any(), anyString(), anyString(), any(), any());
         assertThat(series.getStartTimes()).containsExactly("19:30", "21:30");
         assertThat(recorded).as("each moved live date's sales window is on its record").hasSize(2);

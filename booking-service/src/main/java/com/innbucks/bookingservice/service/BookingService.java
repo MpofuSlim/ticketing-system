@@ -2023,6 +2023,12 @@ public class BookingService {
                 recordHoldExtensionRefused(BookingMetrics.HoldExtensionRefusal.SALES_CLOSED);
                 throw salesClosed(window);
             }
+            case EventSalesWindowDTO.CANCELLED -> {
+                // No payment starts for a cancelled event (TIC-58): it would only
+                // become a refund owed.
+                log.info("Hold extension refused, the event was cancelled bookingId={} eventId={}", bookingId, eventId);
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_CANCELLED, EVENT_CANCELLED_MESSAGE, Map.of());
+            }
             case EventSalesWindowDTO.ENDED -> {
                 log.info("Hold extension refused, the event has ended bookingId={} eventId={}", bookingId, eventId);
                 recordHoldExtensionRefused(BookingMetrics.HoldExtensionRefusal.EVENT_ENDED);
@@ -2232,6 +2238,16 @@ public class BookingService {
         // leaves a buyer who paid with no ticket. An admin reversal never
         // does, and neither does a booking cancelled before V25, whose reason
         // nobody recorded.
+        if (booking.getStatus() == Booking.BookingStatus.CANCELLED
+                && booking.getCancelReason() == Booking.CancelReason.ORGANIZER_CANCELLED) {
+            // A payment landed after the organizer cancelled the event (TIC-58):
+            // the money is real and there is no event, so it is a refund owed,
+            // never a ticket. Answered 200 (with the CANCELLED booking) so
+            // payment-service records the payment as taken instead of retrying
+            // a confirm that can never succeed; the buyer is told the money
+            // comes back. A replay finds the refund already recorded.
+            return ConfirmStep.answered(recordPaidAfterCancel(booking, confirmRequest));
+        }
         if (booking.getStatus() == Booking.BookingStatus.CANCELLED) {
             Booking.CancelReason reason = booking.getCancelReason();
             if (reason != null && reason.resurrectable()) {
@@ -2263,6 +2279,45 @@ public class BookingService {
                     bookingId, booking.getExpiresAt());
         }
         return ConfirmStep.answered(markConfirmed(booking, confirmRequest));
+    }
+
+    private BookingResponseDTO recordPaidAfterCancel(Booking booking, ConfirmBookingRequestDTO confirmRequest) {
+        if (refundRecorder == null) {
+            throw new BookingConflictException(NOT_CONFIRMABLE_MESSAGE);
+        }
+        boolean already = refundRecorder.exists(booking.getId());
+        recordPaymentRail(booking, confirmRequest);
+        if (!already) {
+            String title = eventCancellations == null ? null
+                    : eventCancellations.findById(booking.getEventId())
+                            .map(com.innbucks.bookingservice.refund.EventCancellation::getTitle).orElse(null);
+            refundRecorder.record(booking, com.innbucks.bookingservice.refund.BookingRefund.Reason.PAID_AFTER_CANCEL,
+                    title, "payment-after-cancel");
+            booking.setAvailabilityReleased(true);
+            bookingRepository.save(booking);
+            eventPublisher.publishEvent(BookingDomainEvent.BookingCancelled.of(booking));
+            log.warn("Payment landed after the event was cancelled; recorded as a refund owed bookingId={} eventId={}",
+                    booking.getId(), booking.getEventId());
+        } else {
+            bookingRepository.save(booking);
+            log.info("Confirm replay on a cancelled event's booking, refund already recorded bookingId={}",
+                    booking.getId());
+        }
+        return toDTO(booking);
+    }
+
+    private com.innbucks.bookingservice.refund.RefundRecorder refundRecorder;
+    private com.innbucks.bookingservice.refund.EventCancellationRepository eventCancellations;
+
+    /** Refunds owed (V37, TIC-58); absent in hand-built tests, where no event is ever cancelled. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRefundRecorder(com.innbucks.bookingservice.refund.RefundRecorder refundRecorder) {
+        this.refundRecorder = refundRecorder;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEventCancellations(com.innbucks.bookingservice.refund.EventCancellationRepository eventCancellations) {
+        this.eventCancellations = eventCancellations;
     }
 
     /**
@@ -2706,6 +2761,9 @@ public class BookingService {
     public static final String SALES_CLOSED = "SALES_CLOSED";
     public static final String EVENT_ENDED = "EVENT_ENDED";
     public static final String EVENT_NOT_ON_SALE = "EVENT_NOT_ON_SALE";
+    /** The organizer cancelled the event (event-service V26, TIC-58). */
+    public static final String EVENT_CANCELLED = "EVENT_CANCELLED";
+    static final String EVENT_CANCELLED_MESSAGE = "This event has been cancelled, so tickets are no longer on sale.";
     static final String EVENT_NOT_FOUND_MESSAGE = "Event not found";
     static final String EVENT_ENDED_MESSAGE = "This event has ended, so tickets are no longer on sale.";
     static final String SALES_CLOSED_MESSAGE = "Ticket sales for this event have closed.";
@@ -2774,6 +2832,11 @@ public class BookingService {
                 countEventRefusal(BookingMetrics.EventRefusal.ENDED);
                 log.info("Booking refused, event has ended eventId={}", eventId);
                 throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_ENDED, EVENT_ENDED_MESSAGE, Map.of());
+            }
+            case EventSalesWindowDTO.CANCELLED -> {
+                countEventRefusal(BookingMetrics.EventRefusal.NOT_ON_SALE);
+                log.info("Booking refused, the event was cancelled eventId={}", eventId);
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_CANCELLED, EVENT_CANCELLED_MESSAGE, Map.of());
             }
             case EventSalesWindowDTO.NOT_PUBLISHED, EventSalesWindowDTO.NOT_FOUND -> {
                 countEventRefusal(BookingMetrics.EventRefusal.NOT_FOUND);

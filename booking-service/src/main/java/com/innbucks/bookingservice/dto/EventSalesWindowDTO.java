@@ -28,6 +28,8 @@ public class EventSalesWindowDTO {
     public static final String ENDED = "ENDED";
     public static final String NOT_PUBLISHED = "NOT_PUBLISHED";
     public static final String NOT_FOUND = "NOT_FOUND";
+    /** The organizer cancelled the event (event-service V26, TIC-58): nothing more is sold. */
+    public static final String CANCELLED = "CANCELLED";
 
     private UUID eventId;
     private String status;
@@ -35,7 +37,16 @@ public class EventSalesWindowDTO {
     private LocalDateTime salesStartDateTime;
     /** When sales close (UTC, event-service V22). Null: when the event ends. */
     private LocalDateTime salesEndDateTime;
+    /** UTC. Null from an event-service older than V26. */
+    private LocalDateTime startDateTime;
     private LocalDateTime endDateTime;
+    /** When the event was cancelled (UTC, V26); null when it was not. */
+    private LocalDateTime cancelledAt;
+    /** When the event was last postponed (UTC, V26); null when never. */
+    private LocalDateTime postponedAt;
+    /** Until when a buyer who bought before the postponement may ask for a refund (UTC); null = none. */
+    private LocalDateTime refundWindowUntil;
+    private String title;
     private UUID tenantUserUuid;
     /** The terms version a buyer must accept now (event-service V16); null = no terms. */
     private Integer termsVersion;

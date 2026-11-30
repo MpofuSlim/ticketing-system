@@ -26,6 +26,19 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
     // (PENDING holds and CANCELLED bookings aren't ticket holders).
     List<Booking> findByEventIdAndStatus(UUID eventId, Booking.BookingStatus status);
 
+    /**
+     * The next active (PENDING or CONFIRMED) bookings of an event, by id: what
+     * a cancelled event's job still has to cancel (TIC-58). Ids only; each is
+     * then locked and re-checked in its own short transaction.
+     */
+    @Query(value = """
+            SELECT id FROM bookings
+            WHERE event_id = :eventId AND status IN ('PENDING', 'CONFIRMED')
+            ORDER BY id
+            LIMIT :limit
+            """, nativeQuery = true)
+    List<UUID> findActiveIdsByEvent(@Param("eventId") UUID eventId, @Param("limit") int limit);
+
     // Phone-number lookup (most-recent first). One phone may have many
     // bookings across events / over time, so this returns a list rather than
     // an Optional. See GET /bookings/phone/{phoneNumber}.

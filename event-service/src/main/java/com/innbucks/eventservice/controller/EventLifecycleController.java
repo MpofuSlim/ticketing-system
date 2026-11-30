@@ -1,0 +1,223 @@
+package com.innbucks.eventservice.controller;
+
+import com.innbucks.eventservice.dto.ApiResult;
+import com.innbucks.eventservice.dto.EventResponseDTO;
+import com.innbucks.eventservice.dto.lifecycle.CancelEventRequestDTO;
+import com.innbucks.eventservice.dto.lifecycle.CancelledEventDTO;
+import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
+import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
+import com.innbucks.eventservice.service.EventLifecycleService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.security.SecurityRequirements;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Cancelling and postponing an event (TIC-58), and booking-service's
+ * catch-up read of cancellations. See {@link EventLifecycleService}.
+ */
+@RestController
+@RequestMapping("/events")
+@Tag(name = "Events: cancel and postpone", description = "Cancel an event (every buyer is refunded) or move it "
+        + "to a new time in place.")
+@Slf4j
+public class EventLifecycleController {
+
+    private final EventLifecycleService lifecycle;
+    private final String expectedInternalToken;
+
+    public EventLifecycleController(EventLifecycleService lifecycle,
+                                    @Value("${innbucks.internal-api-token:}") String expectedInternalToken) {
+        this.lifecycle = lifecycle;
+        this.expectedInternalToken = expectedInternalToken;
+    }
+
+    @PostMapping("/{id}/cancel")
+    @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_MANAGER')")
+    @Operation(summary = "Cancel an event",
+            description = """
+                    Cancels the event for good. From this moment it sells nothing, on any channel. Every booking
+                    is cancelled, and every paid booking gets a refund-owed record: InnBucks pays online
+                    payments back, the organizer pays box-office cash back. Each buyer is messaged with the
+                    amount and how it comes back. The event stays readable by id (salesStatus CANCELLED) so
+                    buyers can see what happened; it drops out of every public list.
+
+                    Who: the event's organizer, SUPER_ADMIN, PRODUCT_MANAGER. No approval is needed.
+
+                    Calling it again on a cancelled event changes nothing and answers 200 with the same event,
+                    so a console that lost the first answer can simply retry.
+
+                    `data.bookings.status`: DONE (all bookings handled), IN_PROGRESS (a large event; it finishes
+                    by itself within minutes) or PENDING (the booking side was busy; it catches up by itself
+                    within minutes). There is nothing for the organizer to do in any case.
+                    """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Cancelled", content = @Content(examples =
+            @ExampleObject(name = "Cancelled", value = """
+                    {"code":"200 OK","message":"Event cancelled","data":{
+                      "event":{"eventId":"0b9a8f3e-7c1d-4e2f-9a3b-5c6d7e8f9a0b","title":"Jazz Night",
+                        "venue":"Reps Theatre, Harare","startDateTime":"2026-12-05T19:00:00+02:00",
+                        "endDateTime":"2026-12-05T23:00:00+02:00","salesStatus":"CANCELLED","active":false,
+                        "cancelledAt":"2026-11-30T09:15:00+02:00",
+                        "cancellationReason":"The headline act is ill and the venue cannot offer another date.",
+                        "cancelledBy":"organizer@example.com"},
+                      "bookings":{"status":"DONE","cancelled":212,"refundsOwed":180}}}
+                    """))),
+            @ApiResponse(responseCode = "400", description = "No reason", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"400 BAD_REQUEST","message":"Validation failed",
+                     "data":{"reason":"Say why the event is cancelled. The buyers are told."}}
+                    """))),
+            @ApiResponse(responseCode = "403", description = "Not the event's organizer", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"403 FORBIDDEN","message":"You are not authorized to cancel this event","data":null}
+                    """))),
+            @ApiResponse(responseCode = "404", description = "No such event", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"404 NOT_FOUND","message":"Event not found","data":null}
+                    """))),
+            @ApiResponse(responseCode = "409", description = "Ended, or a series date", content = @Content(examples = {
+                    @ExampleObject(name = "Ended", value = """
+                            {"code":"409 CONFLICT","message":"This event has already ended. It can't be cancelled.",
+                             "data":{"errorCode":"EVENT_ENDED"}}
+                            """),
+                    @ExampleObject(name = "Series date", value = """
+                            {"code":"409 CONFLICT","message":"This event belongs to a series. Cancelling or postponing a series date is not available yet.",
+                             "data":{"errorCode":"SERIES_EVENT"}}
+                            """)}))
+    })
+    public ResponseEntity<ApiResult<EventCancellationDTO>> cancel(
+            @Parameter(description = "Event UUID") @PathVariable UUID id,
+            @Valid @RequestBody CancelEventRequestDTO request) {
+        log.info("POST /events/{}/cancel", id);
+        return ResponseEntity.ok(ApiResult.ok("Event cancelled", lifecycle.cancel(id, request)));
+    }
+
+    @PostMapping("/{id}/postpone")
+    @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_MANAGER')")
+    @Operation(summary = "Postpone an event",
+            description = """
+                    Moves the event to a new time IN PLACE: same event, same tickets, same QR codes, and it keeps
+                    selling. The start before the first postponement is kept (originalStartDateTime).
+
+                    Times are the market's local time as typed, like PUT /events/{id}. The new start must be in
+                    the future and the end after it. A sales end, when the event has one, moves by the same
+                    distance as the start, never past the new end.
+
+                    `refundWindowDays` is the organizer's choice: for that many days from now (never past the new
+                    start), a buyer who bought before the postponement may ask for their money back from their
+                    ticket. 0 = no refunds.
+
+                    Every buyer is messaged with the new time and, when there is one, the refund deadline.
+                    """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Postponed", content = @Content(examples =
+            @ExampleObject(name = "Postponed", value = """
+                    {"code":"200 OK","message":"Event postponed","data":{
+                      "eventId":"0b9a8f3e-7c1d-4e2f-9a3b-5c6d7e8f9a0b","title":"Jazz Night",
+                      "startDateTime":"2026-12-19T19:00:00+02:00","endDateTime":"2026-12-19T23:00:00+02:00",
+                      "salesStatus":"ON_SALE","active":true,
+                      "postponedAt":"2026-11-30T09:15:00+02:00",
+                      "originalStartDateTime":"2026-12-05T19:00:00+02:00",
+                      "originalEndDateTime":"2026-12-05T23:00:00+02:00",
+                      "postponementReason":"The venue flooded. Same line-up, same seats.",
+                      "refundWindowUntil":"2026-12-14T09:15:00+02:00"}}
+                    """))),
+            @ApiResponse(responseCode = "400", description = "Bad times or window", content = @Content(examples = {
+                    @ExampleObject(name = "Start in the past", value = """
+                            {"code":"400 BAD_REQUEST","message":"The new start must be in the future.","data":null}
+                            """),
+                    @ExampleObject(name = "Same time", value = """
+                            {"code":"400 BAD_REQUEST","message":"That is already the event's date and time.","data":null}
+                            """),
+                    @ExampleObject(name = "Field", value = """
+                            {"code":"400 BAD_REQUEST","message":"Validation failed",
+                             "data":{"refundWindowDays":"Say how many days buyers have to ask for a refund (0 for none)"}}
+                            """)})),
+            @ApiResponse(responseCode = "403", description = "Not the event's organizer", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"403 FORBIDDEN","message":"You are not authorized to postpone this event","data":null}
+                    """))),
+            @ApiResponse(responseCode = "404", description = "No such event", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"404 NOT_FOUND","message":"Event not found","data":null}
+                    """))),
+            @ApiResponse(responseCode = "409", description = "Cancelled, ended, or a series date",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Cancelled", value = """
+                                    {"code":"409 CONFLICT","message":"This event has been cancelled. It can't be changed.",
+                                     "data":{"errorCode":"EVENT_CANCELLED"}}
+                                    """),
+                            @ExampleObject(name = "Ended", value = """
+                                    {"code":"409 CONFLICT","message":"This event has already ended. It can't be postponed.",
+                                     "data":{"errorCode":"EVENT_ENDED"}}
+                                    """)}))
+    })
+    public ResponseEntity<ApiResult<EventResponseDTO>> postpone(
+            @Parameter(description = "Event UUID") @PathVariable UUID id,
+            @Valid @RequestBody PostponeEventRequestDTO request) {
+        log.info("POST /events/{}/postpone", id);
+        return ResponseEntity.ok(ApiResult.ok("Event postponed", lifecycle.postpone(id, request)));
+    }
+
+    @GetMapping("/internal/cancellations")
+    @SecurityRequirements()
+    @Operation(summary = "Cancelled events (internal)",
+            description = "booking-service's catch-up read (X-Internal-Token): events cancelled at or after "
+                    + "`since` (UTC), oldest first, at most `limit` (1..500). Edge-denied by the gateway.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value = """
+                    {"code":"200 OK","message":"Cancelled events","data":[
+                      {"eventId":"0b9a8f3e-7c1d-4e2f-9a3b-5c6d7e8f9a0b",
+                       "organizerUuid":"4f1e2d3c-5b6a-4789-8a9b-0c1d2e3f4a5b","title":"Jazz Night",
+                       "startDateTime":"2026-12-05T17:00:00Z","cancelledAt":"2026-11-30T07:15:00Z",
+                       "reason":"The headline act is ill and the venue cannot offer another date."}]}
+                    """))),
+            @ApiResponse(responseCode = "401", content = @Content(examples = @ExampleObject(value = """
+                    {"code":"401 UNAUTHORIZED","message":"Missing or invalid X-Internal-Token","data":null}
+                    """)))
+    })
+    public ResponseEntity<ApiResult<List<CancelledEventDTO>>> cancellations(
+            @RequestHeader(value = "X-Internal-Token", required = false) String internalToken,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime since,
+            @RequestParam(defaultValue = "200") int limit) {
+        if (!authorized(internalToken)) {
+            log.warn("Unauthorized GET /events/internal/cancellations");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResult.error(HttpStatus.UNAUTHORIZED, "Missing or invalid X-Internal-Token"));
+        }
+        return ResponseEntity.ok(ApiResult.ok("Cancelled events", lifecycle.cancelledSince(since, limit)));
+    }
+
+    private boolean authorized(String presented) {
+        if (expectedInternalToken == null || expectedInternalToken.isBlank() || presented == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(expectedInternalToken.getBytes(StandardCharsets.UTF_8),
+                presented.getBytes(StandardCharsets.UTF_8));
+    }
+}

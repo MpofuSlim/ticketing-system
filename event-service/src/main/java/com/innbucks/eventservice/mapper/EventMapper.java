@@ -30,7 +30,7 @@ public class EventMapper {
                 .salesStartDateTime(event.getSalesStartAt())
                 .salesEndDateTime(event.getSalesEndAt())
                 // Worked out per call, never cached (see SalesStatus).
-                .salesStatus(SalesStatus.of(event.isActive(), event.isRejected(), event.getSalesStartAt(),
+                .salesStatus(SalesStatus.of(event.isActive(), event.isRejected(), event.isCancelled(), event.getSalesStartAt(),
                         event.getSalesEndAt(), event.getEndDateTime(), LocalDateTime.now(ZoneOffset.UTC)))
                 // The version only; the text and the questions are attached by
                 // EventService where a response carries them (never on lists).
@@ -49,6 +49,15 @@ public class EventMapper {
                 .updatedAt(event.getUpdatedAt())
                 .seriesId(event.getSeriesId())
                 .seriesState(event.getSeriesState())
+                // Cancel and postpone (V26). cancelledBy is stripped on public views.
+                .cancelledAt(event.getCancelledAt())
+                .cancellationReason(event.getCancellationReason())
+                .cancelledBy(event.getCancelledBy())
+                .postponedAt(event.getPostponedAt())
+                .originalStartDateTime(event.getOriginalStartDateTime())
+                .originalEndDateTime(event.getOriginalEndDateTime())
+                .postponementReason(event.getPostponementReason())
+                .refundWindowUntil(event.getRefundWindowUntil())
                 .build();
     }
 

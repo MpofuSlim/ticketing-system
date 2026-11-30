@@ -152,7 +152,7 @@ public class SeriesDatesService {
                     // Worked out at this call's own instant, the one the dates were filtered by, so a
                     // date never reads ENDED in a list that kept it as not ended.
                     .salesStatus(SalesStatus.of(snapshot.active(), snapshot.rejected(),
-                            snapshot.salesStartDateTime(), snapshot.salesEndDateTime(),
+                            snapshot.cancelledAt() != null, snapshot.salesStartDateTime(), snapshot.salesEndDateTime(),
                             snapshot.endDateTime(), nowUtc))
                     .salesStartDateTime(dto.getSalesStartDateTime())
                     .salesEndDateTime(dto.getSalesEndDateTime())
