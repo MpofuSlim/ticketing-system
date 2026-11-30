@@ -48,8 +48,11 @@ class SeatingLayoutPostgresIT extends PostgresIntegrationTestBase {
         return versions.saveAndFlush(version);
     }
 
+    /** Through review, as the trigger (V29) requires: DRAFT, then SUBMITTED, then APPROVED. */
     private SeatingLayoutVersion approved(SeatingLayout layout) {
         SeatingLayoutVersion version = draft(layout);
+        version.setStatus(SeatingLayoutVersion.Status.SUBMITTED);
+        version = versions.saveAndFlush(version);
         version.setStatus(SeatingLayoutVersion.Status.APPROVED);
         return versions.saveAndFlush(version);
     }
