@@ -33,6 +33,8 @@ public class BookingNotificationGateway {
 
     public static final String CHANGE_UPDATED = "UPDATED";
     public static final String CHANGE_CANCELLED = "CANCELLED";
+    /** The event moved to a new time in place (TIC-58); the message names the refund deadline. */
+    public static final String CHANGE_POSTPONED = "POSTPONED";
 
     private final RestTemplate restTemplate;
     private final CircuitBreaker circuitBreaker;
@@ -75,8 +77,39 @@ public class BookingNotificationGateway {
                 });
     }
 
+    /**
+     * Tells every confirmed buyer the event was postponed (TIC-58): the new
+     * time, and until when they may ask for their money back. The texts are
+     * already in words, at the market's local time ({@code refundUntil} null
+     * = no refund offered). Best-effort, like every change notice.
+     */
+    public void notifyPostponed(UUID eventId, String eventTitle, String newStart, String refundUntil,
+                                String reason) {
+        if (eventId == null) {
+            return;
+        }
+        circuitBreaker.run(
+                () -> {
+                    Map<String, Object> extra = new HashMap<>();
+                    extra.put("refundUntil", refundUntil);
+                    extra.put("reason", reason);
+                    send(eventId, CHANGE_POSTPONED, eventTitle, newStart, null, extra);
+                    return null;
+                },
+                throwable -> {
+                    log.warn("bookingEventChangeNotify breaker fallback eventId={} changeType={}",
+                            eventId, CHANGE_POSTPONED, throwable);
+                    return null;
+                });
+    }
+
     private void doPost(UUID eventId, String changeType, String eventTitle,
                         String newStartDateTime, String newVenue) {
+        send(eventId, changeType, eventTitle, newStartDateTime, newVenue, Map.of());
+    }
+
+    private void send(UUID eventId, String changeType, String eventTitle,
+                      String newStartDateTime, String newVenue, Map<String, Object> extra) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set("X-Internal-Token", internalToken);
@@ -87,6 +120,7 @@ public class BookingNotificationGateway {
         body.put("eventTitle", eventTitle);
         body.put("newStartDateTime", newStartDateTime);
         body.put("newVenue", newVenue);
+        body.putAll(extra);
 
         String url = bookingServiceBaseUrl + "/bookings/internal/events/" + eventId + "/change-notification";
         restTemplate.postForEntity(url, new HttpEntity<>(body, headers), Void.class);

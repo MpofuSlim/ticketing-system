@@ -4137,6 +4137,92 @@ never reviewed again.
   are 404s (logged and dropped). V17 is four nullable columns, a small backfill
   and a partial index on `events`.
 
+## Cancelling and postponing an event (event-service V26, booking-service V37, TIC-58)
+
+**An organizer (or SUPER_ADMIN / PRODUCT_MANAGER, never PRODUCT_OFFICER)
+cancels an event with `POST /events/{id}/cancel` (reason required) or moves it
+with `POST /events/{id}/postpone`.** Owner decisions (2026-11-30): no InnBucks
+approval; a cancellation refunds every buyer in full; a postponement moves the
+SAME event in place and keeps selling; the organizer sets the postponement
+refund window (`refundWindowDays`, 0 = none, at most 365, never past the new
+start), because the terms are between them and their buyers; no commission on
+refunded bookings.
+
+- **What is fixed, not an organizer setting:** the full refund on a cancel
+  (what the buyer paid: `cash_amount`, else `total_amount`; points given back
+  beside it); who pays it back (InnBucks holds every online payment; the
+  organizer holds box office cash, `refundedBy`); the in-place move; who may
+  act. Per-organizer customer cancellation policies are TIC-91.
+- **A cancelled event** (`events.cancelled_at`, reason, by) is never active
+  again (`chk_events_cancelled_inactive`). `SalesStatus.CANCELLED` comes first
+  in `SalesStatus.of` and in the organizer list's SQL filter (change them
+  together). It stays readable by id for anyone once it had been approved
+  (`publiclyVisible`), drops out of every public list, and every other write
+  to it is 409 `EVENT_CANCELLED` (`requireNotCancelled`; banners included).
+  `cancelledBy` is stripped on public views. Cancel again = no change, and the
+  hand-over to booking-service is sent again (safe there).
+- **`DELETE /events/{id}` is refused while anyone holds a ticket** (409
+  `HAS_BOOKINGS`, `data.activeBookings`; 503 when booking-service cannot say)
+  and always for a cancelled event. It used to soft-delete and send a "refund
+  will be processed" message that nothing recorded. Delete no longer messages
+  anyone: nobody holds a ticket by then.
+- **Series dates and templates are refused** (409 `SERIES_EVENT`) for now: a
+  postponed date would free its start for the generator to make again.
+  Cancelling a series date and "cancel the rest of the series" are the follow-up.
+- **Booking-service cancels the bookings** (`refund/EventCancellationService`).
+  event-service hands each cancellation over after its commit
+  (`POST /bookings/internal/events/{id}/cancellation`, internal trio covered by
+  `/bookings/internal/**` and `booking-internal-deny`; 5 s inline budget,
+  under event-service's read timeout) AND booking-service reads
+  `GET /events/internal/cancellations?since=` every minute (ShedLock
+  `EventCancellationService.sweep`), so a lost hand-over is caught up. Both
+  record the event once in `event_cancellations`. Each booking is one short
+  transaction: row lock, re-check, `StockLedger.release`, CANCELLED with
+  `ORGANIZER_CANCELLED` (never resurrected). A CONFIRMED one also gets
+  `availabilityReleased` (the reports' refund marker) and a `booking_refunds`
+  row; an unpaid hold gets neither and no message. The job looks at an event
+  again for two days (a booking created in the instant before the cancel).
+  New sales and new payments are refused live: the sales window answers
+  CANCELLED (create 409 `EVENT_CANCELLED`; extend-hold 409 `EVENT_CANCELLED`,
+  which payment-service shows in words).
+- **A payment that lands on a cancelled event's hold is a refund owed, never a
+  ticket**: confirm answers 200 with the CANCELLED booking (so payment-service
+  stops retrying), records `PAID_AFTER_CANCEL` once, and the buyer is told.
+- **`booking_refunds`** (one row per booking, unique) is what is OWED:
+  amount, currency, points, rail, reason (`EVENT_CANCELLED`,
+  `EVENT_POSTPONED`, `PAID_AFTER_CANCEL`), `refundedBy`, status `OWED` (the
+  CHECK allows only OWED: TIC-59 pays and widens it). Written only through
+  `RefundRecorder`, under the booking's row lock. Listed at
+  `GET /bookings/refunds` (+ `/export` CSV, ≤ 20,000 rows): platform staff see
+  all, an organizer their own events (400 without an organizer claim).
+- **Postponement:** the start, end and (when set) sales end move by the same
+  distance, the sales end never past the new end; `original_*` keep the first
+  times; buyers get a POSTPONED broadcast with the new time and the refund
+  deadline. A buyer who bought BEFORE `postponed_at` may take the refund until
+  `refund_window_until`: `POST /bookings/{id}/postponement-refund` (their
+  session: email or phone must match; anyone else 404) or
+  `POST /bookings/view/{viewToken}/postponement-refund` (permitAll, the link
+  token is the credential). Read, ask the sales window live (503 when it can't
+  be asked), then one transaction locking the booking and its tickets
+  (`TICKET_SCANNED` after a scan), `POSTPONEMENT_REFUND`, seats back on sale,
+  refund row. Asking twice answers the first refund. A plain `PUT` that moves
+  the start still exists and offers no refund: steer organizers to postpone.
+- **Messages** are SMS-safe (no `! : / ? " * ;`, amounts as `USD 25.00`,
+  times `19.00`). The change notice's new time is now in words at the market's
+  time (it was raw UTC: `2026-12-04T17:30`), on single-event and series edits.
+- **Staff are told** of each cancellation (`EVENT_CANCELLED` staff notice,
+  user-service's audience map, same reviewers as publish).
+- **Reports / invoicing need no change:** cancelled bookings leave CONFIRMED,
+  so commission is never charged on them; the revenue report counts them as
+  refunds through `availabilityReleased`.
+- **Not built here (TIC-59):** paying refunds out (wallet, rail refund APIs,
+  finance file, settlement deduction). **Known limit:** a big event's messages
+  still go through the best-effort notifier (queued sending is TIC-60).
+- **Deploy order:** user-service, booking-service, event-service,
+  payment-service. booking-service first, so a hand-over has an endpoint (else
+  its catch-up read meets a 404 until event-service ships, harmlessly).
+  Migrations are additive.
+
 ## Recurring event series (event-service V24, TIC-70)
 
 **An organizer sets a series up once (`POST /events/series`): a schedule and a

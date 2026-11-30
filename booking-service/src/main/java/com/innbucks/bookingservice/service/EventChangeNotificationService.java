@@ -44,9 +44,22 @@ public class EventChangeNotificationService {
     private final SmsNotificationClient smsNotificationClient;
     private final WhatsAppNotificationClient whatsAppNotificationClient;
 
+    /** The pre-TIC-58 shape: an update or a cancellation. Async itself, so no caller ever waits on the fan-out. */
     @Async
     public void broadcast(UUID eventId, String changeType, String eventTitle,
                           String newStartDateTime, String newVenue) {
+        broadcast(eventId, changeType, eventTitle, newStartDateTime, newVenue, null, null);
+    }
+
+    /**
+     * {@code POSTPONED} (TIC-58) adds the refund deadline and the organizer's
+     * reason, both already in words; {@code refundUntil} null = no refund
+     * offered. A cancellation made through {@code POST /events/{id}/cancel}
+     * never comes here: each booking's own notice carries its refund.
+     */
+    @Async
+    public void broadcast(UUID eventId, String changeType, String eventTitle,
+                          String newStartDateTime, String newVenue, String refundUntil, String reason) {
         List<Booking> attendees =
                 bookingRepository.findByEventIdAndStatus(eventId, Booking.BookingStatus.CONFIRMED);
         if (attendees.isEmpty()) {
@@ -56,6 +69,7 @@ public class EventChangeNotificationService {
         }
 
         boolean cancelled = BookingNotificationCopy.isCancelled(changeType);
+        boolean postponed = BookingNotificationCopy.isPostponed(changeType);
         int sent = 0, skipped = 0, failed = 0;
         for (Booking b : attendees) {
             String phone = b.getPhoneNumber();
@@ -65,6 +79,9 @@ public class EventChangeNotificationService {
             }
             String message = cancelled
                     ? BookingNotificationCopy.cancelled(eventTitle, b.getConfirmationNumber())
+                    : postponed
+                    ? BookingNotificationCopy.postponed(eventTitle, newStartDateTime, refundUntil, reason,
+                            b.getConfirmationNumber())
                     : BookingNotificationCopy.updated(eventTitle, newStartDateTime, newVenue,
                             b.getConfirmationNumber());
             if (deliver(phone, message, b)) {
@@ -103,6 +120,46 @@ public class EventChangeNotificationService {
             return "CANCELLED".equalsIgnoreCase(changeType);
         }
 
+        static boolean isPostponed(String changeType) {
+            return "POSTPONED".equalsIgnoreCase(changeType);
+        }
+
+        /**
+         * The postponement notice (TIC-58). One line, plain ASCII, with no
+         * {@code ! : / ? " * ;}: the same text goes by SMS, whose gateway
+         * refuses them, so a time like 19:00 is written 19.00.
+         */
+        static String postponed(String eventTitle, String newStart, String refundUntil, String reason,
+                                String confirmationNumber) {
+            StringBuilder sb = new StringBuilder("InnBucks. ").append(oneLine(eventTitle))
+                    .append(" has been postponed");
+            if (newStart != null && !newStart.isBlank()) {
+                sb.append(" to ").append(clock(newStart));
+            }
+            sb.append(". Your tickets stay valid for the new date.");
+            if (reason != null && !reason.isBlank()) {
+                String why = oneLine(reason);
+                sb.append(' ').append(why.endsWith(".") ? why : why + ".");
+            }
+            if (refundUntil != null && !refundUntil.isBlank()) {
+                sb.append(" If you can't make it, you can get your money back until ").append(clock(refundUntil))
+                        .append(". Open your booking in the InnBucks app, or the ticket link we sent you, and "
+                                + "choose Refund.");
+            }
+            sb.append(" Booking ").append(safe(confirmationNumber)).append('.');
+            return sb.toString();
+        }
+
+        /** 19:00 becomes 19.00: the SMS gateway refuses a colon. */
+        static String clock(String text) {
+            return text == null ? "" : text.replaceAll("(\\d):(\\d)", "$1.$2");
+        }
+
+        private static String oneLine(String text) {
+            return text == null ? "" : text.replaceAll("[\\r\\n\\t]+", " ").replaceAll("[!:/?\"*;]", " ")
+                    .replaceAll(" {2,}", " ").trim();
+        }
+
         static String cancelled(String eventTitle, String confirmationNumber) {
             return "InnBucks: we're sorry — the event \"" + safe(eventTitle)
                     + "\" has been CANCELLED. Your booking " + safe(confirmationNumber)
@@ -114,7 +171,7 @@ public class EventChangeNotificationService {
             StringBuilder sb = new StringBuilder("InnBucks: the event \"")
                     .append(safe(eventTitle)).append("\" has been updated.");
             if (newStartDateTime != null && !newStartDateTime.isBlank()) {
-                sb.append(" New date/time: ").append(newStartDateTime).append('.');
+                sb.append(" New date and time ").append(clock(newStartDateTime)).append('.');
             }
             if (newVenue != null && !newVenue.isBlank()) {
                 sb.append(" New venue: ").append(newVenue).append('.');

@@ -47,6 +47,10 @@ class BookingServiceClientExtendHoldContractTest {
     private static final String SALES_CLOSED = """
             { "code": "409 CONFLICT", "message": "Ticket sales for this event have closed.", "data": { "errorCode": "SALES_CLOSED", "salesEndDateTime": "2026-12-05T16:00:00Z" } }
             """;
+    private static final String EVENT_CANCELLED = """
+            { "code": "409 CONFLICT", "message": "This event has been cancelled, so tickets are no longer on sale.", "data": { "errorCode": "EVENT_CANCELLED" } }
+            """;
+
     private static final String EVENT_ENDED = """
             { "code": "409 CONFLICT", "message": "This event has ended, so tickets are no longer on sale.", "data": { "errorCode": "EVENT_ENDED" } }
             """;
@@ -121,6 +125,17 @@ class BookingServiceClientExtendHoldContractTest {
                 .isInstanceOfSatisfying(InvalidPaymentRequestException.class, e -> {
                     assertThat(e.getStatusCode()).isEqualTo(409);
                     assertThat(e.getMessage()).isEqualTo("Ticket sales for this event have closed.");
+                });
+    }
+
+    @Test
+    void eventCancelled_carriesItsErrorCode_andTheGatewaySaysSoInWords() {
+        answer(409, EVENT_CANCELLED);
+
+        assertThatThrownBy(() -> gateway(client()).extendHold(BOOKING.toString(), UNTIL))
+                .isInstanceOfSatisfying(InvalidPaymentRequestException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(409);
+                    assertThat(e.getMessage()).isEqualTo("This event has been cancelled, so tickets are no longer on sale.");
                 });
     }
 

@@ -139,6 +139,50 @@ public class EventResponseDTO {
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private String rejectionReason;
 
+    @Schema(example = "2026-11-30T09:15:00+02:00", nullable = true,
+            description = "When the organizer cancelled the event (TIC-58); absent when it was not cancelled. "
+                    + "salesStatus is then CANCELLED: nothing is sold, and every booking is cancelled and refunded.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private LocalDateTime cancelledAt;
+
+    @Schema(example = "The headline act is ill and the venue cannot offer another date.", nullable = true,
+            description = "What the organizer told the buyers when they cancelled it; absent when not cancelled.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String cancellationReason;
+
+    @Schema(example = "organizer@example.com", nullable = true,
+            description = "Who cancelled it. Organizer and staff views only.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String cancelledBy;
+
+    @Schema(example = "2026-11-30T09:15:00+02:00", nullable = true,
+            description = "When the event was last postponed (TIC-58); absent when it never was. The event moved "
+                    + "in place: startDateTime and endDateTime are the new times, and every ticket stays valid.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private LocalDateTime postponedAt;
+
+    @Schema(example = "2026-12-05T19:00:00+02:00", nullable = true,
+            description = "The start before the first postponement; absent when never postponed.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private LocalDateTime originalStartDateTime;
+
+    @Schema(example = "2026-12-05T23:00:00+02:00", nullable = true,
+            description = "The end before the first postponement; absent when never postponed.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private LocalDateTime originalEndDateTime;
+
+    @Schema(example = "The venue flooded. Same line-up, same seats.", nullable = true,
+            description = "What the organizer told the buyers when they postponed it; absent when none was given.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String postponementReason;
+
+    @Schema(example = "2026-12-14T23:59:00+02:00", nullable = true,
+            description = "Until when a buyer who bought before the postponement may ask for their money back "
+                    + "(POST /bookings/{bookingId}/postponement-refund). Absent when the organizer offered no "
+                    + "refunds, or the event was never postponed. Never after the new start.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private LocalDateTime refundWindowUntil;
+
     @Schema(description = "Creation timestamp (server time).")
     private LocalDateTime createdAt;
 

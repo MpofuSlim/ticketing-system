@@ -56,7 +56,7 @@ class BookingControllerInternalEndpointTest {
                 controller.notifyEventChange(eventId, TOKEN, body());
 
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
-        verify(notifications).broadcast(eventId, "CANCELLED", "Jazz Night", null, null);
+        verify(notifications).broadcast(eventId, "CANCELLED", "Jazz Night", null, null, null, null);
     }
 
     @Test

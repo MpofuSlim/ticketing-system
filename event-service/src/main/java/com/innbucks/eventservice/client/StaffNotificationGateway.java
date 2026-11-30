@@ -32,6 +32,8 @@ public class StaffNotificationGateway {
     public static final String EVENT_SUBMITTED = "EVENT_SUBMITTED";
     /** The event went live without a review (review step off). */
     public static final String EVENT_PUBLISHED = "EVENT_PUBLISHED";
+    /** An event was cancelled (TIC-58); user-service must know the type, or the notice is refused (400). */
+    public static final String EVENT_CANCELLED = "EVENT_CANCELLED";
 
     private final RestTemplate restTemplate;
     private final String userServiceBaseUrl;
@@ -60,7 +62,7 @@ public class StaffNotificationGateway {
             body.put("type", type);
             body.put("subject", subject);
             body.put("message", message);
-            body.put("severity", EVENT_SUBMITTED.equals(type) ? "WARNING" : "INFO");
+            body.put("severity", EVENT_SUBMITTED.equals(type) || EVENT_CANCELLED.equals(type) ? "WARNING" : "INFO");
             if (organizerUuid != null) {
                 body.put("actorId", organizerUuid.toString());
             }

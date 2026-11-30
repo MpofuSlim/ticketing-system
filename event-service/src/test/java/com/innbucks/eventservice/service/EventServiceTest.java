@@ -219,7 +219,9 @@ class EventServiceTest {
     @Test
     void deleteEvent_rejectsNonOwnerTenant() {
         EventRepository repo = mock(EventRepository.class);
-        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class), mock(BookingGateway.class), mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
+        BookingGateway noBookings = mock(BookingGateway.class);
+        when(noBookings.activeCountsIfKnown(any())).thenReturn(Optional.of(java.util.Map.of()));
+        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class), noBookings, mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
 
         UUID eventId = UUID.randomUUID();
         Event existing = Event.builder().eventId(eventId).tenantUserUuid(OWNER_TENANT)
@@ -238,7 +240,7 @@ class EventServiceTest {
     @Test
     void deleteEvent_asAdmin_softDeletesEventOwnedByAnotherTenant() {
         EventRepository repo = mock(EventRepository.class);
-        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class), mock(BookingGateway.class), mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
+        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class), noBookings(), mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
 
         UUID eventId = UUID.randomUUID();
         Event existing = Event.builder().eventId(eventId).tenantUserUuid(OWNER_TENANT)
@@ -926,20 +928,87 @@ class EventServiceTest {
     }
 
     @Test
-    void deleteEvent_notifiesCancellation() {
+    void deleteEvent_withNoBookings_deletes_andTellsNobody() {
         EventRepository repo = mock(EventRepository.class);
+        BookingGateway bookings = mock(BookingGateway.class);
         BookingNotificationGateway notify = mock(BookingNotificationGateway.class);
         EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class),
-                mock(BookingGateway.class), mock(OrganizerGateway.class), notify, mock(OrganizerNotificationGateway.class));
+                bookings, mock(OrganizerGateway.class), notify, mock(OrganizerNotificationGateway.class));
 
         UUID eventId = UUID.randomUUID();
-        when(repo.findByEventIdAndDeletedFalse(eventId)).thenReturn(Optional.of(existingEventFor(eventId)));
+        Event event = existingEventFor(eventId);
+        when(repo.findByEventIdAndDeletedFalse(eventId)).thenReturn(Optional.of(event));
         when(repo.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(bookings.activeCountsIfKnown(any())).thenReturn(Optional.of(java.util.Map.of()));
 
         service.deleteEvent(TENANT_1, eventId);
 
-        verify(notify).notifyEventChange(eq(eventId), eq("CANCELLED"), eq("Jazz Night"),
-                isNull(), isNull());
+        assertTrue(event.isDeleted());
+        verifyNoInteractions(notify);
+    }
+
+    @Test
+    void deleteEvent_withBookings_isRefused_pointingToCancel() {
+        EventRepository repo = mock(EventRepository.class);
+        BookingGateway bookings = mock(BookingGateway.class);
+        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class),
+                bookings, mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
+
+        UUID eventId = UUID.randomUUID();
+        Event event = existingEventFor(eventId);
+        when(repo.findByEventIdAndDeletedFalse(eventId)).thenReturn(Optional.of(event));
+        when(bookings.activeCountsIfKnown(any())).thenReturn(Optional.of(java.util.Map.of(eventId, 3L)));
+
+        com.innbucks.eventservice.exception.ApiProblemException ex = assertThrows(
+                com.innbucks.eventservice.exception.ApiProblemException.class,
+                () -> service.deleteEvent(TENANT_1, eventId));
+
+        assertEquals(EventService.HAS_BOOKINGS, ex.getErrorCode());
+        assertEquals(3L, ex.getExtra().get("activeBookings"));
+        assertFalse(event.isDeleted());
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    void deleteEvent_whenBookingsCannotBeChecked_deletesNothing() {
+        EventRepository repo = mock(EventRepository.class);
+        BookingGateway bookings = mock(BookingGateway.class);
+        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class),
+                bookings, mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
+
+        UUID eventId = UUID.randomUUID();
+        when(repo.findByEventIdAndDeletedFalse(eventId)).thenReturn(Optional.of(existingEventFor(eventId)));
+        when(bookings.activeCountsIfKnown(any())).thenReturn(Optional.empty());
+
+        assertThrows(com.innbucks.eventservice.exception.ServiceUnavailableException.class,
+                () -> service.deleteEvent(TENANT_1, eventId));
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    void aCancelledEvent_cannotBeDeleted_edited_orPublished() {
+        EventRepository repo = mock(EventRepository.class);
+        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class),
+                mock(BookingGateway.class), mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
+
+        UUID eventId = UUID.randomUUID();
+        Event event = existingEventFor(eventId);
+        event.setActive(false);
+        event.setCancelledAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        when(repo.findByEventIdAndDeletedFalse(eventId)).thenReturn(Optional.of(event));
+
+        UpdateEventRequestDTO req = new UpdateEventRequestDTO();
+        req.setTitle("Back on");
+        for (org.junit.jupiter.api.function.Executable call : java.util.List.<org.junit.jupiter.api.function.Executable>of(
+                () -> service.deleteEvent(TENANT_1, eventId),
+                () -> service.updateEvent(TENANT_1, eventId, req),
+                () -> service.activateEvent(TENANT_1, "ROLE_EVENT_ORGANIZER", eventId),
+                () -> service.deactivateEvent(TENANT_1, "ROLE_EVENT_ORGANIZER", eventId))) {
+            com.innbucks.eventservice.exception.ApiProblemException ex = assertThrows(
+                    com.innbucks.eventservice.exception.ApiProblemException.class, call);
+            assertEquals(EventLifecycleService.EVENT_CANCELLED, ex.getErrorCode());
+        }
+        verify(repo, never()).save(any());
     }
 
     // ---------------------------------------------------------------------
@@ -1096,5 +1165,12 @@ class EventServiceTest {
         authenticateAs("ROLE_PRODUCT_MANAGER");
         assertThrows(com.innbucks.eventservice.exception.ConflictException.class,
                 () -> service.activateEvent(null, "ROLE_PRODUCT_MANAGER", eventId));
+    }
+
+    /** booking-service answers that nobody holds a ticket (a delete asks, TIC-58). */
+    private static BookingGateway noBookings() {
+        BookingGateway bookings = mock(BookingGateway.class);
+        when(bookings.activeCountsIfKnown(any())).thenReturn(Optional.of(java.util.Map.of()));
+        return bookings;
     }
 }

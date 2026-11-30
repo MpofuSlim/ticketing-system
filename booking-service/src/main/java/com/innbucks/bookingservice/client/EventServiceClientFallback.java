@@ -39,6 +39,14 @@ public class EventServiceClientFallback implements EventServiceClient {
     }
 
     @Override
+    public ApiResult<java.util.List<com.innbucks.bookingservice.dto.CancelledEventDTO>> cancellations(
+            String since, int limit, String internalToken) {
+        log.warn("event-service circuit open or call failed (cancellations) since={}", since);
+        return ApiResult.<java.util.List<com.innbucks.bookingservice.dto.CancelledEventDTO>>builder()
+                .code("503").message("event unavailable").data(null).build();
+    }
+
+    @Override
     public ApiResult<com.innbucks.bookingservice.dto.ScannerAccessDTO> scannerAccess(
             java.util.UUID userUuid, java.util.UUID eventId, String internalToken) {
         log.warn("event-service circuit open or call failed (scannerAccess) eventId={}", eventId);

@@ -1,0 +1,290 @@
+package com.innbucks.eventservice.service;
+
+import com.innbucks.eventservice.cache.PublicEventCatalog;
+import com.innbucks.eventservice.client.BookingCancellationGateway;
+import com.innbucks.eventservice.client.BookingNotificationGateway;
+import com.innbucks.eventservice.client.StaffNotificationGateway;
+import com.innbucks.eventservice.config.MarketTimeZone;
+import com.innbucks.eventservice.dto.EventResponseDTO;
+import com.innbucks.eventservice.dto.SalesStatus;
+import com.innbucks.eventservice.dto.lifecycle.CancelEventRequestDTO;
+import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
+import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
+import com.innbucks.eventservice.entity.Event;
+import com.innbucks.eventservice.entity.EventCategory;
+import com.innbucks.eventservice.exception.ApiProblemException;
+import com.innbucks.eventservice.exception.BadRequestException;
+import com.innbucks.eventservice.exception.ForbiddenException;
+import com.innbucks.eventservice.mapper.EventMapper;
+import com.innbucks.eventservice.repository.EventRepository;
+import com.innbucks.eventservice.security.AuthDetailsKeys;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class EventLifecycleServiceTest {
+
+    private static final UUID ORGANIZER = UUID.randomUUID();
+    private static final MarketTimeZone ZW = new MarketTimeZone("ZW");
+
+    private EventRepository repo;
+    private BookingCancellationGateway cancellations;
+    private BookingNotificationGateway notices;
+    private StaffNotificationGateway staff;
+    private EventLifecycleService service;
+
+    @BeforeEach
+    void setUp() {
+        repo = mock(EventRepository.class);
+        cancellations = mock(BookingCancellationGateway.class);
+        notices = mock(BookingNotificationGateway.class);
+        staff = mock(StaffNotificationGateway.class);
+        EventMapper mapper = new EventMapper();
+        service = new EventLifecycleService(repo, ZW, mapper, PublicEventCatalog.uncached(mapper),
+                cancellations, notices);
+        service.setStaffNotificationGateway(staff);
+        when(repo.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
+        signedInAs(ORGANIZER, "ROLE_EVENT_ORGANIZER");
+    }
+
+    @AfterEach
+    void signOut() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private static void signedInAs(UUID organizer, String role) {
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                "organizer@example.com", null, List.of(new SimpleGrantedAuthority(role)));
+        Map<String, Object> details = new HashMap<>();
+        details.put(AuthDetailsKeys.ORGANIZER_UUID, organizer);
+        auth.setDetails(details);
+        SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+
+    private Event liveEvent(int daysAhead) {
+        LocalDateTime start = LocalDateTime.now(ZoneOffset.UTC).plusDays(daysAhead).withNano(0);
+        Event event = Event.builder()
+                .eventId(UUID.randomUUID()).tenantUserUuid(ORGANIZER).title("Jazz Night")
+                .venue("Reps Theatre").country("Zimbabwe").category(EventCategory.CONCERT)
+                .startDateTime(start).endDateTime(start.plusHours(4))
+                .totalCapacity(100).availableTickets(100).deleted(false).active(true)
+                .approvedAt(LocalDateTime.now(ZoneOffset.UTC).minusDays(5))
+                .build();
+        when(repo.lockById(event.getEventId())).thenReturn(Optional.of(event));
+        return event;
+    }
+
+    private static CancelEventRequestDTO reason(String text) {
+        return new CancelEventRequestDTO(text);
+    }
+
+    // ------------------------------------------------------------------ cancel
+
+    @Test
+    void cancel_stopsSales_recordsWhyAndWho_andHandsTheBookingsOver() {
+        Event event = liveEvent(5);
+        when(cancellations.cancelBookings(any(), any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of(new BookingCancellationGateway.Progress(12, 9, true)));
+
+        EventCancellationDTO result = service.cancel(event.getEventId(), reason("  The act is <b>ill</b>.  "));
+
+        assertFalse(event.isActive());
+        assertNotNull(event.getCancelledAt());
+        assertEquals("The act is ill.", event.getCancellationReason(), "plain text, trimmed");
+        assertEquals("organizer@example.com", event.getCancelledBy());
+        assertEquals(SalesStatus.CANCELLED, result.getEvent().getSalesStatus());
+        assertEquals("DONE", result.getBookings().getStatus());
+        assertEquals(12L, result.getBookings().getCancelled());
+        assertEquals(9L, result.getBookings().getRefundsOwed());
+        verify(cancellations).cancelBookings(eq(event.getEventId()), eq(ORGANIZER), eq("Jazz Night"),
+                eq(event.getStartDateTime()), eq(event.getCancelledAt()), eq("The act is ill."));
+        verify(staff).notifyReviewStaff(eq(StaffNotificationGateway.EVENT_CANCELLED), eq(event.getEventId()),
+                anyString(), anyString(), eq(ORGANIZER), anyString());
+    }
+
+    @Test
+    void cancel_whenBookingServiceIsBusy_isStillDone_andSaysTheBookingsArePending() {
+        Event event = liveEvent(5);
+        when(cancellations.cancelBookings(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        EventCancellationDTO result = service.cancel(event.getEventId(), reason("Storm"));
+
+        assertTrue(event.isCancelled());
+        assertEquals("PENDING", result.getBookings().getStatus());
+        assertNull(result.getBookings().getCancelled());
+    }
+
+    @Test
+    void cancel_again_changesNothing_butHandsTheBookingsOverAgain() {
+        Event event = liveEvent(5);
+        LocalDateTime first = LocalDateTime.now(ZoneOffset.UTC).minusHours(1);
+        event.setActive(false);
+        event.setCancelledAt(first);
+        event.setCancellationReason("Storm");
+        when(cancellations.cancelBookings(any(), any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of(new BookingCancellationGateway.Progress(3, 2, true)));
+
+        service.cancel(event.getEventId(), reason("Another reason"));
+
+        assertEquals(first, event.getCancelledAt());
+        assertEquals("Storm", event.getCancellationReason());
+        verify(repo, never()).save(any());
+        verify(cancellations).cancelBookings(any(), any(), any(), any(), eq(first), eq("Storm"));
+        verifyNoInteractions(staff);
+    }
+
+    @Test
+    void cancel_refusesAnEndedEvent_aSeriesDate_andAStranger() {
+        Event ended = liveEvent(-1);
+        ApiProblemException endedEx = assertThrows(ApiProblemException.class,
+                () -> service.cancel(ended.getEventId(), reason("x")));
+        assertEquals(EventLifecycleService.EVENT_ENDED, endedEx.getErrorCode());
+
+        Event seriesDate = liveEvent(5);
+        seriesDate.setSeriesId(UUID.randomUUID());
+        seriesDate.setSeriesState("READY");
+        ApiProblemException seriesEx = assertThrows(ApiProblemException.class,
+                () -> service.cancel(seriesDate.getEventId(), reason("x")));
+        assertEquals(EventLifecycleService.SERIES_EVENT, seriesEx.getErrorCode());
+
+        Event other = liveEvent(5);
+        signedInAs(UUID.randomUUID(), "ROLE_EVENT_ORGANIZER");
+        assertThrows(ForbiddenException.class, () -> service.cancel(other.getEventId(), reason("x")));
+
+        verify(repo, never()).save(any());
+        verifyNoInteractions(cancellations);
+    }
+
+    @Test
+    void cancel_byStaff_isAllowed_withoutOwningTheEvent() {
+        Event event = liveEvent(5);
+        signedInAs(null, "ROLE_PRODUCT_MANAGER");
+        when(cancellations.cancelBookings(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        service.cancel(event.getEventId(), reason("Licence withdrawn"));
+
+        assertTrue(event.isCancelled());
+    }
+
+    @Test
+    void cancel_withABlankReason_isRefused() {
+        Event event = liveEvent(5);
+        assertThrows(BadRequestException.class, () -> service.cancel(event.getEventId(), reason("  <p> </p> ")));
+        assertFalse(event.isCancelled());
+    }
+
+    // ---------------------------------------------------------------- postpone
+
+    private static PostponeEventRequestDTO postpone(LocalDateTime localStart, int hours, Integer days, String why) {
+        return new PostponeEventRequestDTO(localStart, localStart.plusHours(hours), days, why);
+    }
+
+    @Test
+    void postpone_movesTheEventInPlace_keepsTheOriginal_andOpensTheRefundWindow() {
+        Event event = liveEvent(5);
+        LocalDateTime oldStart = event.getStartDateTime();
+        LocalDateTime oldEnd = event.getEndDateTime();
+        LocalDateTime newLocal = ZW.toMarketLocal(oldStart.plusDays(14));
+
+        EventResponseDTO result = service.postpone(event.getEventId(), postpone(newLocal, 4, 7, "Flooded"));
+
+        assertEquals(oldStart.plusDays(14), event.getStartDateTime(), "market-local in, UTC stored");
+        assertEquals(oldStart.plusDays(14).plusHours(4), event.getEndDateTime());
+        assertEquals(oldStart, event.getOriginalStartDateTime());
+        assertEquals(oldEnd, event.getOriginalEndDateTime());
+        assertTrue(event.isActive(), "a postponed event keeps selling");
+        assertEquals(SalesStatus.ON_SALE, result.getSalesStatus());
+        assertNotNull(event.getRefundWindowUntil());
+        assertTrue(event.getRefundWindowUntil().isBefore(LocalDateTime.now(ZoneOffset.UTC).plusDays(7).plusMinutes(1)));
+        verify(notices).notifyPostponed(eq(event.getEventId()), eq("Jazz Night"), anyString(), anyString(),
+                eq("Flooded"));
+    }
+
+    @Test
+    void postpone_twice_keepsTheFirstOriginalDate() {
+        Event event = liveEvent(5);
+        LocalDateTime first = event.getStartDateTime();
+        service.postpone(event.getEventId(), postpone(ZW.toMarketLocal(first.plusDays(7)), 4, 0, null));
+        service.postpone(event.getEventId(), postpone(ZW.toMarketLocal(first.plusDays(21)), 4, 0, null));
+
+        assertEquals(first, event.getOriginalStartDateTime());
+        assertEquals(first.plusDays(21), event.getStartDateTime());
+    }
+
+    @Test
+    void postpone_withZeroDays_offersNoRefund() {
+        Event event = liveEvent(5);
+        service.postpone(event.getEventId(), postpone(ZW.toMarketLocal(event.getStartDateTime().plusDays(7)), 4, 0, null));
+
+        assertNull(event.getRefundWindowUntil());
+        verify(notices).notifyPostponed(any(), any(), anyString(), isNull(), isNull());
+    }
+
+    @Test
+    void refundWindow_neverRunsPastTheNewStart() {
+        LocalDateTime now = LocalDateTime.of(2026, 11, 30, 8, 0);
+        LocalDateTime newStart = now.plusDays(3);
+        assertEquals(newStart, EventLifecycleService.refundWindowUntil(now, 14, newStart));
+        assertEquals(now.plusDays(2), EventLifecycleService.refundWindowUntil(now, 2, newStart));
+        assertNull(EventLifecycleService.refundWindowUntil(now, 0, newStart));
+    }
+
+    @Test
+    void salesEnd_movesWithTheStart_neverPastTheNewEnd() {
+        LocalDateTime oldStart = LocalDateTime.of(2026, 12, 5, 17, 0);
+        LocalDateTime newStart = oldStart.plusDays(14);
+        assertEquals(oldStart.minusHours(1).plusDays(14),
+                EventLifecycleService.movedSalesEnd(oldStart.minusHours(1), oldStart, newStart, newStart.plusHours(4)));
+        assertEquals(newStart.plusHours(1),
+                EventLifecycleService.movedSalesEnd(oldStart.plusHours(3), oldStart, newStart, newStart.plusHours(1)),
+                "capped at the new end");
+        assertNull(EventLifecycleService.movedSalesEnd(null, oldStart, newStart, newStart.plusHours(4)));
+    }
+
+    @Test
+    void postpone_refusesThePast_theSameTime_aCancelledEvent_andAnEndedOne() {
+        Event event = liveEvent(5);
+        assertThrows(BadRequestException.class, () -> service.postpone(event.getEventId(),
+                postpone(ZW.toMarketLocal(LocalDateTime.now(ZoneOffset.UTC).minusHours(1)), 4, 3, null)));
+        assertThrows(BadRequestException.class, () -> service.postpone(event.getEventId(),
+                new PostponeEventRequestDTO(ZW.toMarketLocal(event.getStartDateTime()),
+                        ZW.toMarketLocal(event.getEndDateTime()), 3, null)));
+
+        Event cancelled = liveEvent(5);
+        cancelled.setActive(false);
+        cancelled.setCancelledAt(LocalDateTime.now(ZoneOffset.UTC));
+        ApiProblemException cancelledEx = assertThrows(ApiProblemException.class, () -> service.postpone(
+                cancelled.getEventId(), postpone(ZW.toMarketLocal(cancelled.getStartDateTime().plusDays(7)), 4, 3, null)));
+        assertEquals(EventLifecycleService.EVENT_CANCELLED, cancelledEx.getErrorCode());
+
+        Event ended = liveEvent(-1);
+        ApiProblemException endedEx = assertThrows(ApiProblemException.class, () -> service.postpone(
+                ended.getEventId(), postpone(ZW.toMarketLocal(LocalDateTime.now(ZoneOffset.UTC).plusDays(7)), 4, 3, null)));
+        assertEquals(EventLifecycleService.EVENT_ENDED, endedEx.getErrorCode());
+
+        verify(repo, never()).save(any());
+        verifyNoInteractions(notices);
+    }
+
+    @Test
+    void cancelledStatus_beatsEveryOtherStatus() {
+        LocalDateTime now = LocalDateTime.of(2026, 11, 30, 8, 0);
+        assertEquals(SalesStatus.CANCELLED, SalesStatus.of(false, false, true, null, null, now.plusDays(1), now));
+        assertEquals(SalesStatus.CANCELLED, SalesStatus.of(false, true, true, null, null, now.minusDays(1), now));
+    }
+}

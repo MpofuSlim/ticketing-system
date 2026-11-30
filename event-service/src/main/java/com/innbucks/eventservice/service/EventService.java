@@ -207,6 +207,7 @@ public class EventService {
         dto.setSubmittedAt(null);
         dto.setApprovedAt(null);
         dto.setRejectionReason(null);
+        dto.setCancelledBy(null);
         return dto;
     }
 
@@ -385,7 +386,7 @@ public class EventService {
         // including anonymous callers, gets 404 so it can't be read by guessing/
         // harvesting the UUID.
         boolean owner = callerMayViewUnpublished(event);
-        boolean published = event.isActive() && !event.isRejected();
+        boolean published = publiclyVisible(event);
         if (!published && !owner) {
             log.warn("Rejecting access to non-published event eventId={} active={} rejected={}",
                     eventId, event.isActive(), event.isRejected());
@@ -937,6 +938,7 @@ public class EventService {
                     action, eventId, tenantUserUuid, event.getTenantUserUuid());
             throw new ForbiddenException("You are not authorized to update this event");
         }
+        requireNotCancelled(event);
         return event;
     }
 
@@ -947,7 +949,7 @@ public class EventService {
         // Same visibility rule as getEventById: a draft/rejected event's banner is
         // owner/admin-only; anonymous callers get 404 so the artwork of an
         // unpublished event isn't exposed by UUID.
-        boolean published = event.isActive() && !event.isRejected();
+        boolean published = publiclyVisible(event);
         if (!published && !callerMayViewUnpublished(event)) {
             throw new NotFoundException("Event not found");
         }
@@ -1092,6 +1094,7 @@ public class EventService {
                     eventId, tenantUserUuid, event.getTenantUserUuid());
             throw new ForbiddenException("You are not authorized to update this event");
         }
+        requireNotCancelled(event);
         // A series template's times are its next date's, set by the generator
         // (V24); every date's times and sales window come from the schedule.
         if (com.innbucks.eventservice.entity.SeriesState.isTemplate(event)
@@ -1192,7 +1195,9 @@ public class EventService {
                     saved.getEventId(),
                     BookingNotificationGateway.CHANGE_UPDATED,
                     saved.getTitle(),
-                    startChanged ? String.valueOf(saved.getStartDateTime()) : null,
+                    // In words at the market's local time: this goes straight into
+                    // the buyers' message (it used to be the raw UTC value).
+                    startChanged ? NOTICE_TIME.format(marketTimeZone.toMarketLocal(saved.getStartDateTime())) : null,
                     venueChanged ? saved.getVenue() : null);
         }
 
@@ -1350,12 +1355,17 @@ public class EventService {
         return eventRepository.findByEventIdAndDeletedFalse(eventId)
                 .map(event -> SalesWindowDTO.builder()
                         .eventId(event.getEventId())
-                        .status(SalesStatus.of(event.isActive(), event.isRejected(), event.getSalesStartAt(),
+                        .status(SalesStatus.of(event.isActive(), event.isRejected(), event.isCancelled(), event.getSalesStartAt(),
                                 event.getSalesEndAt(), event.getEndDateTime(),
                                 LocalDateTime.now(ZoneOffset.UTC)).name())
                         .salesStartDateTime(event.getSalesStartAt())
                         .salesEndDateTime(event.getSalesEndAt())
+                        .startDateTime(event.getStartDateTime())
                         .endDateTime(event.getEndDateTime())
+                        .cancelledAt(event.getCancelledAt())
+                        .postponedAt(event.getPostponedAt())
+                        .refundWindowUntil(event.getRefundWindowUntil())
+                        .title(event.getTitle())
                         .tenantUserUuid(event.getTenantUserUuid())
                         .termsVersion(event.getTermsVersion())
                         .bookingQuestions(termsAndQuestions == null
@@ -1376,7 +1386,7 @@ public class EventService {
     public com.innbucks.eventservice.dto.EventTermsDTO getTerms(UUID eventId, int version) {
         Event event = eventRepository.findByEventIdAndDeletedFalse(eventId)
                 .orElseThrow(() -> new NotFoundException("Event not found"));
-        boolean published = event.isActive() && !event.isRejected();
+        boolean published = publiclyVisible(event);
         if (!published && !callerMayViewUnpublished(event)) {
             throw new NotFoundException("Event not found");
         }
@@ -1449,6 +1459,7 @@ public class EventService {
                         eventId, tenantUserUuid, event.getTenantUserUuid());
                 throw new ForbiddenException("You are not authorized to activate this event");
             }
+            requireNotCancelled(event);
             boolean review = reviewRequired();
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
 
@@ -1540,6 +1551,7 @@ public class EventService {
                     eventId, tenantUserUuid, event.getTenantUserUuid());
             throw new ForbiddenException("You are not authorized to deactivate this event");
         }
+        requireNotCancelled(event);
 
         boolean wasActive = event.isActive();
         event.setActive(false);
@@ -1587,6 +1599,7 @@ public class EventService {
                         log.warn("Reject failed, event not found eventId={}", eventId);
                         return new NotFoundException("Event not found");
                     });
+            requireNotCancelled(event);
             boolean wasRejected = event.isRejected();
             event.setRejected(true);
             event.setActive(false);
@@ -1632,6 +1645,7 @@ public class EventService {
                         log.warn("Approve failed, event not found eventId={}", eventId);
                         return new NotFoundException("Event not found");
                     });
+            requireNotCancelled(event);
             ReviewStatus status = ReviewStatus.of(event);
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
             if (review) {
@@ -1839,9 +1853,18 @@ public class EventService {
                     eventId, tenantUserUuid, event.getTenantUserUuid());
             throw new ForbiddenException("You are not authorized to delete this event");
         }
+        if (event.isCancelled()) {
+            // Its buyers are owed refunds and still open it from their tickets.
+            throw new com.innbucks.eventservice.exception.ApiProblemException(
+                    org.springframework.http.HttpStatus.CONFLICT, EventLifecycleService.EVENT_CANCELLED,
+                    "A cancelled event stays on record for its buyers. It can't be deleted.");
+        }
+        boolean template = com.innbucks.eventservice.entity.SeriesState.isTemplate(event);
+        if (!template) {
+            requireNoBookings(eventId);
+        }
 
         event.setDeleted(true);
-        boolean template = com.innbucks.eventservice.entity.SeriesState.isTemplate(event);
         if (template && seriesTemplates != null) {
             // Deleting a series' template ends the series (V24). Its dates are
             // ordinary events and stay as they are.
@@ -1851,17 +1874,49 @@ public class EventService {
         publicEventCatalog.invalidateAll();
         log.info("Event deleted (soft) eventId={} tenantUserUuid={} seriesTemplate={}", eventId, tenantUserUuid,
                 template);
-        if (template) {
-            // A template sells nothing, so nobody holds a ticket to tell.
-            return;
-        }
+        // Nobody holds a ticket (requireNoBookings), so nobody is told: an event
+        // with sold tickets is cancelled (POST /events/{id}/cancel), never deleted.
+    }
 
-        // A soft-delete is a cancellation — tell confirmed attendees. Best-effort.
-        bookingNotificationGateway.notifyEventChange(
-                event.getEventId(),
-                BookingNotificationGateway.CHANGE_CANCELLED,
-                event.getTitle(),
-                null, null);
+    /** The refusal when a DELETE meets an event someone holds a ticket for (TIC-58). */
+    public static final String HAS_BOOKINGS = "HAS_BOOKINGS";
+
+    /**
+     * Refuses to delete an event with an active booking (PENDING or CONFIRMED):
+     * its buyers would be left with tickets to nothing and no refund on record.
+     * Such an event is cancelled instead. Fails closed: when booking-service
+     * cannot be asked, nothing is deleted (503).
+     */
+    private void requireNoBookings(UUID eventId) {
+        Map<UUID, Long> counts = bookingGateway.activeCountsIfKnown(List.of(eventId))
+                .orElseThrow(() -> new com.innbucks.eventservice.exception.ServiceUnavailableException(
+                        "We couldn't check the event's bookings just now, so nothing was deleted. Try again."));
+        long active = counts.getOrDefault(eventId, 0L);
+        if (active > 0) {
+            throw new com.innbucks.eventservice.exception.ApiProblemException(
+                    org.springframework.http.HttpStatus.CONFLICT, HAS_BOOKINGS,
+                    "People hold tickets for this event. Cancel it instead, so they are refunded.",
+                    Map.of("activeBookings", active));
+        }
+    }
+
+    /** Every write to a cancelled event is refused (TIC-58): it is final. */
+    private static void requireNotCancelled(Event event) {
+        if (event.isCancelled()) {
+            throw new com.innbucks.eventservice.exception.ApiProblemException(
+                    org.springframework.http.HttpStatus.CONFLICT, EventLifecycleService.EVENT_CANCELLED,
+                    EventLifecycleService.CANCELLED_MESSAGE);
+        }
+    }
+
+    /**
+     * Who may read an event by id: anyone when it is published, or when it was
+     * published and then cancelled (its buyers still open it from their
+     * tickets); otherwise only its owner and platform staff.
+     */
+    private static boolean publiclyVisible(Event event) {
+        return (event.isActive() && !event.isRejected())
+                || (event.isCancelled() && event.getApprovedAt() != null);
     }
 
     public void deleteEvent(UUID tenantUserUuid, UUID eventId) {

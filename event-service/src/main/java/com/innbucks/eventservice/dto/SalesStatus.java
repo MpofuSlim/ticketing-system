@@ -13,6 +13,7 @@ import java.time.LocalDateTime;
  * {@code salesStatus} filter (EventRepository, the same rule in SQL) and by the
  * internal sales window booking-service asks before each sale:
  * <ol>
+ *   <li>cancelled (V26, TIC-58): {@link #CANCELLED}, whatever else holds;</li>
  *   <li>not active, or rejected: {@link #NOT_PUBLISHED};</li>
  *   <li>at or after the event's end: {@link #ENDED};</li>
  *   <li>at or after the sales end (when one is set): {@link #SALES_CLOSED};</li>
@@ -22,23 +23,28 @@ import java.time.LocalDateTime;
  * With no sales end, sales close when the event ENDS, not when it starts, so
  * door sales keep working. The sales end is always after the sales start and
  * no later than the event's end (EventService refuses anything else), so steps
- * 3 and 4 never both apply. Times are UTC wall clocks, as stored.
+ * 4 and 5 never both apply. Times are UTC wall clocks, as stored.
  */
 @Schema(description = """
         Whether tickets can be bought right now, worked out when the response was built.
         ON_SALE: buyable. NOT_YET_ON_SALE: published, sales open at salesStartDateTime.
         SALES_CLOSED: published and not over, but sales closed at salesEndDateTime.
         ENDED: the event's end has passed. NOT_PUBLISHED: a draft or a rejected event (only its owner and staff see it).
+        CANCELLED: the organizer cancelled the event; it sells nothing and its bookings are refunded.
         """)
 public enum SalesStatus {
     ON_SALE,
     NOT_YET_ON_SALE,
     SALES_CLOSED,
     ENDED,
-    NOT_PUBLISHED;
+    NOT_PUBLISHED,
+    CANCELLED;
 
-    public static SalesStatus of(boolean active, boolean rejected, LocalDateTime salesStartAt,
+    public static SalesStatus of(boolean active, boolean rejected, boolean cancelled, LocalDateTime salesStartAt,
                                  LocalDateTime salesEndAt, LocalDateTime endAt, LocalDateTime nowUtc) {
+        if (cancelled) {
+            return CANCELLED;
+        }
         if (!active || rejected) {
             return NOT_PUBLISHED;
         }

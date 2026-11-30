@@ -183,6 +183,48 @@ public class Event {
     @Column(name = "series_paused_sales_end_at")
     private LocalDateTime seriesPausedSalesEndAt;
 
+    /**
+     * When the event was cancelled (V26, TIC-58); null = not cancelled. A
+     * cancelled event is never active again (chk_events_cancelled_inactive):
+     * it sells nothing, and booking-service cancels and refunds its bookings.
+     * The row stays so buyers can still open it and see that it was cancelled.
+     */
+    @Column(name = "cancelled_at")
+    private LocalDateTime cancelledAt;
+
+    @Column(name = "cancellation_reason", length = 1000)
+    private String cancellationReason;
+
+    @Column(name = "cancelled_by", length = 254)
+    private String cancelledBy;
+
+    /** The latest postponement (V26); null = never postponed. The event moved in place. */
+    @Column(name = "postponed_at")
+    private LocalDateTime postponedAt;
+
+    /** The start and end before the FIRST postponement; later postponements leave them. */
+    @Column(name = "original_start_date_time")
+    private LocalDateTime originalStartDateTime;
+
+    @Column(name = "original_end_date_time")
+    private LocalDateTime originalEndDateTime;
+
+    @Column(name = "postponement_reason", length = 1000)
+    private String postponementReason;
+
+    /**
+     * The last moment a buyer who bought before the postponement may ask for
+     * their money back (UTC); null = the organizer offered no refunds. Never
+     * after the event's new start.
+     */
+    @Column(name = "refund_window_until")
+    private LocalDateTime refundWindowUntil;
+
+    /** True once the event has been cancelled. */
+    public boolean isCancelled() {
+        return cancelledAt != null;
+    }
+
     @Column(updatable = false)
     private LocalDateTime createdAt;
 

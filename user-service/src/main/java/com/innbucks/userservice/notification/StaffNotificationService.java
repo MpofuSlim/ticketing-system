@@ -45,7 +45,8 @@ public class StaffNotificationService {
 
     static final Map<String, List<String>> AUDIENCES = Map.of(
             NotificationType.EVENT_SUBMITTED, EVENT_REVIEWERS,
-            NotificationType.EVENT_PUBLISHED, EVENT_REVIEWERS);
+            NotificationType.EVENT_PUBLISHED, EVENT_REVIEWERS,
+            NotificationType.EVENT_CANCELLED, EVENT_REVIEWERS);
 
     /**
      * A console route: one leading slash, then path and query characters only.

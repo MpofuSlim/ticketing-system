@@ -71,15 +71,15 @@ class EventSalesEndTest {
         LocalDateTime salesEnd = NOW.plusHours(1);
         LocalDateTime end = NOW.plusHours(5);
 
-        assertEquals(SalesStatus.ON_SALE, SalesStatus.of(true, false, null, salesEnd, end, NOW));
-        assertEquals(SalesStatus.ON_SALE, SalesStatus.of(true, false, null, salesEnd, end, salesEnd.minusNanos(1)),
+        assertEquals(SalesStatus.ON_SALE, SalesStatus.of(true, false, false, null, salesEnd, end, NOW));
+        assertEquals(SalesStatus.ON_SALE, SalesStatus.of(true, false, false, null, salesEnd, end, salesEnd.minusNanos(1)),
                 "on sale up to the instant before");
-        assertEquals(SalesStatus.SALES_CLOSED, SalesStatus.of(true, false, null, salesEnd, end, salesEnd),
+        assertEquals(SalesStatus.SALES_CLOSED, SalesStatus.of(true, false, false, null, salesEnd, end, salesEnd),
                 "closed AT the scheduled instant");
-        assertEquals(SalesStatus.SALES_CLOSED, SalesStatus.of(true, false, null, salesEnd, end, end.minusNanos(1)));
-        assertEquals(SalesStatus.ENDED, SalesStatus.of(true, false, null, salesEnd, end, end),
+        assertEquals(SalesStatus.SALES_CLOSED, SalesStatus.of(true, false, false, null, salesEnd, end, end.minusNanos(1)));
+        assertEquals(SalesStatus.ENDED, SalesStatus.of(true, false, false, null, salesEnd, end, end),
                 "once the event is over it reads ENDED, as without a sales end");
-        assertEquals(SalesStatus.ENDED, SalesStatus.of(true, false, null, end, end, end),
+        assertEquals(SalesStatus.ENDED, SalesStatus.of(true, false, false, null, end, end, end),
                 "a sales end AT the event's end changes nothing");
     }
 
@@ -87,8 +87,8 @@ class EventSalesEndTest {
     void status_unpublishedWinsOverAClosedSale() {
         LocalDateTime salesEnd = NOW.minusHours(1);
         LocalDateTime end = NOW.plusHours(5);
-        assertEquals(SalesStatus.NOT_PUBLISHED, SalesStatus.of(false, false, null, salesEnd, end, NOW), "draft");
-        assertEquals(SalesStatus.NOT_PUBLISHED, SalesStatus.of(true, true, null, salesEnd, end, NOW), "rejected");
+        assertEquals(SalesStatus.NOT_PUBLISHED, SalesStatus.of(false, false, false, null, salesEnd, end, NOW), "draft");
+        assertEquals(SalesStatus.NOT_PUBLISHED, SalesStatus.of(true, true, false, null, salesEnd, end, NOW), "rejected");
     }
 
     @Test
@@ -96,9 +96,9 @@ class EventSalesEndTest {
         LocalDateTime start = NOW.plusDays(1);
         LocalDateTime salesEnd = NOW.plusDays(2);
         LocalDateTime end = NOW.plusDays(3);
-        assertEquals(SalesStatus.NOT_YET_ON_SALE, SalesStatus.of(true, false, start, salesEnd, end, NOW));
-        assertEquals(SalesStatus.ON_SALE, SalesStatus.of(true, false, start, salesEnd, end, start));
-        assertEquals(SalesStatus.SALES_CLOSED, SalesStatus.of(true, false, start, salesEnd, end, salesEnd));
+        assertEquals(SalesStatus.NOT_YET_ON_SALE, SalesStatus.of(true, false, false, start, salesEnd, end, NOW));
+        assertEquals(SalesStatus.ON_SALE, SalesStatus.of(true, false, false, start, salesEnd, end, start));
+        assertEquals(SalesStatus.SALES_CLOSED, SalesStatus.of(true, false, false, start, salesEnd, end, salesEnd));
     }
 
     // ---- create -------------------------------------------------------------

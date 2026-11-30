@@ -74,7 +74,7 @@ class EventChangeNotificationServiceTest {
         verify(sms).sendSms(eq("+263771111111"), msg.capture(), anyString());
         assertThat(msg.getValue())
                 .contains("Jazz Night")
-                .contains("2026-07-01T19:00")
+                .contains("2026-07-01T19.00")
                 .contains("New Stadium")
                 .contains("INN-A");
     }
