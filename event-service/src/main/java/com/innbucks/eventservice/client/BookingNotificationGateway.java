@@ -97,8 +97,7 @@ public class BookingNotificationGateway {
                     return null;
                 },
                 throwable -> {
-                    log.warn("bookingEventChangeNotify breaker fallback eventId={} changeType={}",
-                            eventId, CHANGE_POSTPONED, throwable);
+                    log.warn("bookingEventPostponedNotify breaker fallback eventId={}", eventId, throwable);
                     return null;
                 });
     }

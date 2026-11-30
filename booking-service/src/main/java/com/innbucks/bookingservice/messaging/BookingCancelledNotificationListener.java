@@ -195,8 +195,8 @@ public class BookingCancelledNotificationListener {
                 email.sendEmail(emailAddr, subject, message, ref);
                 log.info("Booking-cancel email sent bookingId={} ref={}", booking.getId(), ref);
             } catch (RuntimeException ex) {
-                log.warn("Booking-cancel email failed bookingId={} (booking still CANCELLED): {}",
-                        booking.getId(), ex.getMessage());
+                log.warn("Organizer-cancel or refund email failed bookingId={} ref={}: {}",
+                        booking.getId(), ref, ex.getMessage());
             }
         }
         String phone = booking.getPhoneNumber();
