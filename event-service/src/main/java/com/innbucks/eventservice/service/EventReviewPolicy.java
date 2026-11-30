@@ -7,8 +7,8 @@ import org.springframework.stereotype.Component;
 /**
  * Whether an organizer's publish goes through staff review on this cell
  * ({@code events.review.required}, env {@code EVENTS_REVIEW_REQUIRED}, default
- * false). A rollout device like the ticket-number mask: switch it on per cell
- * once the Foundry portal shows "Awaiting approval" and the staff review queue.
+ * true since 2026-11-30, when the Foundry portal showed "Awaiting approval" and
+ * the staff review queue). A host sets it false only to switch review off.
  *
  * <ul>
  *   <li><b>Off:</b> the organizer publishes as before. The first time an event
@@ -28,7 +28,7 @@ public class EventReviewPolicy {
 
     private final boolean required;
 
-    public EventReviewPolicy(@Value("${events.review.required:false}") boolean required) {
+    public EventReviewPolicy(@Value("${events.review.required:true}") boolean required) {
         this.required = required;
         log.info("Event review step is {}", required
                 ? "ON: an organizer's publish submits the event for staff approval"

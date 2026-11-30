@@ -1663,7 +1663,7 @@ public class EventController {
                     is ready to be surfaced via `GET /events/active` and
                     `GET /events/by-country`.
 
-                    **Review step (V17, per cell, `EVENTS_REVIEW_REQUIRED`).** While it
+                    **Review step (V17, `EVENTS_REVIEW_REQUIRED`, on by default).** While it
                     is OFF this publishes as described. While it is ON, the owner's
                     call on an event not yet approved SUBMITS it for review instead:
                     the answer is 200 with message "Event submitted for review",
