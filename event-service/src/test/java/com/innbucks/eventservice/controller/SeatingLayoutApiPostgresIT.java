@@ -152,12 +152,15 @@ class SeatingLayoutApiPostgresIT extends PostgresIntegrationTestBase {
                 .andExpect(jsonPath("$.data.content.sections[0].code").value("N1"))
                 .andReturn()).get("revision").asLong();
 
-        String map = JSON.writeValueAsString(LayoutFixtures.stadium());
+        // A real change: an identical map writes nothing, so its revision would not move.
+        String map = JSON.writeValueAsString(LayoutFixtures.stadium()).replace("\"capacity\":500", "\"capacity\":400");
+        assertThat(map).contains("\"capacity\":400");
         mvc.perform(put("/seating-layouts/" + layoutId + "/versions/1").with(me())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"revision\":" + revision + ",\"content\":" + map + "}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.revision").value(revision + 1));
+                .andExpect(jsonPath("$.data.revision").value(revision + 1))
+                .andExpect(jsonPath("$.data.standingCapacity").value(400));
         mvc.perform(put("/seating-layouts/" + layoutId + "/versions/1").with(me())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"revision\":" + revision + ",\"content\":" + map + "}"))
