@@ -1,0 +1,441 @@
+package com.innbucks.eventservice.seating;
+
+import com.innbucks.eventservice.exception.FieldErrorsException;
+import com.innbucks.eventservice.seating.LayoutContent.Gate;
+import com.innbucks.eventservice.seating.LayoutContent.Numbering;
+import com.innbucks.eventservice.seating.LayoutContent.Point;
+import com.innbucks.eventservice.seating.LayoutContent.Row;
+import com.innbucks.eventservice.seating.LayoutContent.Section;
+import com.innbucks.eventservice.seating.LayoutContent.Unit;
+
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Whether a layout document is a layout (TIC-34). Every problem is collected
+ * and returned at once, keyed by its place in the document
+ * ({@code sections[2].rows[0].seatTo}), as one 400 "Validation failed", the
+ * shape bean validation already answers with. At most {@link #MAX_ERRORS} are
+ * listed, so a broken 60,000-seat upload cannot build a huge answer.
+ *
+ * <p>Limits keep one document bounded: a layout this validator accepts has at
+ * most {@link #MAX_SEATS} seats, so saving, copying and enumerating its keys
+ * is always cheap.
+ */
+public final class LayoutValidator {
+
+    public static final int MAX_ERRORS = 100;
+    public static final int MAX_GATES = 100;
+    public static final int MAX_SECTIONS = 500;
+    public static final int MAX_ROWS_PER_SECTION = 300;
+    public static final int MAX_SEATS_PER_ROW = 1000;
+    public static final int MAX_SEAT_NUMBER = 9999;
+    public static final int MAX_UNITS_PER_SECTION = 500;
+    public static final int MAX_UNIT_CAPACITY = 100;
+    public static final int MAX_SECTION_CAPACITY = 200_000;
+    public static final int MAX_SEATS = 150_000;
+    public static final int MAX_TOTAL_CAPACITY = 500_000;
+    public static final int MIN_SHAPE_POINTS = 3;
+    public static final int MAX_SHAPE_POINTS = 200;
+    public static final int MAX_NAME_LENGTH = 100;
+
+    /** Section, gate and unit codes: they become part of seat keys, so no separator and no spaces. */
+    static final Pattern CODE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]{0,15}");
+    static final Pattern ROW_LABEL = Pattern.compile("[A-Za-z0-9]{1,8}");
+
+    static final String CODE_RULE = "Use 1 to 16 letters, digits or hyphens, starting with a letter or digit.";
+    static final String ROW_RULE = "Use 1 to 8 letters or digits.";
+
+    private LayoutValidator() {
+    }
+
+    /** Throws {@link FieldErrorsException} listing every problem, or returns when the layout is valid. */
+    public static void validate(LayoutContent content) {
+        Map<String, String> problems = problems(content);
+        if (!problems.isEmpty()) {
+            throw new FieldErrorsException(problems);
+        }
+    }
+
+    /** Every problem, in document order; empty when the layout is valid. */
+    public static Map<String, String> problems(LayoutContent content) {
+        Errors errors = new Errors();
+        if (content == null) {
+            errors.add("content", "A layout is required.");
+            return errors.map;
+        }
+        if (content.schemaVersion() != null && content.schemaVersion() != LayoutContent.SCHEMA_VERSION) {
+            errors.add("schemaVersion", "Only version " + LayoutContent.SCHEMA_VERSION + " is supported.");
+        }
+        Set<String> gateCodes = gates(content.gates(), errors);
+        sections(content.sections(), gateCodes, errors);
+        return errors.map;
+    }
+
+    private static Set<String> gates(List<Gate> gates, Errors errors) {
+        Set<String> codes = new HashSet<>();
+        if (gates == null) {
+            return codes;
+        }
+        if (gates.size() > MAX_GATES) {
+            errors.add("gates", "A layout can have at most " + MAX_GATES + " gates.");
+            return codes;
+        }
+        for (int i = 0; i < gates.size(); i++) {
+            String path = "gates[" + i + "]";
+            Gate gate = gates.get(i);
+            if (gate == null) {
+                errors.add(path, "A gate is required.");
+                continue;
+            }
+            if (code(gate.code(), path + ".code", errors) && !codes.add(upper(gate.code()))) {
+                errors.add(path + ".code", "Another gate already uses this code.");
+            }
+            name(gate.name(), path + ".name", errors);
+            if (gate.position() != null) {
+                point(gate.position(), path + ".position", errors);
+            }
+        }
+        return codes;
+    }
+
+    private static void sections(List<Section> sections, Set<String> gateCodes, Errors errors) {
+        if (sections == null || sections.isEmpty()) {
+            errors.add("sections", "A layout needs at least one section.");
+            return;
+        }
+        if (sections.size() > MAX_SECTIONS) {
+            errors.add("sections", "A layout can have at most " + MAX_SECTIONS + " sections.");
+            return;
+        }
+        Set<String> codes = new HashSet<>();
+        long seats = 0;
+        long capacity = 0;
+        for (int i = 0; i < sections.size() && !errors.full(); i++) {
+            String path = "sections[" + i + "]";
+            Section section = sections.get(i);
+            if (section == null) {
+                errors.add(path, "A section is required.");
+                continue;
+            }
+            if (code(section.code(), path + ".code", errors) && !codes.add(upper(section.code()))) {
+                errors.add(path + ".code", "Another section already uses this code.");
+            }
+            name(section.name(), path + ".name", errors);
+            shape(section.shape(), path + ".shape", errors);
+            boolean capacityOk = false;
+            if (section.capacity() == null) {
+                errors.add(path + ".capacity", "The approved capacity is required.");
+            } else if (section.capacity() < 1 || section.capacity() > MAX_SECTION_CAPACITY) {
+                errors.add(path + ".capacity", "The approved capacity must be between 1 and " + MAX_SECTION_CAPACITY + ".");
+            } else {
+                capacityOk = true;
+                capacity += section.capacity();
+            }
+            sectionGates(section.gates(), gateCodes, path + ".gates", errors);
+            noDuplicates(section.flags(), path + ".flags", errors);
+            if (section.type() == null) {
+                errors.add(path + ".type", "Choose STANDING, SEATED or UNITS.");
+                continue;
+            }
+            switch (section.type()) {
+                case STANDING -> {
+                    if (notEmpty(section.rows())) {
+                        errors.add(path + ".rows", "A standing section has no rows.");
+                    }
+                    if (notEmpty(section.units())) {
+                        errors.add(path + ".units", "A standing section has no units.");
+                    }
+                }
+                case SEATED -> {
+                    if (notEmpty(section.units())) {
+                        errors.add(path + ".units", "A seated section has rows, not units.");
+                    }
+                    long sectionSeats = rows(section.rows(), path, errors);
+                    seats += sectionSeats;
+                    if (capacityOk && sectionSeats > section.capacity()) {
+                        errors.add(path + ".capacity", "The section has " + sectionSeats
+                                + " seats, more than its approved capacity of " + section.capacity() + ".");
+                    }
+                }
+                case UNITS -> {
+                    if (notEmpty(section.rows())) {
+                        errors.add(path + ".rows", "A section of units has units, not rows.");
+                    }
+                    long held = units(section.units(), path, errors);
+                    if (capacityOk && held > section.capacity()) {
+                        errors.add(path + ".capacity", "Its units hold " + held
+                                + " people, more than its approved capacity of " + section.capacity() + ".");
+                    }
+                }
+            }
+        }
+        if (seats > MAX_SEATS) {
+            errors.add("sections", "A layout can have at most " + MAX_SEATS + " seats; this one has " + seats + ".");
+        }
+        if (capacity > MAX_TOTAL_CAPACITY) {
+            errors.add("sections", "The sections' capacities add up to " + capacity
+                    + ", more than the " + MAX_TOTAL_CAPACITY + " a layout can hold.");
+        }
+    }
+
+    /** Returns the section's seat count, counting only rows that are valid. */
+    private static long rows(List<Row> rows, String sectionPath, Errors errors) {
+        if (rows == null || rows.isEmpty()) {
+            errors.add(sectionPath + ".rows", "A seated section needs at least one row.");
+            return 0;
+        }
+        if (rows.size() > MAX_ROWS_PER_SECTION) {
+            errors.add(sectionPath + ".rows", "A section can have at most " + MAX_ROWS_PER_SECTION + " rows.");
+            return 0;
+        }
+        Set<String> labels = new HashSet<>();
+        long seats = 0;
+        for (int r = 0; r < rows.size() && !errors.full(); r++) {
+            String path = sectionPath + ".rows[" + r + "]";
+            Row row = rows.get(r);
+            if (row == null) {
+                errors.add(path, "A row is required.");
+                continue;
+            }
+            if (row.label() == null || !ROW_LABEL.matcher(row.label()).matches()) {
+                errors.add(path + ".label", "The row label is missing or invalid. " + ROW_RULE);
+            } else if (!labels.add(upper(row.label()))) {
+                errors.add(path + ".label", "Another row in this section already uses this label.");
+            }
+            seats += rowSeats(row, path, errors);
+            boolean hasStart = row.start() != null;
+            boolean hasEnd = row.end() != null;
+            if (hasStart != hasEnd) {
+                errors.add(path + (hasStart ? ".end" : ".start"), "Give both the first and the last seat's position, or neither.");
+            }
+            if (hasStart) {
+                point(row.start(), path + ".start", errors);
+            }
+            if (hasEnd) {
+                point(row.end(), path + ".end", errors);
+            }
+        }
+        return seats;
+    }
+
+    /** The row's seat count, or 0 when its numbering is not valid. */
+    private static long rowSeats(Row row, String path, Errors errors) {
+        Integer from = row.seatFrom();
+        Integer to = row.seatTo();
+        if (from == null || from < 1 || from > MAX_SEAT_NUMBER) {
+            errors.add(path + ".seatFrom", "The first seat number must be between 1 and " + MAX_SEAT_NUMBER + ".");
+            return 0;
+        }
+        if (to == null || to < from || to > MAX_SEAT_NUMBER) {
+            errors.add(path + ".seatTo", "The last seat number must be between the first seat number and " + MAX_SEAT_NUMBER + ".");
+            return 0;
+        }
+        Numbering numbering = row.numbering() == null ? Numbering.CONSECUTIVE : row.numbering();
+        if (numbering != Numbering.CONSECUTIVE) {
+            int parity = numbering == Numbering.ODD ? 1 : 0;
+            String rule = numbering == Numbering.ODD ? "odd" : "even";
+            if (from % 2 != parity) {
+                errors.add(path + ".seatFrom", "The row is numbered with " + rule + " numbers only, so the first seat must be " + rule + ".");
+                return 0;
+            }
+            if (to % 2 != parity) {
+                errors.add(path + ".seatTo", "The row is numbered with " + rule + " numbers only, so the last seat must be " + rule + ".");
+                return 0;
+            }
+        }
+        int step = numbering == Numbering.CONSECUTIVE ? 1 : 2;
+        int inRange = (to - from) / step + 1;
+        if (inRange > MAX_SEATS_PER_ROW) {
+            errors.add(path + ".seatTo", "A row can have at most " + MAX_SEATS_PER_ROW + " seats.");
+            return 0;
+        }
+        Set<Integer> removed = new HashSet<>();
+        if (row.removedSeats() != null) {
+            for (int i = 0; i < row.removedSeats().size(); i++) {
+                Integer seat = row.removedSeats().get(i);
+                String seatPath = path + ".removedSeats[" + i + "]";
+                if (!inRow(seat, from, to, step)) {
+                    errors.add(seatPath, "Seat " + seat + " is not in this row.");
+                } else if (!removed.add(seat)) {
+                    errors.add(seatPath, "Seat " + seat + " is listed twice.");
+                }
+            }
+        }
+        if (removed.size() == inRange) {
+            errors.add(path + ".removedSeats", "A row needs at least one seat.");
+        }
+        if (row.seatFlags() != null) {
+            for (Map.Entry<String, List<LayoutContent.SeatFlag>> entry : row.seatFlags().entrySet()) {
+                String flagPath = path + ".seatFlags." + entry.getKey();
+                Integer seat = seatNumber(entry.getKey());
+                if (!inRow(seat, from, to, step) || removed.contains(seat)) {
+                    errors.add(flagPath, "There is no seat " + entry.getKey() + " in this row.");
+                    continue;
+                }
+                if (entry.getValue() == null || entry.getValue().isEmpty()) {
+                    errors.add(flagPath, "List at least one flag, or leave the seat out.");
+                    continue;
+                }
+                noDuplicates(entry.getValue(), flagPath, errors);
+            }
+        }
+        return (long) inRange - removed.size();
+    }
+
+    /** Returns how many people the valid units hold. */
+    private static long units(List<Unit> units, String sectionPath, Errors errors) {
+        if (units == null || units.isEmpty()) {
+            errors.add(sectionPath + ".units", "A section of units needs at least one unit.");
+            return 0;
+        }
+        if (units.size() > MAX_UNITS_PER_SECTION) {
+            errors.add(sectionPath + ".units", "A section can have at most " + MAX_UNITS_PER_SECTION + " units.");
+            return 0;
+        }
+        Set<String> codes = new HashSet<>();
+        long held = 0;
+        for (int u = 0; u < units.size() && !errors.full(); u++) {
+            String path = sectionPath + ".units[" + u + "]";
+            Unit unit = units.get(u);
+            if (unit == null) {
+                errors.add(path, "A unit is required.");
+                continue;
+            }
+            if (code(unit.code(), path + ".code", errors) && !codes.add(upper(unit.code()))) {
+                errors.add(path + ".code", "Another unit in this section already uses this code.");
+            }
+            name(unit.label(), path + ".label", errors);
+            if (unit.capacity() == null || unit.capacity() < 1 || unit.capacity() > MAX_UNIT_CAPACITY) {
+                errors.add(path + ".capacity", "A unit holds between 1 and " + MAX_UNIT_CAPACITY + " people.");
+            } else {
+                held += unit.capacity();
+            }
+            if (unit.position() != null) {
+                point(unit.position(), path + ".position", errors);
+            }
+            noDuplicates(unit.flags(), path + ".flags", errors);
+        }
+        return held;
+    }
+
+    private static void sectionGates(List<String> gates, Set<String> gateCodes, String path, Errors errors) {
+        if (gates == null) {
+            return;
+        }
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < gates.size(); i++) {
+            String gate = gates.get(i);
+            if (gate == null || !gateCodes.contains(upper(gate))) {
+                errors.add(path + "[" + i + "]", "There is no gate " + gate + " in this layout.");
+            } else if (!seen.add(upper(gate))) {
+                errors.add(path + "[" + i + "]", "Gate " + gate + " is listed twice.");
+            }
+        }
+    }
+
+    private static void shape(List<Point> shape, String path, Errors errors) {
+        if (shape == null || shape.size() < MIN_SHAPE_POINTS || shape.size() > MAX_SHAPE_POINTS) {
+            errors.add(path, "A shape needs " + MIN_SHAPE_POINTS + " to " + MAX_SHAPE_POINTS + " points.");
+            return;
+        }
+        for (int i = 0; i < shape.size(); i++) {
+            if (!point(shape.get(i), path + "[" + i + "]", errors)) {
+                return;
+            }
+        }
+    }
+
+    /** A point inside the map: x and y from 0 to 1. */
+    private static boolean point(Point point, String path, Errors errors) {
+        if (point == null || !fraction(point.x()) || !fraction(point.y())) {
+            errors.add(path, "A point needs x and y between 0 and 1.");
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean fraction(Double value) {
+        return value != null && !value.isNaN() && value >= 0 && value <= 1;
+    }
+
+    private static boolean code(String code, String path, Errors errors) {
+        if (code == null || !CODE.matcher(code).matches()) {
+            errors.add(path, "The code is missing or invalid. " + CODE_RULE);
+            return false;
+        }
+        return true;
+    }
+
+    private static void name(String name, String path, Errors errors) {
+        if (name == null || name.isBlank()) {
+            errors.add(path, "A name is required.");
+        } else if (name.length() > MAX_NAME_LENGTH) {
+            errors.add(path, "Use at most " + MAX_NAME_LENGTH + " characters.");
+        }
+    }
+
+    private static <T> void noDuplicates(List<T> values, String path, Errors errors) {
+        if (values == null) {
+            return;
+        }
+        Set<T> seen = new HashSet<>();
+        for (T value : values) {
+            if (value == null) {
+                errors.add(path, "A flag is not recognised.");
+                return;
+            }
+            if (!seen.add(value)) {
+                errors.add(path, "Flag " + value + " is listed twice.");
+                return;
+            }
+        }
+    }
+
+    private static boolean inRow(Integer seat, int from, int to, int step) {
+        return seat != null && seat >= from && seat <= to && (seat - from) % step == 0;
+    }
+
+    private static Integer seatNumber(String key) {
+        if (key == null || key.isEmpty() || key.length() > 4 || !key.chars().allMatch(Character::isDigit)) {
+            return null;
+        }
+        int number = Integer.parseInt(key);
+        // "012" is not how seat 12 is written: one spelling per seat.
+        return String.valueOf(number).equals(key) ? number : null;
+    }
+
+    private static boolean notEmpty(List<?> list) {
+        return list != null && !list.isEmpty();
+    }
+
+    private static String upper(String code) {
+        return code.toUpperCase(Locale.ROOT);
+    }
+
+    /** Collected problems; the first one per path wins, and at most {@link #MAX_ERRORS} are kept. */
+    private static final class Errors {
+        final Map<String, String> map = new LinkedHashMap<>();
+        private boolean truncated;
+
+        void add(String path, String message) {
+            if (map.size() >= MAX_ERRORS) {
+                if (!truncated) {
+                    truncated = true;
+                    map.put("content", "There are more problems. Fix these and save again to see the rest.");
+                }
+                return;
+            }
+            map.putIfAbsent(path, message);
+        }
+
+        boolean full() {
+            return truncated;
+        }
+    }
+}
