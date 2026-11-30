@@ -276,6 +276,8 @@ public class SeriesDateGenerator {
             LocalDateTime from = nowLocal.plusMinutes(closeMinutes);
             LocalDateTime to = nowLocal.plusDays(series.getBookingWindowDays());
             Set<LocalDateTime> made = new HashSet<>(eventRepository.findSeriesStartsFrom(seriesId, nowUtc));
+            // A postponed or cancelled date keeps the start it was made for (TIC-125).
+            made.addAll(eventRepository.findSeriesSlotStartsFrom(seriesId, nowUtc));
             long room = SeriesSchedule.MAX_DATES_IN_WINDOW - eventRepository.countSeriesDatesFrom(seriesId, nowUtc);
             missing = schedule.startsBetween(from, to).stream()
                     .map(marketTimeZone::toUtc)
@@ -323,7 +325,8 @@ public class SeriesDateGenerator {
             return null;
         }
         if (eventRepository.existsBySeriesIdAndStartDateTimeAndSeriesStateIn(seriesId, startUtc,
-                List.of(SeriesState.GENERATING, SeriesState.READY))) {
+                List.of(SeriesState.GENERATING, SeriesState.READY))
+                || eventRepository.existsBySeriesIdAndSeriesSlotStart(seriesId, startUtc)) {
             return null;
         }
         LocalDateTime now = nowUtc();
@@ -476,7 +479,7 @@ public class SeriesDateGenerator {
             boolean paused = series != null && series.getStatus() == EventSeries.Status.PAUSED;
             boolean goesLive = series != null
                     && (series.getStatus() == EventSeries.Status.ACTIVE || paused)
-                    && !locked.isDeleted() && !locked.isRejected();
+                    && !locked.isDeleted() && !locked.isRejected() && !locked.isCancelled();
             if (paused && goesLive && locked.getSeriesPausedAt() == null && pauses != null) {
                 // Made just before the pause took its list of dates.
                 pauses.pause(locked, nowUtc());

@@ -59,6 +59,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -114,14 +115,14 @@ class SeriesEditServiceTest {
         when(events.saveAll(anyIterable())).thenAnswer(inv -> inv.getArgument(0));
         when(events.findUpcomingSeriesDates(any(), any(), any())).thenReturn(Page.empty());
         when(events.findFutureSeriesDates(eq(SERIES), any())).thenAnswer(inv ->
-                dates(e -> !e.isDeleted() && e.getStartDateTime().isAfter(inv.getArgument(1))));
+                dates(e -> !e.isDeleted() && !e.isCancelled() && e.getStartDateTime().isAfter(inv.getArgument(1))));
         when(events.findFutureSeriesDatesWithDeleted(eq(SERIES), any())).thenAnswer(inv ->
                 dates(e -> e.getStartDateTime().isAfter(inv.getArgument(1))));
         when(events.findSeriesStartsFrom(eq(SERIES), any())).thenAnswer(inv ->
                 dates(e -> !e.getStartDateTime().isBefore(inv.getArgument(1))).stream()
                         .map(Event::getStartDateTime).toList());
         when(events.findSeriesDatesToPause(eq(SERIES), any())).thenAnswer(inv ->
-                dates(e -> !e.isDeleted() && e.getEndDateTime().isAfter(inv.getArgument(1))
+                dates(e -> !e.isDeleted() && !e.isCancelled() && e.getEndDateTime().isAfter(inv.getArgument(1))
                         && e.getSeriesPausedAt() == null));
         when(events.findSeriesPausedDates(SERIES)).thenAnswer(inv ->
                 dates(e -> !e.isDeleted() && e.getSeriesPausedAt() != null));
@@ -139,7 +140,11 @@ class SeriesEditServiceTest {
         service = new SeriesEditService(seriesService, seriesRepo, events, pauses, bookings, notices, seats, zw,
                 mock(PublicEventCatalog.class), windowChanges, null);
         service.setClock(clock);
+        lifecycle = mock(EventLifecycleService.class);
+        service.setLifecycle(lifecycle);
     }
+
+    private EventLifecycleService lifecycle;
 
     /** The series' dates in the store matching {@code filter}, soonest first, the template left out. */
     private List<Event> dates(Predicate<Event> filter) {
@@ -845,4 +850,125 @@ class SeriesEditServiceTest {
                 .hasMessage("This series has no ticket type called \"VVIP\".");
     }
 
+
+    // ---- Cancelled and postponed dates (TIC-125) -------------------------------
+
+    private static FutureDatesRequestDTO move(String from, String to) {
+        FutureDatesRequestDTO request = new FutureDatesRequestDTO();
+        FutureDatesRequestDTO.MoveStartTime move = new FutureDatesRequestDTO.MoveStartTime();
+        move.setFrom(from);
+        move.setTo(to);
+        request.setMoveStartTime(move);
+        return request;
+    }
+
+    @Test
+    void aDatePostponedOnItsOwn_keepsItsTime_whenTheSeriesMoves_andItsSlotMovesWithTheSeries() {
+        Event regular = date(utc(4, 17, 0));
+        Event postponed = date(utc(13, 15, 0));          // was Fri 11 Dec 19:00, now Sun 13 Dec 17:00
+        postponed.setSeriesSlotStart(utc(11, 17, 0));
+        postponed.setPostponedAt(NOW_UTC.minusDays(1));
+
+        SeriesChangeDTO result = service.updateFutureDates(ORGANIZER, false, SERIES, move("19:00", "19:30"));
+
+        assertThat(regular.getStartDateTime()).isEqualTo(utc(4, 17, 30));
+        assertThat(postponed.getStartDateTime()).as("its own time").isEqualTo(utc(13, 15, 0));
+        assertThat(postponed.getSeriesSlotStart()).as("the slot follows the series, so it is never refilled")
+                .isEqualTo(utc(11, 17, 30));
+        assertThat(row(result, postponed).getOutcome()).isEqualTo(Outcome.KEPT_OWN);
+        assertThat(row(result, postponed).getKeptOwn()).containsExactly(SeriesEditService.KEPT_START);
+        verify(notices, never()).notifyEventChange(eq(postponed.getEventId()), anyString(), anyString(), any(),
+                any());
+    }
+
+    @Test
+    void aCancelledDate_isNeverChangedByTheSeries_butItsSlotFollowsAMove() {
+        Event cancelled = date(utc(11, 17, 0));
+        EventLifecycleService.markCancelled(cancelled, NOW_UTC, "Rain", "o@example.com");
+        FutureDatesRequestDTO request = move("19:00", "19:30");
+        request.setTitle("Friday Laughs");
+
+        SeriesChangeDTO result = service.updateFutureDates(ORGANIZER, false, SERIES, request);
+
+        assertThat(cancelled.getStartDateTime()).isEqualTo(utc(11, 17, 0));
+        assertThat(cancelled.getTitle()).isEqualTo("Friday Comedy Night");
+        assertThat(cancelled.getSeriesSlotStart()).isEqualTo(utc(11, 17, 30));
+        assertThat(result.getDates()).noneMatch(c -> c.getEventId().equals(cancelled.getEventId()));
+    }
+
+    @Test
+    void aNewSchedule_neverRemovesADatePostponedOnItsOwn_orACancelledOne() {
+        Event postponed = date(utc(13, 15, 0));
+        postponed.setSeriesSlotStart(utc(11, 17, 0));
+        Event cancelled = date(utc(18, 17, 0));
+        EventLifecycleService.markCancelled(cancelled, NOW_UTC, "Rain", "o@example.com");
+        bookingsAre(Map.of());
+
+        SeriesChangeDTO result = service.updateSchedule(ORGANIZER, false, SERIES,
+                schedule(List.of("SATURDAY"), List.of("19:00")));
+
+        assertThat(result.getDates()).isEmpty();
+        assertThat(postponed.isDeleted()).isFalse();
+        assertThat(cancelled.isDeleted()).isFalse();
+        assertThat(cancelled.getSeriesId()).isEqualTo(SERIES);
+    }
+
+    @Test
+    void skippingACancelledDate_isAConflict() {
+        Event cancelled = date(utc(11, 17, 0));
+        EventLifecycleService.markCancelled(cancelled, NOW_UTC, "Rain", "o@example.com");
+
+        assertThatThrownBy(() -> service.skipDate(ORGANIZER, false, SERIES, cancelled.getEventId()))
+                .isInstanceOf(ConflictException.class).hasMessage(SeriesEditService.DATE_CANCELLED);
+        assertThat(cancelled.isDeleted()).isFalse();
+    }
+
+    @Test
+    void cancellingTheRest_fromADay_cancelsEveryDateFromThenOn_bookedOrNot_andEndsTheSeries() {
+        Event before = date(utc(4, 17, 0));
+        Event fromDay = date(utc(11, 17, 0));
+        Event later = date(utc(18, 19, 30));
+        service.pause(ORGANIZER, false, SERIES);
+
+        SeriesChangeDTO result = service.cancelRest(ORGANIZER, false, "o@example.com", SERIES,
+                "  The theatre is <b>closing</b>.  ", LocalDate.of(2026, 12, 11));
+
+        assertThat(series.getStatus()).isEqualTo(EventSeries.Status.ENDED);
+        assertThat(store.get(TEMPLATE).isDeleted()).isTrue();
+        assertThat(result.getDates()).extracting(DateChange::getOutcome)
+                .containsExactly(Outcome.CANCELLED, Outcome.CANCELLED);
+        for (Event date : List.of(fromDay, later)) {
+            assertThat(date.isCancelled()).isTrue();
+            assertThat(date.isActive()).isFalse();
+            assertThat(date.getCancellationReason()).isEqualTo("The theatre is closing.");
+            assertThat(date.getCancelledBy()).isEqualTo("o@example.com");
+            assertThat(date.getSeriesPausedAt()).isNull();
+        }
+        assertThat(before.isCancelled()).as("a date before 'from' goes ahead").isFalse();
+        assertThat(before.isActive()).isTrue();
+        assertThat(before.getSalesEndAt()).as("and sells again after the pause").isEqualTo(utc(4, 16, 30));
+        verify(lifecycle).afterSeriesCancelled(List.of(fromDay, later), "Friday Comedy Night", ORGANIZER);
+        verifyNoInteractions(bookings);
+    }
+
+    @Test
+    void cancellingTheRest_ofAnEndedSeries_cancelsTheDatesItKept_andWithNoneLeftIsAConflict() {
+        Event kept = date(utc(11, 17, 0));
+        series.setStatus(EventSeries.Status.ENDED);
+
+        SeriesChangeDTO result = service.cancelRest(ORGANIZER, false, "o@example.com", SERIES, "Closing", null);
+
+        assertThat(row(result, kept).getOutcome()).isEqualTo(Outcome.CANCELLED);
+        assertThatThrownBy(() -> service.cancelRest(ORGANIZER, false, "o@example.com", SERIES, "Closing", null))
+                .isInstanceOf(ConflictException.class).hasMessage(SeriesEditService.NOTHING_TO_CANCEL);
+    }
+
+    @Test
+    void cancellingTheRest_needsAReason_andIsRefusedToAnotherOrganizer() {
+        assertThatThrownBy(() -> service.cancelRest(ORGANIZER, false, "o", SERIES, "  <b> </b> ", null))
+                .isInstanceOf(BadRequestException.class).hasMessage(SeriesEditService.CANCEL_REASON_REQUIRED);
+        assertThatThrownBy(() -> service.cancelRest(UUID.randomUUID(), false, "x", SERIES, "Closing", null))
+                .isInstanceOf(NotFoundException.class);
+        assertThat(series.getStatus()).isEqualTo(EventSeries.Status.ACTIVE);
+    }
 }

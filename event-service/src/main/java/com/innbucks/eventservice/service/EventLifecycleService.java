@@ -13,6 +13,7 @@ import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventSalesWindowChange;
+import com.innbucks.eventservice.entity.SeriesState;
 import com.innbucks.eventservice.exception.ApiProblemException;
 import com.innbucks.eventservice.exception.BadRequestException;
 import com.innbucks.eventservice.exception.ForbiddenException;
@@ -69,12 +70,17 @@ public class EventLifecycleService {
     public static final String EVENT_CANCELLED = "EVENT_CANCELLED";
     public static final String EVENT_ENDED = "EVENT_ENDED";
     public static final String SERIES_EVENT = "SERIES_EVENT";
+    public static final String SERIES_SLOT_TAKEN = "SERIES_SLOT_TAKEN";
 
     static final String CANCELLED_MESSAGE = "This event has been cancelled. It can't be changed.";
     static final String ENDED_CANCEL_MESSAGE = "This event has already ended. It can't be cancelled.";
     static final String ENDED_POSTPONE_MESSAGE = "This event has already ended. It can't be postponed.";
-    static final String SERIES_MESSAGE =
-            "This event belongs to a series. Cancelling or postponing a series date is not available yet.";
+    static final String SERIES_TEMPLATE_MESSAGE =
+            "This is the series itself. Cancel one of its dates, or cancel the rest of the series.";
+    static final String SERIES_GENERATING_MESSAGE =
+            "This date is still being set up. Try again in a few minutes.";
+    static final String SERIES_SLOT_TAKEN_MESSAGE =
+            "Another date in this series already starts at that time. Pick another time.";
     static final String START_NOT_FUTURE_MESSAGE = "The new start must be in the future.";
     static final String END_NOT_AFTER_START_MESSAGE = "The event end time must be after the start time.";
     static final String SAME_TIME_MESSAGE = "That is already the event's date and time.";
@@ -151,7 +157,7 @@ public class EventLifecycleService {
         Written written = inWritePhase(() -> {
             Event event = lockedEvent(eventId);
             requireMayChange(event, "cancel");
-            requireNotSeries(event);
+            requireNotSeriesSetUp(event);
             if (event.isCancelled()) {
                 log.info("Cancel repeated, event already cancelled eventId={}", eventId);
                 return new Written(event, false);
@@ -159,10 +165,7 @@ public class EventLifecycleService {
             if (!now.isBefore(event.getEndDateTime())) {
                 throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_ENDED, ENDED_CANCEL_MESSAGE);
             }
-            event.setActive(false);
-            event.setCancelledAt(now);
-            event.setCancellationReason(reason);
-            event.setCancelledBy(actor);
+            markCancelled(event, now, reason, actor);
             Event saved = eventRepository.save(event);
             publicEventCatalog.invalidateAll();
             log.info("Event cancelled eventId={} by={}", eventId, actor);
@@ -217,7 +220,7 @@ public class EventLifecycleService {
         Written written = inWritePhase(() -> {
             Event event = lockedEvent(eventId);
             requireMayChange(event, "postpone");
-            requireNotSeries(event);
+            requireNotSeriesSetUp(event);
             if (event.isCancelled()) {
                 throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_CANCELLED, CANCELLED_MESSAGE);
             }
@@ -233,6 +236,22 @@ public class EventLifecycleService {
             LocalDateTime oldSalesEnd = event.getSalesEndAt();
             LocalDateTime newSalesEnd = movedSalesEnd(oldSalesEnd, oldStart, newStart, newEnd);
             requireSalesWindow(oldSalesStart, newSalesEnd, newEnd);
+            if (event.getSeriesId() != null) {
+                // A series date (TIC-125): never onto another date's start, and
+                // it keeps the schedule start it was made for, so the generator
+                // never makes a second date there.
+                if (eventRepository.seriesStartTakenByAnother(event.getSeriesId(), newStart, event.getEventId())) {
+                    throw new ApiProblemException(HttpStatus.CONFLICT, SERIES_SLOT_TAKEN, SERIES_SLOT_TAKEN_MESSAGE);
+                }
+                if (event.getSeriesSlotStart() == null) {
+                    event.setSeriesSlotStart(oldStart);
+                }
+                if (event.getSeriesPausedAt() != null && event.getSeriesPausedSalesEndAt() != null) {
+                    // The series paused its sales: the end it puts back moves with the date.
+                    event.setSeriesPausedSalesEndAt(
+                            movedSalesEnd(event.getSeriesPausedSalesEndAt(), oldStart, newStart, newEnd));
+                }
+            }
 
             if (event.getOriginalStartDateTime() == null) {
                 event.setOriginalStartDateTime(oldStart);
@@ -305,6 +324,64 @@ public class EventLifecycleService {
         }
     }
 
+    // --------------------------------------------------- the rest of a series
+
+    /** How long cancelling the rest of a series hands dates over inline; the rest is caught up within a minute. */
+    static final Duration SERIES_HAND_OVER_BUDGET = Duration.ofSeconds(20);
+
+    /**
+     * After the rest of a series was cancelled and committed (TIC-125): hands
+     * each date to booking-service while the budget lasts (the rest are found
+     * by booking-service's catch-up within a minute), then tells the staff
+     * once for the whole series. Best-effort: never throws.
+     */
+    public void afterSeriesCancelled(List<Event> dates, String seriesTitle, UUID organizerUuid) {
+        if (dates.isEmpty()) {
+            return;
+        }
+        long deadline = System.nanoTime() + SERIES_HAND_OVER_BUDGET.toNanos();
+        int handed = 0;
+        for (Event date : dates) {
+            if (System.nanoTime() >= deadline) {
+                log.info("Series cancellation hand-over stopped at its budget handed={} left={}; "
+                        + "booking-service catches up", handed, dates.size() - handed);
+                break;
+            }
+            try {
+                bookingCancellationGateway.cancelBookings(date.getEventId(), date.getTenantUserUuid(),
+                        date.getTitle(), date.getStartDateTime(), date.getCancelledAt(),
+                        date.getCancellationReason());
+                handed++;
+            } catch (RuntimeException ex) {
+                log.warn("Series date hand-over failed eventId={} cause={}", date.getEventId(), ex.toString());
+            }
+        }
+        announceSeriesCancelled(dates, seriesTitle, organizerUuid);
+    }
+
+    private void announceSeriesCancelled(List<Event> dates, String seriesTitle, UUID organizerUuid) {
+        if (staffNotificationGateway == null) {
+            return;
+        }
+        try {
+            Event first = dates.get(0);
+            String organizer = organizerName(organizerUuid);
+            String title = seriesTitle == null || seriesTitle.isBlank() ? first.getTitle() : seriesTitle.trim();
+            title = title == null || title.isBlank() ? "a series" : title.trim();
+            String subject = "Series cancelled: " + title;
+            staffNotificationGateway.notifyReviewStaff(StaffNotificationGateway.EVENT_CANCELLED,
+                    first.getEventId(),
+                    subject.length() <= 200 ? subject : subject.substring(0, 197) + "...",
+                    organizer + " cancelled " + dates.size() + (dates.size() == 1 ? " date" : " dates")
+                            + " of \"" + title + "\", from " + inWords(first.getStartDateTime())
+                            + ". Their bookings are being cancelled, and every paid booking is on the refunds "
+                            + "owed list. Reason given: " + first.getCancellationReason(),
+                    organizerUuid, organizer);
+        } catch (RuntimeException ex) {
+            log.warn("Series cancel staff notice failed cause={}", ex.toString());
+        }
+    }
+
     // ------------------------------------------------------------- internal
 
     /**
@@ -313,8 +390,21 @@ public class EventLifecycleService {
      */
     @Transactional(readOnly = true)
     public List<CancelledEventDTO> cancelledSince(LocalDateTime since, int limit) {
+        return cancelledSince(since, null, limit);
+    }
+
+    /**
+     * The same, continuing after {@code afterId} at {@code since} when given
+     * (TIC-125): the caller passes the last row it read, so a page of many
+     * events cancelled at one instant never repeats or skips one.
+     */
+    @Transactional(readOnly = true)
+    public List<CancelledEventDTO> cancelledSince(LocalDateTime since, UUID afterId, int limit) {
         int size = Math.max(1, Math.min(limit, 500));
-        return eventRepository.findCancelledSince(since, PageRequest.of(0, size)).stream()
+        List<Event> page = afterId == null
+                ? eventRepository.findCancelledSince(since, PageRequest.of(0, size))
+                : eventRepository.findCancelledAfter(since, afterId, PageRequest.of(0, size));
+        return page.stream()
                 .map(e -> CancelledEventDTO.builder()
                         .eventId(e.getEventId())
                         .organizerUuid(e.getTenantUserUuid())
@@ -350,9 +440,37 @@ public class EventLifecycleService {
         }
     }
 
-    private static void requireNotSeries(Event event) {
-        if (event.getSeriesId() != null) {
-            throw new ApiProblemException(HttpStatus.CONFLICT, SERIES_EVENT, SERIES_MESSAGE);
+    /**
+     * A made series date is cancelled or postponed like any event (TIC-125);
+     * the series' template and a date still being set up are not.
+     */
+    private static void requireNotSeriesSetUp(Event event) {
+        if (SeriesState.isTemplate(event)) {
+            throw new ApiProblemException(HttpStatus.CONFLICT, SERIES_EVENT, SERIES_TEMPLATE_MESSAGE);
+        }
+        if (SeriesState.GENERATING.equals(event.getSeriesState())) {
+            throw new ApiProblemException(HttpStatus.CONFLICT, SERIES_EVENT, SERIES_GENERATING_MESSAGE);
+        }
+    }
+
+    /**
+     * Marks an event cancelled (the one place it is done): unpublished for
+     * good, and out of any series pause, so a resume never touches it. A series
+     * date keeps the schedule start it was made for (TIC-125), so the series'
+     * later time moves carry that start along and the generator never makes a
+     * new date there.
+     */
+    public static void markCancelled(Event event, LocalDateTime now, String reason, String actor) {
+        event.setActive(false);
+        event.setCancelledAt(now);
+        event.setCancellationReason(reason);
+        event.setCancelledBy(actor);
+        if (event.getSeriesId() != null && event.getSeriesSlotStart() == null) {
+            event.setSeriesSlotStart(event.getStartDateTime());
+        }
+        if (event.getSeriesPausedAt() != null) {
+            event.setSeriesPausedAt(null);
+            event.setSeriesPausedSalesEndAt(null);
         }
     }
 

@@ -6,6 +6,7 @@ import com.innbucks.eventservice.dto.series.CreateSeriesRequestDTO;
 import com.innbucks.eventservice.dto.series.EventSeriesResponseDTO;
 import com.innbucks.eventservice.dto.series.FutureDatesRequestDTO;
 import com.innbucks.eventservice.dto.series.FuturePriceRequestDTO;
+import com.innbucks.eventservice.dto.series.CancelSeriesRequestDTO;
 import com.innbucks.eventservice.dto.series.SeriesChangeDTO;
 import com.innbucks.eventservice.dto.series.SeriesScheduleRequestDTO;
 import com.innbucks.eventservice.entity.EventSeries;
@@ -676,6 +677,61 @@ public class EventSeriesController {
         SeriesChangeDTO changed = editService.resume(AuthenticatedCaller.organizerUuid(authentication),
                 AuthenticatedCaller.isPlatformStaff(authentication), seriesId);
         return ResponseEntity.ok(ApiResult.ok("Series resumed", changed));
+    }
+
+    @PostMapping("/{seriesId}/cancel")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Cancel the rest of a series",
+            description = """
+                    Cancels every date of the series that starts on or after `from` (optional, the market's local
+                    date; left out, every date that hasn't started), whether anyone booked it or not, and ends the
+                    series: no new dates are made. Dates before `from` go ahead (a paused one sells again).
+
+                    Each cancelled date is a cancelled event, exactly as POST /events/{id}/cancel leaves one: its
+                    bookings are cancelled, every paid one is a full refund owed (GET /bookings/refunds), and its
+                    buyers are told with the reason. This answer comes back once the dates are cancelled; the
+                    bookings follow within a minute. Each date is listed as CANCELLED. InnBucks staff get one
+                    notice for the series. It cannot be undone.
+
+                    An ended series can still have the dates it kept cancelled this way.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Cancelled",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Cancelled",
+                            value = """
+                                    {"code":"200 OK","message":"Series cancelled","data":{
+                                      "series":{"seriesId":"5d0c6f1e-3b2a-4c8d-9e7f-1a2b3c4d5e6f","status":"ENDED",
+                                        "title":"Friday Comedy Night"},
+                                      "dates":[
+                                        {"eventId":"7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                                          "startDateTime":"2026-12-18T19:00:00+02:00","outcome":"CANCELLED"},
+                                        {"eventId":"8d2e3f4a-5b6c-4d7e-9f8a-0b1c2d3e4f5a",
+                                          "startDateTime":"2026-12-25T19:00:00+02:00","outcome":"CANCELLED"}]}}"""))),
+            @ApiResponse(responseCode = "400", description = "No reason",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "No reason",
+                            value = """
+                                    {"code":"400 BAD_REQUEST","message":"Validation failed",
+                                     "data":{"reason":"Say why the series is cancelled. The buyers are told."}}"""))),
+            @ApiResponse(responseCode = "403", description = "Not the organizer, a product manager or a super admin",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Forbidden",
+                            value = FORBIDDEN_403))),
+            @ApiResponse(responseCode = "404", description = "No such series, someone else's, or switched off",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Not found",
+                            value = NOT_FOUND_404))),
+            @ApiResponse(responseCode = "409", description = "Changed by someone else meanwhile, or an ended series "
+                    + "with nothing left to cancel",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "Changed meanwhile", value = CHANGED_409),
+                            @ExampleObject(name = "Nothing to cancel", value = """
+                                    {"code":"409 CONFLICT","message":"No date of this series starts on or after that day.","data":null}""")}))
+    })
+    public ResponseEntity<ApiResult<SeriesChangeDTO>> cancel(
+            @Parameter(description = "Series id") @PathVariable UUID seriesId,
+            @Valid @RequestBody CancelSeriesRequestDTO request,
+            Authentication authentication) {
+        SeriesChangeDTO changed = editService.cancelRest(AuthenticatedCaller.organizerUuid(authentication),
+                AuthenticatedCaller.isPlatformStaff(authentication), authentication.getName(), seriesId,
+                request.getReason(), request.getFrom());
+        return ResponseEntity.ok(ApiResult.ok("Series cancelled", changed));
     }
 
     @PostMapping("/{seriesId}/end")

@@ -220,6 +220,14 @@ public class Event {
     @Column(name = "refund_window_until")
     private LocalDateTime refundWindowUntil;
 
+    /**
+     * The schedule start a postponed series date was made for (V27, TIC-125);
+     * null for every other event. The generator counts it as made, so the
+     * start a date moved away from is never made again.
+     */
+    @Column(name = "series_slot_start")
+    private LocalDateTime seriesSlotStart;
+
     /** True once the event has been cancelled. */
     public boolean isCancelled() {
         return cancelledAt != null;

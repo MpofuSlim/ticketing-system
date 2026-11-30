@@ -574,6 +574,7 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
         WHERE series_id = :seriesId
         AND series_state IN ('GENERATING', 'READY')
         AND deleted = false
+        AND cancelled_at IS NULL
         AND start_date_time > :now
         AND md5(banner_image) IS NOT DISTINCT FROM CAST(:hash AS text)
     """, nativeQuery = true)
@@ -652,6 +653,38 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
         AND e.startDateTime >= :from
     """)
     List<LocalDateTime> findSeriesStartsFrom(@Param("seriesId") UUID seriesId, @Param("from") LocalDateTime from);
+
+    /**
+     * The schedule starts that a series' postponed or cancelled dates were made
+     * for (TIC-125), from {@code from} on: made too, so the generator never
+     * fills a start a date moved away from.
+     */
+    @Query("""
+        SELECT e.seriesSlotStart FROM Event e
+        WHERE e.seriesId = :seriesId
+        AND e.seriesSlotStart IS NOT NULL
+        AND e.seriesSlotStart >= :from
+    """)
+    List<LocalDateTime> findSeriesSlotStartsFrom(@Param("seriesId") UUID seriesId,
+                                                 @Param("from") LocalDateTime from);
+
+    /** Whether one of the series' dates was made for this start and has since moved away (TIC-125). */
+    boolean existsBySeriesIdAndSeriesSlotStart(UUID seriesId, LocalDateTime seriesSlotStart);
+
+    /**
+     * Whether another date of the series (made or being made, deleted ones
+     * included: uq_events_series_start covers them) already starts at this
+     * time. Postponing a series date onto it is refused (TIC-125).
+     */
+    @Query("""
+        SELECT COUNT(e) > 0 FROM Event e
+        WHERE e.seriesId = :seriesId
+        AND e.seriesState IN ('GENERATING', 'READY')
+        AND e.startDateTime = :start
+        AND e.eventId <> :eventId
+    """)
+    boolean seriesStartTakenByAnother(@Param("seriesId") UUID seriesId, @Param("start") LocalDateTime start,
+                                      @Param("eventId") UUID eventId);
 
     /** Whether a series already has a date (made or being made, deleted or not) starting then. */
     boolean existsBySeriesIdAndStartDateTimeAndSeriesStateIn(UUID seriesId, LocalDateTime startDateTime,
@@ -741,13 +774,15 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
 
     /**
      * A series' dates that have not started, made or being made, not deleted,
-     * soonest first: what an edit of "every future date" changes.
+     * not cancelled, soonest first: what an edit of "every future date"
+     * changes. A cancelled date (TIC-125) is never changed by the series again.
      */
     @Query("""
         SELECT e FROM Event e
         WHERE e.seriesId = :seriesId
         AND e.seriesState IN ('GENERATING', 'READY')
         AND e.deleted = false
+        AND e.cancelledAt IS NULL
         AND e.startDateTime > :now
         ORDER BY e.startDateTime ASC, e.eventId ASC
     """)
@@ -763,6 +798,7 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
         WHERE e.seriesId = :seriesId
         AND e.seriesState IN ('GENERATING', 'READY')
         AND e.deleted = false
+        AND e.cancelledAt IS NULL
         AND e.endDateTime > :now
         ORDER BY e.startDateTime ASC, e.eventId ASC
     """)
@@ -787,6 +823,7 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
         WHERE e.seriesId = :seriesId
         AND e.seriesState IN ('GENERATING', 'READY')
         AND e.deleted = false
+        AND e.cancelledAt IS NULL
         AND e.endDateTime > :now
         AND e.seriesPausedAt IS NULL
         ORDER BY e.startDateTime ASC, e.eventId ASC
@@ -815,6 +852,20 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
         ORDER BY e.cancelledAt ASC, e.eventId ASC
     """)
     List<Event> findCancelledSince(@Param("since") LocalDateTime since, Pageable pageable);
+
+    /**
+     * The next page after {@code (since, afterId)} in the same order (TIC-125):
+     * many events cancelled at one instant (the rest of a series) page through
+     * without repeating or skipping one.
+     */
+    @Query("""
+        SELECT e FROM Event e
+        WHERE e.cancelledAt IS NOT NULL
+        AND (e.cancelledAt > :since OR (e.cancelledAt = :since AND e.eventId > :afterId))
+        ORDER BY e.cancelledAt ASC, e.eventId ASC
+    """)
+    List<Event> findCancelledAfter(@Param("since") LocalDateTime since, @Param("afterId") UUID afterId,
+                                   Pageable pageable);
 
     /** A date locked for the generator's last step, so two runs cannot both finish it. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

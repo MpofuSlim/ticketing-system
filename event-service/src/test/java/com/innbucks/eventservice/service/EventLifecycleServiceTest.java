@@ -149,18 +149,26 @@ class EventLifecycleServiceTest {
     }
 
     @Test
-    void cancel_refusesAnEndedEvent_aSeriesDate_andAStranger() {
+    void cancel_refusesAnEndedEvent_theSeriesItself_aDateBeingMade_andAStranger() {
         Event ended = liveEvent(-1);
         ApiProblemException endedEx = assertThrows(ApiProblemException.class,
                 () -> service.cancel(ended.getEventId(), reason("x")));
         assertEquals(EventLifecycleService.EVENT_ENDED, endedEx.getErrorCode());
 
-        Event seriesDate = liveEvent(5);
-        seriesDate.setSeriesId(UUID.randomUUID());
-        seriesDate.setSeriesState("READY");
-        ApiProblemException seriesEx = assertThrows(ApiProblemException.class,
-                () -> service.cancel(seriesDate.getEventId(), reason("x")));
-        assertEquals(EventLifecycleService.SERIES_EVENT, seriesEx.getErrorCode());
+        Event template = liveEvent(5);
+        template.setSeriesId(UUID.randomUUID());
+        template.setSeriesState("TEMPLATE");
+        ApiProblemException templateEx = assertThrows(ApiProblemException.class,
+                () -> service.cancel(template.getEventId(), reason("x")));
+        assertEquals(EventLifecycleService.SERIES_EVENT, templateEx.getErrorCode());
+        assertEquals(EventLifecycleService.SERIES_TEMPLATE_MESSAGE, templateEx.getMessage());
+
+        Event generating = liveEvent(5);
+        generating.setSeriesId(UUID.randomUUID());
+        generating.setSeriesState("GENERATING");
+        ApiProblemException generatingEx = assertThrows(ApiProblemException.class,
+                () -> service.cancel(generating.getEventId(), reason("x")));
+        assertEquals(EventLifecycleService.SERIES_EVENT, generatingEx.getErrorCode());
 
         Event other = liveEvent(5);
         signedInAs(UUID.randomUUID(), "ROLE_EVENT_ORGANIZER");
@@ -279,6 +287,95 @@ class EventLifecycleServiceTest {
 
         verify(repo, never()).save(any());
         verifyNoInteractions(notices);
+    }
+
+    // ---------------------------------------------------- series dates (TIC-125)
+
+    private Event seriesDate(int daysAhead) {
+        Event date = liveEvent(daysAhead);
+        date.setSeriesId(UUID.randomUUID());
+        date.setSeriesState("READY");
+        return date;
+    }
+
+    @Test
+    void cancel_aSeriesDate_cancelsItOnItsOwn_andKeepsTheStartItWasMadeFor() {
+        Event date = seriesDate(5);
+        date.setSeriesPausedAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        date.setSeriesPausedSalesEndAt(date.getStartDateTime().minusHours(1));
+        when(cancellations.cancelBookings(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        service.cancel(date.getEventId(), reason("Rain"));
+
+        assertNotNull(date.getCancelledAt());
+        assertFalse(date.isActive());
+        assertEquals(date.getStartDateTime(), date.getSeriesSlotStart(),
+                "the series counts this start as made, so it is never made again");
+        assertNull(date.getSeriesPausedAt(), "out of the series' pause, so a resume never touches it");
+        assertNull(date.getSeriesPausedSalesEndAt());
+        verify(cancellations).cancelBookings(eq(date.getEventId()), any(), any(), any(), any(), eq("Rain"));
+    }
+
+    @Test
+    void postpone_aSeriesDate_keepsTheStartItWasMadeFor_onlyFromTheFirstMove() {
+        Event date = seriesDate(5);
+        LocalDateTime madeFor = date.getStartDateTime();
+        LocalDateTime local = ZW.toMarketLocal(madeFor);
+
+        service.postpone(date.getEventId(), postpone(local.plusDays(3), 4, 7, "Venue flooded"));
+        assertEquals(madeFor, date.getSeriesSlotStart());
+
+        service.postpone(date.getEventId(), postpone(local.plusDays(10), 4, 7, null));
+        assertEquals(madeFor, date.getSeriesSlotStart(), "a second move keeps the first slot");
+        assertEquals(ZW.toUtc(local.plusDays(10)), date.getStartDateTime());
+    }
+
+    @Test
+    void postpone_aSeriesDate_ontoAnotherDatesTime_isRefused() {
+        Event date = seriesDate(5);
+        LocalDateTime newLocal = ZW.toMarketLocal(date.getStartDateTime()).plusDays(7);
+        when(repo.seriesStartTakenByAnother(date.getSeriesId(), ZW.toUtc(newLocal), date.getEventId()))
+                .thenReturn(true);
+
+        ApiProblemException ex = assertThrows(ApiProblemException.class,
+                () -> service.postpone(date.getEventId(), postpone(newLocal, 4, 7, null)));
+
+        assertEquals(EventLifecycleService.SERIES_SLOT_TAKEN, ex.getErrorCode());
+        assertNull(date.getSeriesSlotStart(), "nothing changed");
+        verify(repo, never()).save(any());
+        verifyNoInteractions(notices);
+    }
+
+    @Test
+    void postpone_aPausedSeriesDate_movesTheSalesEndThePauseWillPutBack() {
+        Event date = seriesDate(5);
+        LocalDateTime ownEnd = date.getStartDateTime().minusHours(1);
+        date.setSeriesPausedAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(2));
+        date.setSeriesPausedSalesEndAt(ownEnd);
+        date.setSalesEndAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(2));
+
+        service.postpone(date.getEventId(),
+                postpone(ZW.toMarketLocal(date.getStartDateTime()).plusDays(7), 4, 0, null));
+
+        assertEquals(ownEnd.plusDays(7), date.getSeriesPausedSalesEndAt());
+    }
+
+    @Test
+    void afterSeriesCancelled_handsEachDateOver_andTellsStaffOnce() {
+        Event first = seriesDate(3);
+        Event second = seriesDate(10);
+        for (Event date : List.of(first, second)) {
+            EventLifecycleService.markCancelled(date, LocalDateTime.now(ZoneOffset.UTC), "Closing", "o@example.com");
+        }
+        when(cancellations.cancelBookings(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+
+        service.afterSeriesCancelled(List.of(first, second), "Friday Comedy Night", ORGANIZER);
+
+        verify(cancellations).cancelBookings(eq(first.getEventId()), any(), any(), any(), any(), eq("Closing"));
+        verify(cancellations).cancelBookings(eq(second.getEventId()), any(), any(), any(), any(), eq("Closing"));
+        verify(staff, times(1)).notifyReviewStaff(eq(StaffNotificationGateway.EVENT_CANCELLED),
+                eq(first.getEventId()), eq("Series cancelled: Friday Comedy Night"),
+                org.mockito.ArgumentMatchers.contains("2 dates"), eq(ORGANIZER), anyString());
     }
 
     @Test

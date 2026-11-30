@@ -61,6 +61,9 @@ class EventSeriesPostgresIT extends PostgresIntegrationTestBase {
     @MockitoBean com.innbucks.eventservice.client.OrganizerGateway organizerGateway;
     // A delete asks booking-service whether anyone holds a ticket (TIC-58); nobody does here.
     @MockitoBean com.innbucks.eventservice.client.BookingGateway bookingGateway;
+    // Cancelling and postponing (TIC-125) hand over to booking-service; stubbed here.
+    @MockitoBean com.innbucks.eventservice.client.BookingCancellationGateway bookingCancellations;
+    @MockitoBean com.innbucks.eventservice.client.BookingNotificationGateway bookingNotices;
 
     @BeforeEach
     void nobodyHoldsATicket() {
@@ -78,6 +81,8 @@ class EventSeriesPostgresIT extends PostgresIntegrationTestBase {
     @Autowired EventScannerAssignmentRepository assignmentRepository;
     @Autowired com.innbucks.eventservice.repository.EventSalesAssignmentRepository salesAssignmentRepository;
     @Autowired ScannerService scannerService;
+    @Autowired EventLifecycleService lifecycle;
+    @Autowired SeriesEditService editService;
     @Autowired JdbcTemplate jdbc;
 
     private final UUID organizer = UUID.randomUUID();
@@ -483,5 +488,95 @@ class EventSeriesPostgresIT extends PostgresIntegrationTestBase {
         assertThatThrownBy(() -> datesService.month(draft.getSeriesId(), null))
                 .isInstanceOf(com.innbucks.eventservice.exception.NotFoundException.class)
                 .hasMessage("Series not found");
+    }
+
+    // ---- Cancelled and postponed dates (TIC-125) --------------------------------
+
+    private void signedInAsTheOrganizer() {
+        org.springframework.security.authentication.UsernamePasswordAuthenticationToken auth =
+                new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                        "organizer@example.com", null, List.of(
+                        new org.springframework.security.core.authority.SimpleGrantedAuthority("ROLE_EVENT_ORGANIZER")));
+        auth.setDetails(Map.of(com.innbucks.eventservice.security.AuthDetailsKeys.ORGANIZER_UUID, organizer));
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(auth);
+    }
+
+    @AfterEach
+    void signOut() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void aDatePostponedOrCancelledOnItsOwn_isNeverMadeAgainAtItsOldTime() {
+        EventSeriesResponseDTO series = publishedSeries(4);
+        generator.run();
+        List<Event> dates = datesOf(series.getSeriesId()).stream()
+                .sorted(java.util.Comparator.comparing(Event::getStartDateTime)).toList();
+        int before = dates.size();
+        Event toMove = dates.get(1);
+        Event toCancel = dates.get(2);
+        LocalDateTime movedFrom = toMove.getStartDateTime();
+        signedInAsTheOrganizer();
+
+        lifecycle.postpone(toMove.getEventId(), new com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO(
+                LocalDateTime.of(toMove.getStartDateTime().toLocalDate(), java.time.LocalTime.of(15, 0)),
+                LocalDateTime.of(toMove.getStartDateTime().toLocalDate(), java.time.LocalTime.of(16, 30)),
+                3, "Rain"));
+        lifecycle.cancel(toCancel.getEventId(),
+                new com.innbucks.eventservice.dto.lifecycle.CancelEventRequestDTO("Guide is ill"));
+        generator.run();
+
+        assertThat(datesOf(series.getSeriesId())).as("no date made at the time one moved away from").hasSize(before);
+        assertThat(eventRepository.findById(toMove.getEventId()).orElseThrow().getSeriesSlotStart())
+                .isEqualTo(movedFrom);
+        assertThat(eventRepository.findFutureSeriesDates(series.getSeriesId(), LocalDateTime.now(ZoneOffset.UTC)))
+                .as("a series edit never reaches the cancelled date")
+                .noneMatch(e -> e.getEventId().equals(toCancel.getEventId()));
+    }
+
+    @Test
+    void postponingADate_ontoAnotherDatesTime_isRefused() {
+        EventSeriesResponseDTO series = publishedSeries(4);
+        generator.run();
+        List<Event> dates = datesOf(series.getSeriesId()).stream()
+                .sorted(java.util.Comparator.comparing(Event::getStartDateTime)).toList();
+        LocalDateTime takenLocal = new com.innbucks.eventservice.config.MarketTimeZone("ZW")
+                .toMarketLocal(dates.get(2).getStartDateTime());
+        signedInAsTheOrganizer();
+
+        assertThatThrownBy(() -> lifecycle.postpone(dates.get(1).getEventId(),
+                new com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO(
+                        takenLocal, takenLocal.plusMinutes(90), 3, null)))
+                .isInstanceOfSatisfying(com.innbucks.eventservice.exception.ApiProblemException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(EventLifecycleService.SERIES_SLOT_TAKEN));
+    }
+
+    @Test
+    void cancellingTheRest_cancelsEveryComingDate_endsTheSeries_andTheFeedPagesThroughThem() {
+        EventSeriesResponseDTO series = publishedSeries(5);
+        generator.run();
+        int coming = (int) datesOf(series.getSeriesId()).stream()
+                .filter(e -> e.getStartDateTime().isAfter(LocalDateTime.now(ZoneOffset.UTC))).count();
+        LocalDateTime before = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1);
+
+        var result = editService.cancelRest(organizer, false, "organizer@example.com", series.getSeriesId(),
+                "The gardens are closing.", null);
+        generator.run();
+
+        assertThat(result.getDates()).hasSize(coming);
+        assertThat(seriesRepository.findById(series.getSeriesId()).orElseThrow().getStatus())
+                .isEqualTo(EventSeries.Status.ENDED);
+        assertThat(datesOf(series.getSeriesId())).filteredOn(e -> e.getStartDateTime().isAfter(before))
+                .allMatch(Event::isCancelled).allMatch(e -> !e.isActive());
+        // Booking-service's catch-up reads them two at a time, none twice.
+        List<UUID> read = new java.util.ArrayList<>();
+        List<Event> page = eventRepository.findCancelledSince(before, PageRequest.of(0, 2));
+        while (!page.isEmpty()) {
+            page.forEach(e -> read.add(e.getEventId()));
+            Event last = page.get(page.size() - 1);
+            page = eventRepository.findCancelledAfter(last.getCancelledAt(), last.getEventId(), PageRequest.of(0, 2));
+        }
+        assertThat(read).doesNotHaveDuplicates().containsAll(result.getDates().stream()
+                .map(com.innbucks.eventservice.dto.series.SeriesChangeDTO.DateChange::getEventId).toList());
     }
 }
