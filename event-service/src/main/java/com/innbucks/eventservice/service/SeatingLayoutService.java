@@ -230,10 +230,12 @@ public class SeatingLayoutService {
         SeatingLayoutVersion version = versions.lockByLayoutIdAndNumber(layoutId, number)
                 .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
         requireDraft(version);
-        if (version.getRevision() == null || version.getRevision() != revision) {
+        Long stored = version.getRevision();
+        long current = stored == null ? 0L : stored;
+        if (current != revision) {
             throw new ApiProblemException(HttpStatus.CONFLICT, "LAYOUT_CHANGED",
                     "Someone else saved this draft after you opened it. Reload it and make your change again.",
-                    Map.of("revision", version.getRevision()));
+                    Map.of("revision", current));
         }
         version.setContent(checked(LayoutContentCodec.parse(content, "content")));
         SeatingLayoutVersion saved = versions.saveAndFlush(version);

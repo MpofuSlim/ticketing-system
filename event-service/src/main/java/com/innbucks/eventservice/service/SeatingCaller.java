@@ -5,6 +5,7 @@ import com.innbucks.eventservice.security.AuthenticatedCaller;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -29,7 +30,7 @@ public record SeatingCaller(UUID organizerUuid, boolean staffReader, boolean sta
 
     public static SeatingCaller of(Authentication authentication) {
         Set<String> roles = authentication == null ? Set.of() : authentication.getAuthorities().stream()
-                .map(GrantedAuthority::getAuthority).collect(Collectors.toSet());
+                .map(GrantedAuthority::getAuthority).filter(Objects::nonNull).collect(Collectors.toSet());
         boolean writer = roles.contains("ROLE_SUPER_ADMIN") || roles.contains("ROLE_PRODUCT_MANAGER");
         UUID organizer = roles.contains("ROLE_EVENT_ORGANIZER") ? AuthenticatedCaller.organizerUuid(authentication)
                 : null;
