@@ -4708,6 +4708,67 @@ visible in production.
 - **Deploy:** event-service alone. V28 adds three tables and touches nothing
   else; the previous image ignores them.
 
+## The venue and layout API (event-service, TIC-33, TIC-35)
+
+**Organizers and InnBucks staff create and edit venues and seating layouts
+through `/venues/**` and `/seating-layouts/**` (`VenueController`,
+`SeatingLayoutController`, gateway routes `event-venues-route` and
+`event-seating-layouts-route`).** Owner's go (2026-11-30). No migration: it
+uses V28 as built. No switch: the endpoints are additive and nothing sells on a
+layout until TIC-6. That switch belongs on TIC-6.
+
+- **Who (`SeatingCaller`).** The rules are role names, not a new permission:
+  - An organizer (the token's `organizerUuid`) sees its own venues and layouts
+    plus InnBucks' shared ones, and changes only its own.
+  - SUPER_ADMIN and PRODUCT_MANAGER keep the shared catalogue (what they create
+    is shared) and may change anyone's.
+  - PRODUCT_OFFICER reads everything and changes nothing.
+  - Anything a caller may not see is the same 404 as a missing one. A visible
+    one it may not change is 403.
+- **Drafts are seen by their owner and staff only.** An organizer sees a shared
+  layout's APPROVED versions and nothing else of it (list, detail, version
+  read and copy all filter the same way).
+- **Only a DRAFT changes**, and the database refuses anything else anyway (the
+  V28 trigger).
+  - A save carries the `revision` it loaded. The version row is locked first
+    (`lockByLayoutIdAndNumber`), so a stale save is `409 LAYOUT_CHANGED` with
+    `data.revision`, never a lost update.
+  - A new draft is `POST /seating-layouts/{id}/versions`. It is taken under the
+    layout row's lock (`lockById`) and is `409 OPEN_VERSION_EXISTS` while a
+    DRAFT or SUBMITTED version is open. It starts from `content`, else from the
+    newest version.
+- **The map is read strictly** (`LayoutContentCodec.parse`):
+  - An unknown field, or a fraction for a whole number, is a 400 naming its
+    place (`content.sections[0].rows[0].seatsTo`), never dropped or truncated.
+  - The validator's problems are re-keyed under `content.`
+    (`SeatingLayoutService.checked`), so a client maps every problem one way.
+  - `POST /seating-layouts/validate` runs the same checks without saving.
+- **A layout write is capped at 5 MB** (`LayoutBodySizeFilter`). A declared
+  length over it is a 413 before the body is read; a body with no length is
+  cut off at the cap.
+- **Venues and layouts:**
+  - A shared layout goes on a shared venue (`400 venueId`).
+  - Copying makes a new layout the caller owns, with version 1 a DRAFT and
+    `copiedFromVersionId` set. Copying a venue is not needed: an organizer adds
+    its own layouts to a shared venue.
+  - Deleting is soft. A venue with layouts left is `409 VENUE_IN_USE`.
+- **Vehicle layouts are refused** (`400 kind`) until TIC-74 brings the seat
+  grid and the licensed-seat rule.
+- **The public read** is `GET /seating-layouts/approved/{versionId}`, the one
+  anonymous path (`SecurityConfig`). It answers APPROVED versions only, with
+  `Cache-Control: public, max-age=31536000, immutable` and an ETag (the
+  version id; `If-None-Match` gives a 304). It carries nothing that can change,
+  so never add a layout or venue name to it. A deleted layout's approved
+  versions stay readable there.
+- **Lists never load a map:** `findRowsByLayoutIds` projects every version
+  column except `content` into `SeatingLayoutVersionRow`.
+- **Not built yet:** submit and approve (TIC-12; until then nothing reaches
+  APPROVED), map images (TIC-2), refusing to delete a layout an event's plan
+  uses (TIC-6).
+- Pinned by `SeatingLayoutServiceTest`, `SeatingCallerTest`,
+  `LayoutContentCodecParseTest`, `LayoutBodySizeFilterTest` and
+  `SeatingLayoutApiPostgresIT` (real security chain and Postgres).
+
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 
 **An organizer can set `salesStartDateTime` on an event: the event is listed

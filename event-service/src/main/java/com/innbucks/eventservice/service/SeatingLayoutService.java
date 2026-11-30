@@ -1,0 +1,463 @@
+package com.innbucks.eventservice.service;
+
+import com.innbucks.eventservice.dto.seating.CopyLayoutRequestDTO;
+import com.innbucks.eventservice.dto.seating.CreateLayoutRequestDTO;
+import com.innbucks.eventservice.dto.seating.LayoutCheckDTO;
+import com.innbucks.eventservice.dto.seating.LayoutDTO;
+import com.innbucks.eventservice.dto.seating.LayoutVersionDTO;
+import com.innbucks.eventservice.dto.seating.LayoutVersionSummaryDTO;
+import com.innbucks.eventservice.entity.SeatingLayout;
+import com.innbucks.eventservice.entity.SeatingLayoutVersion;
+import com.innbucks.eventservice.entity.Venue;
+import com.innbucks.eventservice.exception.ApiProblemException;
+import com.innbucks.eventservice.exception.FieldErrorsException;
+import com.innbucks.eventservice.exception.ForbiddenException;
+import com.innbucks.eventservice.exception.NotFoundException;
+import com.innbucks.eventservice.repository.SeatingLayoutRepository;
+import com.innbucks.eventservice.repository.SeatingLayoutVersionRepository;
+import com.innbucks.eventservice.repository.SeatingLayoutVersionRow;
+import com.innbucks.eventservice.repository.VenueRepository;
+import com.innbucks.eventservice.seating.LayoutContent;
+import com.innbucks.eventservice.seating.LayoutContentCodec;
+import com.innbucks.eventservice.seating.LayoutSummary;
+import com.innbucks.eventservice.seating.LayoutValidator;
+import jakarta.persistence.criteria.Predicate;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * Seating layouts and their versions (TIC-33, TIC-35), on the V28 model.
+ *
+ * <ul>
+ *   <li>A layout belongs to a venue the caller can see. An organizer's layout is
+ *       its own (on its own venue or a shared one); a staff writer's is shared,
+ *       on a shared venue.</li>
+ *   <li>Only a DRAFT's map changes. A save carries the revision it loaded; a
+ *       newer save in between is a 409. Every save is checked by
+ *       {@link LayoutValidator} (every problem in one 400).</li>
+ *   <li>At most one DRAFT or SUBMITTED version per layout. Changing an approved
+ *       layout starts a new draft, from the newest version.</li>
+ *   <li>Drafts are seen by their owner and staff only; an organizer sees a
+ *       shared layout's approved versions only. Anything a caller may not see
+ *       is the same 404 as a missing one.</li>
+ *   <li>An approved version is public by its id ({@link #approved}) and never
+ *       changes, so it can be cached for good.</li>
+ * </ul>
+ * Vehicle layouts are refused until their seat-grid rules ship (TIC-74).
+ * Submit and approve are TIC-12.
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class SeatingLayoutService {
+
+    static final String NOT_FOUND = "Layout not found";
+    static final String VERSION_NOT_FOUND = "Layout version not found";
+    static final int NAME_MAX = 120;
+
+    private final SeatingLayoutRepository layouts;
+    private final SeatingLayoutVersionRepository versions;
+    private final VenueRepository venueRepository;
+    private final VenueService venueService;
+
+    // ---------------------------------------------------------------- layouts
+
+    @Transactional
+    public LayoutDTO create(SeatingCaller caller, CreateLayoutRequestDTO request) {
+        requireVenueKind(request.getKind());
+        LayoutContent content = LayoutContentCodec.parse(request.getContent(), "content");
+        UUID owner = caller.ownerOfNew();
+        Venue venue = venueFor(caller, request.getVenueId(), owner, "venueId");
+        SeatingLayout layout = layouts.save(SeatingLayout.builder()
+                .layoutId(UUID.randomUUID())
+                .kind(SeatingLayout.Kind.VENUE)
+                .venueId(venue.getVenueId())
+                .name(request.getName().trim())
+                .ownerOrganizerUuid(owner)
+                .build());
+        newVersion(layout.getLayoutId(), 1, content);
+        log.info("Seating layout created layoutId={} venueId={} shared={}", layout.getLayoutId(),
+                venue.getVenueId(), owner == null);
+        return detail(caller, layout, venue);
+    }
+
+    @Transactional
+    public LayoutDTO copy(SeatingCaller caller, CopyLayoutRequestDTO request) {
+        SeatingLayoutVersion source = versions.findById(request.getFromVersionId())
+                .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
+        SeatingLayout sourceLayout = layouts.findById(source.getLayoutId())
+                .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
+        if (!maySeeVersion(caller, sourceLayout, source.getStatus())) {
+            throw new NotFoundException(VERSION_NOT_FOUND);
+        }
+        requireVenueKind(sourceLayout.getKind());
+        UUID owner = caller.ownerOfNew();
+        UUID venueId = request.getVenueId() != null ? request.getVenueId() : sourceLayout.getVenueId();
+        Venue venue = venueFor(caller, venueId, owner, "venueId");
+        String name = request.getName() != null && !request.getName().isBlank() ? request.getName().trim()
+                : copyName(sourceLayout.getName());
+        SeatingLayout layout = layouts.save(SeatingLayout.builder()
+                .layoutId(UUID.randomUUID())
+                .kind(SeatingLayout.Kind.VENUE)
+                .venueId(venue.getVenueId())
+                .name(name)
+                .ownerOrganizerUuid(owner)
+                .copiedFromVersionId(source.getVersionId())
+                .build());
+        newVersion(layout.getLayoutId(), 1, source.layout());
+        log.info("Seating layout copied layoutId={} fromVersionId={}", layout.getLayoutId(), source.getVersionId());
+        return detail(caller, layout, venue);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<LayoutDTO> list(SeatingCaller caller, UUID venueId, int page, int size) {
+        if (!caller.staffReader() && caller.organizerUuid() == null) {
+            throw new ForbiddenException("Your session has no organizer account. Sign in again.");
+        }
+        Specification<SeatingLayout> spec = (root, query, cb) -> {
+            List<Predicate> where = new ArrayList<>();
+            where.add(cb.isNull(root.get("deletedAt")));
+            if (venueId != null) {
+                where.add(cb.equal(root.get("venueId"), venueId));
+            }
+            if (!caller.staffReader()) {
+                where.add(cb.or(cb.isNull(root.get("ownerOrganizerUuid")),
+                        cb.equal(root.get("ownerOrganizerUuid"), caller.organizerUuid())));
+            }
+            return cb.and(where.toArray(Predicate[]::new));
+        };
+        Page<SeatingLayout> found = layouts.findAll(spec,
+                PageRequest.of(page, size, Sort.by("name").ascending().and(Sort.by("layoutId"))));
+        List<SeatingLayout> rows = found.getContent();
+        Map<UUID, List<SeatingLayoutVersionRow>> byLayout = versionRows(
+                rows.stream().map(SeatingLayout::getLayoutId).toList());
+        Map<UUID, String> venueNames = venueNames(rows.stream().map(SeatingLayout::getVenueId)
+                .filter(Objects::nonNull).collect(Collectors.toSet()));
+        return found.map(layout -> toDto(caller, layout, venueNames.get(layout.getVenueId()),
+                byLayout.getOrDefault(layout.getLayoutId(), List.of()), false));
+    }
+
+    @Transactional(readOnly = true)
+    public LayoutDTO get(SeatingCaller caller, UUID layoutId) {
+        SeatingLayout layout = visible(caller, layoutId);
+        return detail(caller, layout, null);
+    }
+
+    @Transactional
+    public LayoutDTO rename(SeatingCaller caller, UUID layoutId, String name) {
+        SeatingLayout layout = changeable(caller, layoutId);
+        layout.setName(name.trim());
+        layouts.save(layout);
+        return detail(caller, layout, null);
+    }
+
+    /** Soft delete. Its versions stay: an approved one stays readable by id. */
+    @Transactional
+    public void delete(SeatingCaller caller, UUID layoutId) {
+        SeatingLayout layout = changeable(caller, layoutId);
+        layout.setDeletedAt(LocalDateTime.now(ZoneOffset.UTC));
+        layouts.save(layout);
+        log.info("Seating layout deleted layoutId={}", layoutId);
+    }
+
+    // --------------------------------------------------------------- versions
+
+    /**
+     * A new draft: from {@code content} when sent, else a copy of the newest
+     * version. Refused while a draft or a submitted version is open.
+     */
+    @Transactional
+    public LayoutDTO startDraft(SeatingCaller caller, UUID layoutId, Object content) {
+        changeable(caller, layoutId);
+        SeatingLayout layout = layouts.lockById(layoutId).orElseThrow(() -> new NotFoundException(NOT_FOUND));
+        versions.findOpenVersion(layoutId).ifPresent(open -> {
+            throw new ApiProblemException(HttpStatus.CONFLICT, "OPEN_VERSION_EXISTS",
+                    open.getStatus() == SeatingLayoutVersion.Status.DRAFT
+                            ? "This layout already has a draft (version " + open.getNumber() + "). Edit that one."
+                            : "Version " + open.getNumber() + " is waiting for review. Wait for the decision "
+                            + "before starting a new draft.",
+                    Map.of("number", open.getNumber(), "status", open.getStatus().name()));
+        });
+        LayoutContent map;
+        if (content != null) {
+            map = LayoutContentCodec.parse(content, "content");
+        } else {
+            map = versions.findFirstByLayoutIdOrderByNumberDesc(layoutId)
+                    .map(SeatingLayoutVersion::layout)
+                    .orElseThrow(() -> new FieldErrorsException(Map.of("content",
+                            "This layout has no version to start from. Send the map.")));
+        }
+        newVersion(layoutId, versions.nextNumber(layoutId), map);
+        return detail(caller, layout, null);
+    }
+
+    @Transactional(readOnly = true)
+    public LayoutVersionDTO getVersion(SeatingCaller caller, UUID layoutId, int number) {
+        SeatingLayout layout = visible(caller, layoutId);
+        SeatingLayoutVersion version = versions.findByLayoutIdAndNumber(layoutId, number)
+                .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
+        if (!maySeeVersion(caller, layout, version.getStatus())) {
+            throw new NotFoundException(VERSION_NOT_FOUND);
+        }
+        return toDto(version, true);
+    }
+
+    /** Saves a draft's map. The revision must be the one the caller loaded. */
+    @Transactional
+    public LayoutVersionDTO saveDraft(SeatingCaller caller, UUID layoutId, int number, long revision,
+                                      Object content) {
+        changeable(caller, layoutId);
+        SeatingLayoutVersion version = versions.lockByLayoutIdAndNumber(layoutId, number)
+                .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
+        requireDraft(version);
+        if (version.getRevision() == null || version.getRevision() != revision) {
+            throw new ApiProblemException(HttpStatus.CONFLICT, "LAYOUT_CHANGED",
+                    "Someone else saved this draft after you opened it. Reload it and make your change again.",
+                    Map.of("revision", version.getRevision()));
+        }
+        version.setContent(checked(LayoutContentCodec.parse(content, "content")));
+        SeatingLayoutVersion saved = versions.saveAndFlush(version);
+        return toDto(saved, true);
+    }
+
+    @Transactional
+    public void deleteDraft(SeatingCaller caller, UUID layoutId, int number) {
+        changeable(caller, layoutId);
+        SeatingLayoutVersion version = versions.lockByLayoutIdAndNumber(layoutId, number)
+                .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
+        requireDraft(version);
+        versions.delete(version);
+    }
+
+    /** Checks a map without saving it. */
+    public LayoutCheckDTO check(Object content) {
+        LayoutContent map = checked(LayoutContentCodec.parse(content, "content"));
+        LayoutSummary summary = LayoutSummary.of(map);
+        return LayoutCheckDTO.builder()
+                .sectionCount(summary.sectionCount())
+                .seatCount(summary.seatCount())
+                .unitCount(summary.unitCount())
+                .standingCapacity(summary.standingCapacity())
+                .totalCapacity(summary.totalCapacity())
+                .build();
+    }
+
+    /**
+     * An approved version by its id, for anyone. Nothing in the answer can
+     * change (no layout or venue name), which is what makes it cacheable for good.
+     */
+    @Transactional(readOnly = true)
+    public LayoutVersionDTO approved(UUID versionId) {
+        SeatingLayoutVersion version = versions.findById(versionId)
+                .filter(v -> v.getStatus() == SeatingLayoutVersion.Status.APPROVED)
+                .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
+        return toDto(version, false);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    /**
+     * The map checked, its problems keyed from the request body
+     * ({@code content.sections[0].rows[1].seatTo}), the same shape the parser
+     * answers in, so a client maps every problem to the editor one way.
+     */
+    static LayoutContent checked(LayoutContent map) {
+        try {
+            LayoutValidator.validate(map);
+            return map;
+        } catch (FieldErrorsException e) {
+            Map<String, String> keyed = new LinkedHashMap<>();
+            e.getErrors().forEach((key, message) ->
+                    keyed.put("content".equals(key) || key.startsWith("content.") ? key : "content." + key, message));
+            throw new FieldErrorsException(keyed);
+        }
+    }
+
+    private void newVersion(UUID layoutId, int number, LayoutContent content) {
+        SeatingLayoutVersion version = SeatingLayoutVersion.builder()
+                .versionId(UUID.randomUUID())
+                .layoutId(layoutId)
+                .number(number)
+                .status(SeatingLayoutVersion.Status.DRAFT)
+                .build();
+        version.setContent(checked(content));
+        versions.saveAndFlush(version);
+    }
+
+    private static void requireDraft(SeatingLayoutVersion version) {
+        if (version.getStatus() != SeatingLayoutVersion.Status.DRAFT) {
+            throw new ApiProblemException(HttpStatus.CONFLICT, "VERSION_NOT_DRAFT",
+                    "Only a draft can be changed. Start a new draft to change this layout.",
+                    Map.of("status", version.getStatus().name()));
+        }
+    }
+
+    private static void requireVenueKind(SeatingLayout.Kind kind) {
+        if (kind == SeatingLayout.Kind.VEHICLE) {
+            throw new FieldErrorsException(Map.of("kind", "Vehicle layouts are not available yet."));
+        }
+    }
+
+    /**
+     * The venue a new layout goes on: one the caller can see, not deleted. A
+     * shared layout goes on a shared venue, so the catalogue never points into
+     * an organizer's private one.
+     */
+    private Venue venueFor(SeatingCaller caller, UUID venueId, UUID owner, String field) {
+        Venue venue;
+        try {
+            venue = venueService.visible(caller, venueId);
+        } catch (NotFoundException e) {
+            throw new FieldErrorsException(Map.of(field, "Venue not found."));
+        }
+        if (owner == null && venue.getOwnerOrganizerUuid() != null) {
+            throw new FieldErrorsException(Map.of(field, "A shared layout goes on a shared venue."));
+        }
+        return venue;
+    }
+
+    private SeatingLayout visible(SeatingCaller caller, UUID layoutId) {
+        SeatingLayout layout = layouts.findById(layoutId).orElseThrow(() -> new NotFoundException(NOT_FOUND));
+        if (layout.getDeletedAt() != null || !caller.maySee(layout.getOwnerOrganizerUuid())) {
+            throw new NotFoundException(NOT_FOUND);
+        }
+        return layout;
+    }
+
+    private SeatingLayout changeable(SeatingCaller caller, UUID layoutId) {
+        SeatingLayout layout = visible(caller, layoutId);
+        if (!caller.mayChange(layout.getOwnerOrganizerUuid())) {
+            throw new ForbiddenException("Only InnBucks can change a shared layout. Copy it to make your own.");
+        }
+        return layout;
+    }
+
+    private static boolean maySeeVersion(SeatingCaller caller, SeatingLayout layout,
+                                         SeatingLayoutVersion.Status status) {
+        if (caller.maySeeUnapproved(layout.getOwnerOrganizerUuid())) {
+            return true;
+        }
+        return status == SeatingLayoutVersion.Status.APPROVED && caller.maySee(layout.getOwnerOrganizerUuid());
+    }
+
+    private static String copyName(String name) {
+        String suffix = " (copy)";
+        String base = name.length() + suffix.length() > NAME_MAX ? name.substring(0, NAME_MAX - suffix.length())
+                : name;
+        return base + suffix;
+    }
+
+    private LayoutDTO detail(SeatingCaller caller, SeatingLayout layout, Venue venue) {
+        String venueName = venue != null ? venue.getName()
+                : layout.getVenueId() == null ? null
+                : venueRepository.findById(layout.getVenueId()).map(Venue::getName).orElse(null);
+        return toDto(caller, layout, venueName,
+                versionRows(List.of(layout.getLayoutId())).getOrDefault(layout.getLayoutId(), List.of()), true);
+    }
+
+    private Map<UUID, List<SeatingLayoutVersionRow>> versionRows(Collection<UUID> layoutIds) {
+        if (layoutIds.isEmpty()) {
+            return Map.of();
+        }
+        return versions.findRowsByLayoutIds(layoutIds).stream()
+                .collect(Collectors.groupingBy(SeatingLayoutVersionRow::layoutId, LinkedHashMap::new,
+                        Collectors.toList()));
+    }
+
+    private Map<UUID, String> venueNames(Set<UUID> venueIds) {
+        if (venueIds.isEmpty()) {
+            return Map.of();
+        }
+        return venueRepository.findAllById(venueIds).stream()
+                .collect(Collectors.toMap(Venue::getVenueId, Venue::getName));
+    }
+
+    private static LayoutDTO toDto(SeatingCaller caller, SeatingLayout layout, String venueName,
+                                   List<SeatingLayoutVersionRow> rows, boolean withVersions) {
+        boolean unapproved = caller.maySeeUnapproved(layout.getOwnerOrganizerUuid());
+        List<SeatingLayoutVersionRow> seen = rows.stream()
+                .filter(r -> unapproved || r.status() == SeatingLayoutVersion.Status.APPROVED)
+                .toList();
+        Function<SeatingLayoutVersionRow, LayoutVersionSummaryDTO> summary = SeatingLayoutService::summary;
+        return LayoutDTO.builder()
+                .layoutId(layout.getLayoutId())
+                .kind(layout.getKind())
+                .venueId(layout.getVenueId())
+                .venueName(venueName)
+                .name(layout.getName())
+                .shared(layout.getOwnerOrganizerUuid() == null)
+                .ownerOrganizerUuid(caller.staffReader() ? layout.getOwnerOrganizerUuid() : null)
+                .editable(caller.mayChange(layout.getOwnerOrganizerUuid()))
+                .copiedFromVersionId(layout.getCopiedFromVersionId())
+                .latestApproved(seen.stream().filter(r -> r.status() == SeatingLayoutVersion.Status.APPROVED)
+                        .findFirst().map(summary).orElse(null))
+                .openVersion(seen.stream().filter(r -> r.status() == SeatingLayoutVersion.Status.DRAFT
+                                || r.status() == SeatingLayoutVersion.Status.SUBMITTED)
+                        .findFirst().map(summary).orElse(null))
+                .versions(withVersions ? seen.stream().map(summary).toList() : null)
+                .createdAt(layout.getCreatedAt())
+                .updatedAt(layout.getUpdatedAt())
+                .build();
+    }
+
+    private static LayoutVersionSummaryDTO summary(SeatingLayoutVersionRow r) {
+        return LayoutVersionSummaryDTO.builder()
+                .versionId(r.versionId())
+                .number(r.number())
+                .status(r.status())
+                .revision(r.revision())
+                .sectionCount(r.sectionCount())
+                .seatCount(r.seatCount())
+                .unitCount(r.unitCount())
+                .standingCapacity(r.standingCapacity())
+                .totalCapacity(r.totalCapacity())
+                .submittedAt(r.submittedAt())
+                .decidedAt(r.decidedAt())
+                .rejectionReason(r.rejectionReason())
+                .createdAt(r.createdAt())
+                .updatedAt(r.updatedAt())
+                .build();
+    }
+
+    /** {@code withWorkFields}: revision and review fields, for owners and staff; off on the public read. */
+    private static LayoutVersionDTO toDto(SeatingLayoutVersion v, boolean withWorkFields) {
+        return LayoutVersionDTO.builder()
+                .layoutId(v.getLayoutId())
+                .versionId(v.getVersionId())
+                .number(v.getNumber())
+                .status(v.getStatus())
+                .revision(withWorkFields ? v.getRevision() : null)
+                .schemaVersion(v.getSchemaVersion())
+                .sectionCount(v.getSectionCount())
+                .seatCount(v.getSeatCount())
+                .unitCount(v.getUnitCount())
+                .standingCapacity(v.getStandingCapacity())
+                .totalCapacity(v.getTotalCapacity())
+                .decidedAt(v.getDecidedAt())
+                .rejectionReason(withWorkFields ? v.getRejectionReason() : null)
+                .createdAt(withWorkFields ? v.getCreatedAt() : null)
+                .updatedAt(withWorkFields ? v.getUpdatedAt() : null)
+                .content(v.layout())
+                .build();
+    }
+}
