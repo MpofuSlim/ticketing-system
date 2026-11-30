@@ -44,11 +44,13 @@ public interface EventServiceClient {
     // which the booking refuses with a retryable 503: never sold unchecked.
     // The events cancelled at or after `since` (UTC), oldest first (event-service
     // V26, TIC-58): the cancellation job's catch-up read, so a hand-over that
-    // never arrived is still acted on. The fallback's null data = "could not
+    // never arrived is still acted on. With afterEventId (TIC-125) it is the next
+    // page after that row, so many events cancelled at one instant page through. The fallback's null data = "could not
     // ask", and the job simply tries again next minute.
     @GetMapping("/events/internal/cancellations")
     ApiResult<List<com.innbucks.bookingservice.dto.CancelledEventDTO>> cancellations(
             @RequestParam("since") String since,
+            @RequestParam(value = "afterEventId", required = false) java.util.UUID afterEventId,
             @RequestParam("limit") int limit,
             @RequestHeader("X-Internal-Token") String internalToken
     );

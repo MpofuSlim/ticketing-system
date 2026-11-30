@@ -240,6 +240,9 @@ public class EventCancellationService {
         }
     }
 
+    static final int CATCH_UP_PAGE = 500;
+    static final int CATCH_UP_MAX_PAGES = 10;
+
     /** Reads cancellations from event-service since a day before the latest one known here. */
     void catchUp() {
         EventServiceClient client = eventClient.getIfAvailable();
@@ -249,19 +252,35 @@ public class EventCancellationService {
         LocalDateTime since = cancellations.findTopByOrderByCancelledAtDesc()
                 .map(c -> c.getCancelledAt().minusDays(1))
                 .orElse(LocalDateTime.now(ZoneOffset.UTC).minus(FIRST_LOOK_BACK));
+        // Pages by (cancelledAt, eventId), so many events cancelled at one
+        // instant (the rest of a series, TIC-125) are all read, none twice.
+        java.util.UUID after = null;
         try {
-            ApiResult<List<CancelledEventDTO>> answer = client.cancellations(
-                    since.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), 500, internalToken);
-            List<CancelledEventDTO> found = answer == null ? null : answer.getData();
-            if (found == null) {
-                log.debug("Event cancellation catch-up: event-service could not be asked");
-                return;
-            }
-            for (CancelledEventDTO notice : found) {
-                if (notice.getEventId() != null && notice.getCancelledAt() != null) {
-                    register(notice);
+            for (int page = 0; page < CATCH_UP_MAX_PAGES; page++) {
+                ApiResult<List<CancelledEventDTO>> answer = client.cancellations(
+                        since.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME), after, CATCH_UP_PAGE, internalToken);
+                List<CancelledEventDTO> found = answer == null ? null : answer.getData();
+                if (found == null) {
+                    log.debug("Event cancellation catch-up: event-service could not be asked");
+                    return;
                 }
+                for (CancelledEventDTO notice : found) {
+                    if (notice.getEventId() != null && notice.getCancelledAt() != null) {
+                        register(notice);
+                    }
+                }
+                if (found.size() < CATCH_UP_PAGE) {
+                    return;
+                }
+                CancelledEventDTO last = found.get(found.size() - 1);
+                if (last.getCancelledAt() == null || last.getEventId() == null) {
+                    return;
+                }
+                since = last.getCancelledAt();
+                after = last.getEventId();
             }
+            log.info("Event cancellation catch-up stopped after {} pages; the next run carries on",
+                    CATCH_UP_MAX_PAGES);
         } catch (RuntimeException ex) {
             log.warn("Event cancellation catch-up failed cause={}", ex.toString());
         }

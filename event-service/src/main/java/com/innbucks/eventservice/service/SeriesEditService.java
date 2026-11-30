@@ -90,6 +90,10 @@ public class SeriesEditService {
     static final String KEPT_LOCATION = "location";
     static final String KEPT_CATEGORY = "category";
     static final String KEPT_BANNER = "banner";
+    static final String KEPT_START = "startDateTime";
+    static final String DATE_CANCELLED = "This date has been cancelled. It can't be changed.";
+    static final String CANCEL_REASON_REQUIRED = "Say why the series is cancelled. The buyers are told.";
+    static final String NOTHING_TO_CANCEL = "No date of this series starts on or after that day.";
 
     private final EventSeriesService seriesService;
     private final EventSeriesRepository seriesRepository;
@@ -136,6 +140,13 @@ public class SeriesEditService {
         this.clock = clock;
     }
 
+    private EventLifecycleService lifecycle;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLifecycle(EventLifecycleService lifecycle) {
+        this.lifecycle = lifecycle;
+    }
+
     // ---- The schedule ---------------------------------------------------------
 
     /**
@@ -168,6 +179,10 @@ public class SeriesEditService {
             LocalDateTime lastLocal = marketTimeZone.toMarketLocal(future.get(future.size() - 1).getStartDateTime());
             Set<LocalDateTime> starts = new HashSet<>(schedule.startsBetween(nowLocal, lastLocal.plusMinutes(1)));
             for (Event date : future) {
+                if (date.getSeriesSlotStart() != null) {
+                    // Postponed on its own (TIC-125): it keeps its own time.
+                    continue;
+                }
                 if (!starts.contains(marketTimeZone.toMarketLocal(date.getStartDateTime()))) {
                     misfits.add(date.getEventId());
                 }
@@ -296,12 +311,29 @@ public class SeriesEditService {
                     : new HashSet<>(eventRepository.findSeriesStartsFrom(seriesId, nowUtc));
             List<DateChange> rows = new ArrayList<>();
             for (Event date : dates) {
-                boolean live = !date.isDeleted();
-                Set<String> kept = before == null ? Set.of() : before.keptBy(date, request);
+                boolean live = !date.isDeleted() && !date.isCancelled();
+                Set<String> kept = new HashSet<>(before == null ? Set.of() : before.keptBy(date, request));
                 boolean changesSomething = requestedFields(request).stream().anyMatch(f -> !kept.contains(f));
                 Outcome outcome = live && fields ? (changesSomething ? Outcome.UPDATED : Outcome.KEPT_OWN) : null;
                 boolean moved = false;
-                if (move != null) {
+                if (move != null && date.getSeriesSlotStart() != null) {
+                    // Postponed or cancelled on its own (TIC-125): the date keeps
+                    // its own time, and the schedule start it was made for moves
+                    // with the series, so the generator never makes it again.
+                    LocalDateTime slot = marketTimeZone.toMarketLocal(date.getSeriesSlotStart());
+                    if (slot.toLocalTime().equals(moveFrom) && !extras.contains(slot)) {
+                        LocalDateTime newSlot = marketTimeZone.toUtc(slot.toLocalDate().atTime(moveTo));
+                        if (newSlot.isAfter(nowUtc)) {
+                            date.setSeriesSlotStart(newSlot);
+                        }
+                        if (live) {
+                            kept.add(KEPT_START);
+                            if (outcome == null) {
+                                outcome = Outcome.KEPT_OWN;
+                            }
+                        }
+                    }
+                } else if (move != null) {
                     LocalDateTime local = marketTimeZone.toMarketLocal(date.getStartDateTime());
                     if (local.toLocalTime().equals(moveFrom) && !extras.contains(local)) {
                         LocalDateTime newStart = marketTimeZone.toUtc(local.toLocalDate().atTime(moveTo));
@@ -354,7 +386,7 @@ public class SeriesEditService {
 
     /** The order {@code keptOwn} lists fields in, whatever order they were found. */
     private static final List<String> KEPT_ORDER =
-            List.of(KEPT_TITLE, KEPT_DESCRIPTION, KEPT_VENUE, KEPT_LOCATION, KEPT_CATEGORY);
+            List.of(KEPT_START, KEPT_TITLE, KEPT_DESCRIPTION, KEPT_VENUE, KEPT_LOCATION, KEPT_CATEGORY);
 
     private static List<String> keptInOrder(Set<String> kept) {
         return KEPT_ORDER.stream().filter(kept::contains).toList();
@@ -590,6 +622,9 @@ public class SeriesEditService {
         Event date = eventRepository.findById(eventId)
                 .filter(e -> seriesId.equals(e.getSeriesId()) && !e.isDeleted() && !SeriesState.isTemplate(e))
                 .orElseThrow(() -> new NotFoundException(DATE_NOT_FOUND));
+        if (date.isCancelled()) {
+            throw new ConflictException(DATE_CANCELLED);
+        }
         if (!date.getStartDateTime().isAfter(nowUtc())) {
             throw new ConflictException(DATE_STARTED);
         }
@@ -693,6 +728,86 @@ public class SeriesEditService {
         publicEventCatalog.invalidateAll();
         log.info("Series ended seriesId={} datesRemoved={} datesKept={}", seriesId,
                 count(changes, Outcome.REMOVED), count(changes, Outcome.KEPT_HAS_BOOKINGS));
+        return result(organizerUuid, staff, seriesId, changes);
+    }
+
+    // ---- Cancelling the rest of a series (TIC-125) ------------------------------
+
+    /**
+     * Cancels every date of the series that starts on or after {@code from}
+     * (market-local day; null or past = now), booked or not (owner decision,
+     * 2026-11-30), and ends the series: no new dates. A date before
+     * {@code from} goes ahead (a paused one sells again). Each cancelled date
+     * is an ordinary cancelled event: booking-service cancels its bookings and
+     * records what each buyer is owed. An ended series can still have its kept
+     * dates cancelled this way.
+     *
+     * <p>One write transaction ends the series and cancels the dates; the
+     * hand-over to booking-service and the one staff notice run after it, with
+     * no transaction open.
+     */
+    public SeriesChangeDTO cancelRest(UUID organizerUuid, boolean staff, String actor, UUID seriesId,
+                                      String reasonText, java.time.LocalDate from) {
+        seriesService.requireEnabled();
+        EventSeries series = seriesService.readable(organizerUuid, staff, seriesId);
+        String reason = EventLifecycleService.clean(reasonText);
+        if (reason == null) {
+            throw new BadRequestException(CANCEL_REASON_REQUIRED);
+        }
+        LocalDateTime nowUtc = nowUtc();
+        LocalDateTime fromUtc = from == null ? nowUtc : marketTimeZone.toUtc(from.atStartOfDay());
+        if (fromUtc.isBefore(nowUtc)) {
+            fromUtc = nowUtc;
+        }
+        LocalDateTime cutoff = fromUtc;
+        Long version = series.getVersion();
+        String title = eventRepository.findById(series.getTemplateEventId()).map(Event::getTitle).orElse(null);
+        List<Event> cancelled = new ArrayList<>();
+        List<DateChange> changes = inTx(() -> {
+            EventSeries locked = seriesRepository.findById(seriesId)
+                    .orElseThrow(() -> new NotFoundException(EventSeriesService.SERIES_NOT_FOUND));
+            if (!Objects.equals(locked.getVersion(), version)) {
+                throw new ConflictException(SERIES_CHANGED);
+            }
+            boolean wasEnded = locked.getStatus() == EventSeries.Status.ENDED;
+            if (!wasEnded) {
+                if (locked.getStatus() == EventSeries.Status.PAUSED) {
+                    pauses.restore(seriesId);
+                }
+                locked.setStatus(EventSeries.Status.ENDED);
+                seriesRepository.save(locked);
+                eventRepository.findById(locked.getTemplateEventId())
+                        .filter(template -> !template.isDeleted())
+                        .ifPresent(template -> {
+                            template.setDeleted(true);
+                            template.setActive(false);
+                            eventRepository.save(template);
+                        });
+            }
+            List<DateChange> rows = new ArrayList<>();
+            for (Event candidate : eventRepository.findFutureSeriesDates(seriesId, nowUtc)) {
+                if (candidate.getStartDateTime().isBefore(cutoff)) {
+                    continue;
+                }
+                Event date = eventRepository.lockById(candidate.getEventId()).orElse(null);
+                if (date == null || date.isDeleted() || date.isCancelled()) {
+                    continue;
+                }
+                EventLifecycleService.markCancelled(date, nowUtc, reason, actor);
+                cancelled.add(eventRepository.save(date));
+                rows.add(change(date, Outcome.CANCELLED));
+            }
+            if (wasEnded && rows.isEmpty()) {
+                throw new ConflictException(NOTHING_TO_CANCEL);
+            }
+            return rows;
+        });
+        publicEventCatalog.invalidateAll();
+        log.info("Series cancelled seriesId={} from={} datesCancelled={} by={}", seriesId, cutoff,
+                changes.size(), actor);
+        if (lifecycle != null) {
+            lifecycle.afterSeriesCancelled(cancelled, title, series.getTenantUserUuid());
+        }
         return result(organizerUuid, staff, seriesId, changes);
     }
 

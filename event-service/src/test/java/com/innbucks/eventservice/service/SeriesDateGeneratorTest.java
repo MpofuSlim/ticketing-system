@@ -148,6 +148,16 @@ class SeriesDateGeneratorTest {
     }
 
     @Test
+    void aStartADateMovedAwayFrom_isNotPlannedOrMadeAgain() {
+        // Friday 4 December's date was postponed or cancelled on its own (TIC-125).
+        when(events.findSeriesSlotStartsFrom(series.getSeriesId(), NOW_UTC)).thenReturn(List.of(utc(12, 4, 17)));
+        when(events.existsBySeriesIdAndSeriesSlotStart(series.getSeriesId(), utc(12, 4, 17))).thenReturn(true);
+
+        assertThat(generator.plan(series.getSeriesId()).missingStartsUtc()).containsExactly(utc(12, 11, 17));
+        assertThat(generator.createDate(series.getSeriesId(), utc(12, 4, 17))).isNull();
+    }
+
+    @Test
     void aDraftSeries_makesNoDates_butItsTemplateMovesToTheNextStart() {
         series.setStatus(EventSeries.Status.DRAFT);
 

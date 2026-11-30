@@ -75,6 +75,10 @@ public class EventLifecycleController {
                     `data.bookings.status`: DONE (all bookings handled), IN_PROGRESS (a large event; it finishes
                     by itself within minutes) or PENDING (the booking side was busy; it catches up by itself
                     within minutes). There is nothing for the organizer to do in any case.
+
+                    A series date (TIC-125) is cancelled the same way, on its own; the rest of the series goes on
+                    and never makes that date again. To cancel the rest of a series, use
+                    POST /events/series/{seriesId}/cancel. The series itself (its template) is refused here.
                     """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Cancelled", content = @Content(examples =
@@ -101,13 +105,13 @@ public class EventLifecycleController {
             @ExampleObject(value = """
                     {"code":"404 NOT_FOUND","message":"Event not found","data":null}
                     """))),
-            @ApiResponse(responseCode = "409", description = "Ended, or a series date", content = @Content(examples = {
+            @ApiResponse(responseCode = "409", description = "Ended, or the series itself", content = @Content(examples = {
                     @ExampleObject(name = "Ended", value = """
                             {"code":"409 CONFLICT","message":"This event has already ended. It can't be cancelled.",
                              "data":{"errorCode":"EVENT_ENDED"}}
                             """),
-                    @ExampleObject(name = "Series date", value = """
-                            {"code":"409 CONFLICT","message":"This event belongs to a series. Cancelling or postponing a series date is not available yet.",
+                    @ExampleObject(name = "Series itself", value = """
+                            {"code":"409 CONFLICT","message":"This is the series itself. Cancel one of its dates, or cancel the rest of the series.",
                              "data":{"errorCode":"SERIES_EVENT"}}
                             """)}))
     })
@@ -134,6 +138,11 @@ public class EventLifecycleController {
                     ticket. 0 = no refunds.
 
                     Every buyer is messaged with the new time and, when there is one, the refund deadline.
+
+                    A series date (TIC-125) is postponed the same way, on its own: from then on it keeps its own
+                    time when the series' times change, and the series never makes another date at the time it
+                    left. It can't move onto a time another date of the series already has (409
+                    SERIES_SLOT_TAKEN).
                     """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Postponed", content = @Content(examples =
@@ -167,7 +176,8 @@ public class EventLifecycleController {
             @ExampleObject(value = """
                     {"code":"404 NOT_FOUND","message":"Event not found","data":null}
                     """))),
-            @ApiResponse(responseCode = "409", description = "Cancelled, ended, or a series date",
+            @ApiResponse(responseCode = "409", description = "Cancelled, ended, the series itself, or a time "
+                    + "another series date has",
                     content = @Content(examples = {
                             @ExampleObject(name = "Cancelled", value = """
                                     {"code":"409 CONFLICT","message":"This event has been cancelled. It can't be changed.",
@@ -176,6 +186,10 @@ public class EventLifecycleController {
                             @ExampleObject(name = "Ended", value = """
                                     {"code":"409 CONFLICT","message":"This event has already ended. It can't be postponed.",
                                      "data":{"errorCode":"EVENT_ENDED"}}
+                                    """),
+                            @ExampleObject(name = "Time taken", value = """
+                                    {"code":"409 CONFLICT","message":"Another date in this series already starts at that time. Pick another time.",
+                                     "data":{"errorCode":"SERIES_SLOT_TAKEN"}}
                                     """)}))
     })
     public ResponseEntity<ApiResult<EventResponseDTO>> postpone(
@@ -189,7 +203,9 @@ public class EventLifecycleController {
     @SecurityRequirements()
     @Operation(summary = "Cancelled events (internal)",
             description = "booking-service's catch-up read (X-Internal-Token): events cancelled at or after "
-                    + "`since` (UTC), oldest first, at most `limit` (1..500). Edge-denied by the gateway.")
+                    + "`since` (UTC), oldest first (then by event id), at most `limit` (1..500). To read the next "
+                    + "page, pass the last row's `cancelledAt` as `since` and its `eventId` as `afterEventId`. "
+                    + "Edge-denied by the gateway.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value = """
                     {"code":"200 OK","message":"Cancelled events","data":[
@@ -205,12 +221,13 @@ public class EventLifecycleController {
     public ResponseEntity<ApiResult<List<CancelledEventDTO>>> cancellations(
             @RequestHeader(value = "X-Internal-Token", required = false) String internalToken,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime since,
+            @RequestParam(required = false) UUID afterEventId,
             @RequestParam(defaultValue = "200") int limit) {
         if (!authorized(internalToken)) {
             log.warn("Unauthorized GET /events/internal/cancellations");
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResult.error(HttpStatus.UNAUTHORIZED, "Missing or invalid X-Internal-Token"));
         }
-        return ResponseEntity.ok(ApiResult.ok("Cancelled events", lifecycle.cancelledSince(since, limit)));
+        return ResponseEntity.ok(ApiResult.ok("Cancelled events", lifecycle.cancelledSince(since, afterEventId, limit)));
     }
 
     private boolean authorized(String presented) {

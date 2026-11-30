@@ -4166,9 +4166,9 @@ refunded bookings.
   and always for a cancelled event. It used to soft-delete and send a "refund
   will be processed" message that nothing recorded. Delete no longer messages
   anyone: nobody holds a ticket by then.
-- **Series dates and templates are refused** (409 `SERIES_EVENT`) for now: a
-  postponed date would free its start for the generator to make again.
-  Cancelling a series date and "cancel the rest of the series" are the follow-up.
+- **A series date is cancelled or postponed on its own like any event**
+  (TIC-125, section below); the template and a date still GENERATING are 409
+  `SERIES_EVENT`. The rest of a series is `POST /events/series/{id}/cancel`.
 - **Booking-service cancels the bookings** (`refund/EventCancellationService`).
   event-service hands each cancellation over after its commit
   (`POST /bookings/internal/events/{id}/cancellation`, internal trio covered by
@@ -4176,7 +4176,9 @@ refunded bookings.
   under event-service's read timeout) AND booking-service reads
   `GET /events/internal/cancellations?since=` every minute (ShedLock
   `EventCancellationService.sweep`), so a lost hand-over is caught up. Both
-  record the event once in `event_cancellations`. Each booking is one short
+  record the event once in `event_cancellations`. The catch-up pages by
+  `(cancelledAt, eventId)` (`afterEventId`, 500 a page, at most 10 pages a
+  run), so a whole series cancelled at one instant is read to the end. Each booking is one short
   transaction: row lock, re-check, `StockLedger.release`, CANCELLED with
   `ORGANIZER_CANCELLED` (never resurrected). A CONFIRMED one also gets
   `availabilityReleased` (the reports' refund marker) and a `booking_refunds`
@@ -4222,6 +4224,52 @@ refunded bookings.
   payment-service. booking-service first, so a hand-over has an endpoint (else
   its catch-up read meets a 404 until event-service ships, harmlessly).
   Migrations are additive.
+
+## Cancelling and postponing series dates (event-service V27, TIC-125)
+
+**One series date is cancelled or postponed with the ordinary
+`POST /events/{id}/cancel` / `/postpone`; the rest of a series with
+`POST /events/series/{seriesId}/cancel` (`reason` required, optional `from`, a
+market-local date).** Owner decisions (2026-11-30): unbooked dates are
+cancelled too, never quietly removed; `from` is optional; "postpone the rest
+of a series" is not built (the schedule and future-dates edits move dates).
+
+- **A date keeps the schedule start it was made for**
+  (`events.series_slot_start`, V27): set the first time a series date is
+  postponed, and when one is cancelled (`EventLifecycleService.markCancelled`,
+  the one writer of a cancellation). The generator counts it as made
+  (`findSeriesSlotStartsFrom` in its plan, `existsBySeriesIdAndSeriesSlotStart`
+  in step 1), so the time a date left is never filled by a new date. A
+  `moveStartTime` that matches the slot moves the SLOT, never the date
+  (`KEPT_OWN`, `keptOwn: ["startDateTime"]` for a postponed date).
+- **A postponed date keeps its own time**: the schedule edit never counts it a
+  misfit, and a start-time move never moves it. It can't move onto a time
+  another date of the series has (`seriesStartTakenByAnother`, 409
+  `SERIES_SLOT_TAKEN`; `uq_events_series_start` is the backstop). A paused
+  date's kept sales end moves with it.
+- **A cancelled date is never changed by the series again**: the
+  series-edit queries (`findFutureSeriesDates`, `findUnendedSeriesDates`,
+  `findSeriesDatesToPause`, `findFutureSeriesDatesWithBanner`) skip
+  `cancelled_at`, so schedule, future-dates, price, banner, team, pause and
+  end leave it alone; skip is 409. `findFutureSeriesDatesWithDeleted` (the
+  move) still reads it, only to move its slot. Cancelling takes a date out of
+  a series pause.
+- **The rest of a series**: one write transaction ends the series (template
+  deleted, a pause lifted so dates before `from` sell again) and cancels every
+  date that starts at or after `from` (or now), GENERATING ones included; an
+  ENDED series can still have the dates it kept cancelled (none left: 409).
+  After the commit, `EventLifecycleService.afterSeriesCancelled` hands each date
+  to booking-service for up to 20 s (booking-service's catch-up finds the rest
+  within a minute) and sends ONE staff notice for the series. Each date is
+  then an ordinary cancelled event: refunds owed, buyers told, reports count it
+  in the series.
+- **Residual, stated:** a generator run that read the series ACTIVE just
+  before the cancel committed can still make one date; it is finished
+  unpublished (the series is ENDED), as with `end`.
+- **Deploy order:** event-service, then booking-service. Either order is
+  safe: an older event-service ignores `afterEventId`, so the catch-up rereads
+  its first page (registering is idempotent). V27 is one nullable column and a
+  partial index.
 
 ## Recurring event series (event-service V24, TIC-70)
 
