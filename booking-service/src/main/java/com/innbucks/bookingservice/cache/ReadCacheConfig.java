@@ -38,6 +38,8 @@ public class ReadCacheConfig {
 
     public static final String EVENT_LOOKUPS = "event-lookups";
 
+    public static final String SEATING_MAPS = "seating-maps";
+
     @Bean(READ_CACHE_MANAGER)
     public CacheManager readCacheManager(ReadCacheProperties properties) {
         if (!properties.isEnabled()) {
@@ -50,6 +52,7 @@ public class ReadCacheConfig {
         // TTL and no bound. ReadThroughCache treats a missing cache as off.
         manager.setCacheNames(List.of());
         register(manager, EVENT_LOOKUPS, properties.getEventLookups());
+        register(manager, SEATING_MAPS, properties.getSeatingMaps());
         return manager;
     }
 

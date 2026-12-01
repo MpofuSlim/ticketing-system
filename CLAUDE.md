@@ -3274,7 +3274,7 @@ sessions, statements recorded per thread by the `it`-profile `SqlRecorder`).
 
 ## Caching: what is cached, what never is, and why
 
-**Four local (per-pod) Caffeine caches sit on the hottest public reads; nothing
+**Local (per-pod) Caffeine caches sit on the hottest public reads; nothing
 that decides authorization, availability or money is cached.** Before them,
 every storefront list, event page and ticket list hit Postgres and two or three
 sibling services per request.
@@ -3286,6 +3286,7 @@ sibling services per request.
 | `seat-categories` (event) | eventId | 30s / 5000 | nothing (seat-service owns it) | **public** event detail's category layout ≤30s behind seat-service's answer, which can itself be ≤60s old (next row): ≤90s worst case. The owner and staff read it live. Also filled by the list pages' `priceFrom` lookup, and holds each category's seats left for it (display only) |
 | `category-layout` (seat) | eventId | 60s / 5000 | create / update / delete of a category in that event, on this pod | another replica serves the old name/price/sections ≤60s. `GET /seat-categories/by-events` reads and fills the same entries |
 | `event-lookups` (booking) | eventId | 60s / 5000 | nothing (event-service owns it) | ticket list title/venue/dates, and its UPCOMING/LIVE/PAST label, ≤60s old |
+| `seating-maps` (booking) | layout version id | 24h / 50 | nothing (an approved version never changes) | nothing: the TTL only bounds memory (TIC-6) |
 
 - **What is cached is immutable snapshots, never entities or JSON.** Records
   rebuilt into a fresh DTO on every read, so one caller decorating or mutating
@@ -4819,6 +4820,73 @@ Owner's go (2026-11-30). No switch: nothing sells on a layout until TIC-6.
   `StaffNotificationGatewayContractTest` and
   `OrganizerNotificationGatewayContractTest`, `SeatingLayoutPostgresIT`
   (the trigger) and `SeatingLayoutApiPostgresIT` (the whole flow).
+
+## Seating plans: blocks on an approved map, and their stock (booking-service V38, TIC-6)
+
+**A seating plan puts an event's tickets on an APPROVED layout version: a list
+of blocks, each selling one ticket type (a seat-service category) on part of
+one section.** booking-service owns the plan and the stock (owner decision,
+2026-11-30); event-service owns the map. Model and checks only: no endpoint,
+no switch, nothing sells on a plan yet (TIC-36 adds the endpoints, TIC-40 the
+sale). Owner's go 2026-12-01.
+
+- **Pinned to the event** (`seating_plans.event_id` unique): a one-off event or
+  a series date. A series template's plan is copied onto each date
+  (`SeatingPlanService.copyFromTemplate`, ticket types mapped by NAME through
+  `CategoryNameMapping.byName`, as seat-service copies them). A copy is safe to
+  repeat (a date with a plan keeps it), and a date missing one of the plan's
+  ticket types gets none (409 `TICKET_TYPES_DIFFER`). The generator calls it in
+  TIC-36.
+- **Blocks** (`seating_plan_blocks`): `SECTION` (the whole section), `ROWS`,
+  `SEATS` (seat keys `N1:A:12`), `UNITS` (unit codes, each sold whole). How a
+  block sells follows from its section's type: STANDING by count (`SECTION`
+  only, optional `capacity`, left out = the section's), SEATED by seat,
+  UNITS by unit. Blocks are written once and replaced whole.
+- **`SeatingPlanValidator`** checks a plan against the map. Everything named
+  exists (ticket type, section, row, seat, unit); a block fits its section's
+  type; no seat or unit is in two blocks; the count blocks on one standing
+  section add up to no more than its capacity. A CREW seat or unit is never
+  sold: naming one is refused, and a whole section or row leaves it out. A
+  seat in no block is never on sale. Codes match in any letter case and are
+  stored as the map spells them. Every problem comes back at once as one 400
+  `SEATING_PLAN_INVALID`, keyed by place in `data.blocks`
+  (`blocks[2].seats[0]`), at most 100.
+- **Stock, per event:** a count block gets a `seating_count_stock` row
+  (capacity, sold, held; the database refuses `sold + held > capacity`). Seats
+  and units get NO row per seat: a `seating_claims` row exists only once a
+  place is HELD, SOLD or kept off sale (BLOCKED), and
+  `uq_seating_claims_place (event_id, place_key)` refuses a second claim, so a
+  seat can never be sold twice whoever asks. A SOLD or HELD claim names its
+  booking, a BLOCKED one never does (`chk_seating_claims_booking`).
+- **The map is read from event-service's public
+  `GET /seating-layouts/approved/{versionId}`** (`SeatingMapReader`), and kept
+  in the `seating-maps` read cache (24h TTL, 50 maps; an approved version never
+  changes, so the TTL only bounds memory). It has its own Feign client
+  (`SeatingMapClient`, no fallback) so a 404 (400 `LAYOUT_NOT_APPROVED`) is
+  told apart from an outage (503); a refusal is never cached. A section type
+  this build doesn't know is 409 `LAYOUT_NOT_SUPPORTED`. **Read the map and
+  the event's ticket types BEFORE the transaction**, then hand them to
+  `SeatingPlanService`; the reader throws if a transaction is open.
+- **booking-service keeps its own copy of the map model**
+  (`SeatingMapContent`, `SeatingMap`): services share no code. Enum values are
+  read as text, so an event-service addition never makes a map unreadable here.
+  A change to the map document is made in both services.
+- **Saving** (`SeatingPlanService.save`) locks the event's plan, then:
+  a first plan needs no revision; a change needs the revision the caller read
+  (409 `PLAN_CHANGED`, `data.revision`) and is refused once any place is held,
+  sold or kept off sale (409 `PLAN_IN_USE`). **An event with active (PENDING or
+  CONFIRMED) bookings can't get a plan** (409 `EVENT_HAS_BOOKINGS`,
+  `data.activeBookings`): those tickets were sold without a place.
+  **Residual, closed by TIC-36 before plans are switched on:** booking creation
+  doesn't take the plan's lock, so a booking made in the same instant as a
+  first save can slip past the check.
+- **Not in this change:** endpoints, the switch, refusing category bookings on
+  a plan event (TIC-36); keeping seat-service's category seat counts in step
+  with the plan (TIC-38); holding and selling places (TIC-40).
+- **Deploy:** booking-service alone. V38 adds four tables and touches nothing
+  else; the previous image ignores them. Pinned by `SeatingPlanValidatorTest`,
+  `SeatingPlanServiceTest`, `SeatingMapReaderTest`, `SeatingMapTest`,
+  `CategoryNameMappingTest` and `SeatingPlanPostgresIT`.
 
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 

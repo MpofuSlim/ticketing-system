@@ -27,6 +27,11 @@ public class ReadCacheProperties {
      *  ownership check, never a price, never availability. */
     private final Spec eventLookups = new Spec(Duration.ofSeconds(60), 5_000);
 
+    /** Approved seating maps (TIC-6), indexed. An approved version never
+     *  changes, so a cached copy is always right; the TTL only bounds memory
+     *  (a stadium map is a few MB indexed). */
+    private final Spec seatingMaps = new Spec(Duration.ofHours(24), 50);
+
     @Getter
     @Setter
     public static class Spec {
