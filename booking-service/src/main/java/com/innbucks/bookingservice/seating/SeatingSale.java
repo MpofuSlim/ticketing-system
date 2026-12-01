@@ -63,6 +63,8 @@ public class SeatingSale {
     public static final String SECTION_NOT_ON_SALE = "SECTION_NOT_ON_SALE";
     public static final String SECTION_SOLD_OUT = "SECTION_SOLD_OUT";
     public static final String TICKET_TYPE_SOLD_OUT = "TICKET_TYPE_SOLD_OUT";
+    public static final String SEAT_NOT_ON_SALE = "SEAT_NOT_ON_SALE";
+    public static final String SEAT_TAKEN = "SEAT_TAKEN";
 
     static final String NOT_PUBLISHED_MESSAGE =
             "Tickets for this event go on sale once its seating plan is published. Please check back soon.";
@@ -90,8 +92,15 @@ public class SeatingSale {
         this.enabled = enabled;
     }
 
-    /** One requested ticket: its ticket type and the section it asks for (null = anywhere). */
-    public record TicketWant(UUID categoryId, String sectionCode) {
+    /**
+     * One requested ticket: its ticket type, the section it asks for (null =
+     * anywhere) and the seat or unit it names (null = best available), as typed.
+     */
+    public record TicketWant(UUID categoryId, String sectionCode, String seatKey) {
+
+        public TicketWant(UUID categoryId, String sectionCode) {
+            this(categoryId, sectionCode, null);
+        }
     }
 
     /** Where one ticket goes: its block, its section and its seat or unit (null when sold by count). */
@@ -112,7 +121,12 @@ public class SeatingSale {
      * before the transaction opened. The transaction refuses it (409
      * {@value #PLAN_CHANGED}) if the plan moved on since.
      */
-    public record SalePlan(UUID planId, long revision, SeatingMap map, List<SeatingPlanBlock> blocks) {
+    public record SalePlan(UUID planId, long revision, SeatingMap map, List<SeatingPlanBlock> blocks,
+                           Map<Integer, String> namedSeats) {
+
+        public SalePlan(UUID planId, long revision, SeatingMap map, List<SeatingPlanBlock> blocks) {
+            this(planId, revision, map, blocks, Map.of());
+        }
     }
 
     // ---- Before the transaction -------------------------------------------
@@ -138,6 +152,10 @@ public class SeatingSale {
                     throw new ApiProblemException(HttpStatus.BAD_REQUEST, SECTION_NOT_ON_SALE,
                             "This event isn't sold by section. Leave the section out.");
                 }
+                if (w.seatKey() != null && !w.seatKey().isBlank()) {
+                    throw new ApiProblemException(HttpStatus.BAD_REQUEST, SEAT_NOT_ON_SALE,
+                            "This event isn't sold by seat. Leave the seat out.");
+                }
             }
             return Optional.empty();
         }
@@ -151,7 +169,9 @@ public class SeatingSale {
         }
         SeatingMap map = maps.approved(plan.getLayoutVersionId());
         List<SeatingPlanBlock> planBlocks = List.copyOf(blocks.findByPlanIdOrderByPosition(plan.getId()));
-        for (TicketWant w : wants) {
+        Map<Integer, String> namedSeats = new LinkedHashMap<>();
+        for (int index = 0; index < wants.size(); index++) {
+            TicketWant w = wants.get(index);
             List<SeatingPlanBlock> ofType = planBlocks.stream()
                     .filter(b -> b.getCategoryId().equals(w.categoryId())).toList();
             String name = categoryNames.getOrDefault(w.categoryId(), "This ticket type");
@@ -171,8 +191,34 @@ public class SeatingSale {
                             Map.<String, Object>of("categoryId", w.categoryId(), "sectionCode", section));
                 }
             }
+            if (w.seatKey() != null && !w.seatKey().isBlank()) {
+                String typed = w.seatKey().trim();
+                String key = canonicalKey(map, typed);
+                boolean sells = key != null
+                        && ofType.stream().anyMatch(b -> !b.isCountBlock() && rows(map, b).stream()
+                                .anyMatch(row -> row.contains(key)));
+                if (!sells) {
+                    throw new ApiProblemException(HttpStatus.BAD_REQUEST, SEAT_NOT_ON_SALE,
+                            "Seat " + typed + " isn't sold as \"" + name + "\". Please choose another seat, or "
+                                    + "leave it out for the best available.",
+                            Map.<String, Object>of("categoryId", w.categoryId(), "seatKey", typed));
+                }
+                if (w.sectionCode() != null && !w.sectionCode().isBlank()
+                        && !key.split(":", -1)[0].equalsIgnoreCase(w.sectionCode().trim())) {
+                    throw new ApiProblemException(HttpStatus.BAD_REQUEST, SEAT_NOT_ON_SALE,
+                            "Seat " + typed + " isn't in section " + w.sectionCode().trim() + ".",
+                            Map.<String, Object>of("categoryId", w.categoryId(), "seatKey", typed));
+                }
+                if (namedSeats.containsValue(key)) {
+                    throw new ApiProblemException(HttpStatus.BAD_REQUEST, SEAT_NOT_ON_SALE,
+                            "Seat " + key + " is named twice. Each ticket needs its own seat.",
+                            Map.<String, Object>of("categoryId", w.categoryId(), "seatKey", key));
+                }
+                namedSeats.put(index, key);
+            }
         }
-        return Optional.of(new SalePlan(plan.getId(), plan.getRevision(), map, planBlocks));
+        return Optional.of(new SalePlan(plan.getId(), plan.getRevision(), map, planBlocks,
+                Map.copyOf(namedSeats)));
     }
 
     // ---- In the booking's transaction -------------------------------------
@@ -236,13 +282,22 @@ public class SeatingSale {
         for (int i = 0; i < wants.size(); i++) {
             TicketWant w = wants.get(i);
             String section = w.sectionCode() == null || w.sectionCode().isBlank() ? null : w.sectionCode().trim();
-            asked.add(new SeatAllocator.Want(i, w.categoryId(), section));
+            asked.add(new SeatAllocator.Want(i, w.categoryId(), section, plan.namedSeats().get(i)));
         }
         SeatAllocator.Placement[] placed;
         try {
             placed = SeatAllocator.allocate(asked, stocks);
         } catch (SeatAllocator.SoldOut out) {
             throw soldOut(out.categoryId(), out.sectionCode(), categoryNames);
+        } catch (SeatAllocator.SeatTaken gone) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("seatKey", gone.taken().get(0));
+            data.put("seatKeys", gone.taken());
+            data.put("nearby", gone.nearby());
+            String which = gone.taken().size() == 1 ? "Seat " + gone.taken().get(0) + " was"
+                    : "Seats " + String.join(", ", gone.taken()) + " were";
+            throw new ApiProblemException(HttpStatus.CONFLICT, SEAT_TAKEN,
+                    which + " just taken. Please choose another seat.", data);
         }
 
         SortedMap<UUID, Integer> held = new TreeMap<>(StockLedger.CATEGORY_ORDER);
@@ -431,6 +486,35 @@ public class SeatingSale {
             }
         }
         return n;
+    }
+
+    /**
+     * A typed seat or unit key as the map spells it ({@code n1:a:12} becomes
+     * {@code N1:A:12}), or null when the map has no such sellable place (crew
+     * seats are not sellable).
+     */
+    static String canonicalKey(SeatingMap map, String typed) {
+        String[] parts = typed.trim().split(":", -1);
+        SeatingMap.Section section = parts.length < 2 ? null : map.section(parts[0]);
+        if (section == null) {
+            return null;
+        }
+        if (section.type() == SeatingMap.SectionType.UNITS) {
+            SeatingMap.Unit unit = parts.length == 2 ? section.unit(parts[1]) : null;
+            return unit == null || unit.crew() ? null : SeatingMap.unitKey(section.code(), unit.code());
+        }
+        if (parts.length != 3) {
+            return null;
+        }
+        SeatingMap.Row row = section.row(parts[1]);
+        int number;
+        try {
+            number = Integer.parseInt(parts[2].trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return row == null || !row.has(number) || row.isCrew(number) ? null
+                : SeatingMap.seatKey(section.code(), row.label(), number);
     }
 
     /** A block's sellable places, row by row (a units block is one row), as the map spells their keys. */

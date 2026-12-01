@@ -279,6 +279,9 @@ public class BookingController {
                             @ExampleObject(name = "Seating plan: the section doesn't sell this ticket type (SECTION_NOT_ON_SALE)", value = """
                                     { "code": "400 BAD_REQUEST", "message": "Section F doesn't sell \"General\" tickets. Please choose another section, or leave it out.", "data": { "errorCode": "SECTION_NOT_ON_SALE", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11", "sectionCode": "F" } }
                                     """),
+                            @ExampleObject(name = "Seating plan: a seat this ticket type doesn't sell, or named twice (SEAT_NOT_ON_SALE)", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "Seat N1:A:5 isn't sold as \"General\". Please choose another seat, or leave it out for the best available.", "data": { "errorCode": "SEAT_NOT_ON_SALE", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11", "seatKey": "N1:A:5" } }
+                                    """),
                             @ExampleObject(name = "A section on an event with no seating plan (SECTION_NOT_ON_SALE)", value = """
                                     { "code": "400 BAD_REQUEST", "message": "This event isn't sold by section. Leave the section out.", "data": { "errorCode": "SECTION_NOT_ON_SALE" } }
                                     """)
@@ -296,7 +299,9 @@ public class BookingController {
                             + "(TICKET_TYPE_SOLD_OUT) or in the section asked for (SECTION_SOLD_OUT), both with "
                             + "data.categoryId (and data.sectionCode); the plan is still a draft "
                             + "(SEATING_PLAN_NOT_PUBLISHED); or the plan changed while the booking was made "
-                            + "(SEATING_PLAN_CHANGED: send the same request again).",
+                            + "(SEATING_PLAN_CHANGED: send the same request again); or a seat the request names "
+                            + "was taken first (SEAT_TAKEN: data.seatKey, data.seatKeys every one taken, "
+                            + "data.nearby up to five free seats of the same type nearby, nearest first).",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Sales have not opened yet (SALES_NOT_STARTED)",
                                     value = EXAMPLE_SALES_NOT_STARTED),
@@ -315,6 +320,9 @@ public class BookingController {
                             """),
                             @ExampleObject(name = "Seating plan: not enough places in the section (SECTION_SOLD_OUT)", value = """
                             { "code": "409 CONFLICT", "message": "Not enough \"General\" tickets left in section N1. Please choose fewer tickets or another section.", "data": { "errorCode": "SECTION_SOLD_OUT", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11", "sectionCode": "N1" } }
+                            """),
+                            @ExampleObject(name = "Seating plan: a named seat was taken first (SEAT_TAKEN)", value = """
+                            { "code": "409 CONFLICT", "message": "Seat N1:A:7 was just taken. Please choose another seat.", "data": { "errorCode": "SEAT_TAKEN", "seatKey": "N1:A:7", "seatKeys": ["N1:A:7"], "nearby": ["N1:A:6", "N1:A:8", "N1:A:9", "N1:A:4", "N1:A:10"] } }
                             """),
                             @ExampleObject(name = "Seating plan still a draft (SEATING_PLAN_NOT_PUBLISHED)", value = """
                             { "code": "409 CONFLICT", "message": "Tickets for this event go on sale once its seating plan is published. Please check back soon.", "data": { "errorCode": "SEATING_PLAN_NOT_PUBLISHED" } }

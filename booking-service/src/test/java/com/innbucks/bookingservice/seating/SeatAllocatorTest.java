@@ -121,4 +121,48 @@ class SeatAllocatorTest {
         assertThatThrownBy(() -> SeatAllocator.allocate(wants(vip, null, 3), List.of(vipUnits, generalCount)))
                 .isInstanceOf(SeatAllocator.SoldOut.class);
     }
+
+    @Test
+    void aNamedSeat_isTakenExactly_andTheRestOfTheGroupPlacesAroundIt() {
+        SeatAllocator.Stock n1 = SeatAllocator.Stock.seats(rowsBlock, general, "N1",
+                List.of(row("N1", "A", 1, 2, 3, 4, 6)), Set.of());
+
+        SeatAllocator.Placement[] placed = SeatAllocator.allocate(List.of(
+                new SeatAllocator.Want(0, general, null),
+                new SeatAllocator.Want(1, general, null, "N1:A:2"),
+                new SeatAllocator.Want(2, general, null)), List.of(n1));
+
+        assertThat(keys(placed)).containsExactly("N1:A:3", "N1:A:2", "N1:A:4");
+    }
+
+    @Test
+    void aNamedSeatSomeoneHolds_refusesTheBooking_withFreeSeatsNearbyNearestFirst() {
+        SeatAllocator.Stock n1 = SeatAllocator.Stock.seats(rowsBlock, general, "N1",
+                List.of(row("N1", "A", 1, 2, 3, 4, 6, 7, 8), row("N1", "B", 1, 3, 5)),
+                Set.of("N1:A:4", "N1:A:3"));
+
+        assertThatThrownBy(() -> SeatAllocator.allocate(List.of(
+                        new SeatAllocator.Want(0, general, null, "N1:A:4"),
+                        new SeatAllocator.Want(1, general, null, "N1:A:6")), List.of(n1)))
+                .isInstanceOfSatisfying(SeatAllocator.SeatTaken.class, e -> {
+                    assertThat(e.taken()).containsExactly("N1:A:4");
+                    assertThat(e.nearby()).as("same row nearest first, the request's own seat left out, then row B")
+                            .containsExactly("N1:A:2", "N1:A:1", "N1:A:7", "N1:A:8", "N1:B:3");
+                });
+    }
+
+    @Test
+    void aNamedSeatOutsideItsTypesBlocks_isRefusedAsGone() {
+        SeatAllocator.Stock vipUnits = SeatAllocator.Stock.seats(rowsBlock, vip, "VIP",
+                List.of(List.of("VIP:T1", "VIP:T2")), Set.of("VIP:T1"));
+
+        assertThatThrownBy(() -> SeatAllocator.allocate(List.of(
+                        new SeatAllocator.Want(0, general, null, "VIP:T2")), List.of(vipUnits)))
+                .isInstanceOfSatisfying(SeatAllocator.SeatTaken.class,
+                        e -> assertThat(e.taken()).containsExactly("VIP:T2"));
+        assertThatThrownBy(() -> SeatAllocator.allocate(List.of(
+                        new SeatAllocator.Want(0, vip, null, "VIP:T1")), List.of(vipUnits)))
+                .isInstanceOfSatisfying(SeatAllocator.SeatTaken.class,
+                        e -> assertThat(e.nearby()).containsExactly("VIP:T2"));
+    }
 }

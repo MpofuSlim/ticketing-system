@@ -373,6 +373,75 @@ class SeatedBookingPostgresIT extends BookingStockPostgresTestBase {
                 + "ORDER BY seat_number", String.class, booking)).containsExactly("T001", "T002");
     }
 
+    // ------------------------------------------------------------ named seats (PR 2)
+
+    private static String seat(UUID category, String seatKey) {
+        return "{\"categoryId\":\"" + category + "\",\"seatKey\":\"" + seatKey + "\"}";
+    }
+
+    @Test
+    void namedSeats_areSoldExactly_asTheMapSpellsThem() throws Exception {
+        UUID booking = bookingId(book("+263771234567",
+                seat(general, "n1:a:7") + "," + seat(vip, "vip:t2") + "," + tickets(general, null, 1)));
+
+        assertThat(seatKeys(booking)).containsExactly("N1:A:7", "VIP:T2", "N1:A:1");
+        assertThat(claims("HELD")).containsExactly("N1:A:1", "N1:A:7", "VIP:T2");
+    }
+
+    @Test
+    void aSeatSomeoneHolds_is409SeatTaken_withFreeSeatsNearby_andNothingHeld() throws Exception {
+        bookingId(book("+263771234567", seat(general, "N1:A:7")));
+
+        MvcResult taken = book("+263771234568", seat(general, "N1:A:7") + "," + tickets(floor, null, 1));
+
+        assertThat(taken.getResponse().getStatus()).isEqualTo(409);
+        assertThat(errorCode(taken)).isEqualTo(SeatingSale.SEAT_TAKEN);
+        JsonNode data = body(taken).path("data");
+        assertThat(data.path("seatKey").asText()).isEqualTo("N1:A:7");
+        assertThat(data.path("nearby")).extracting(JsonNode::asText)
+                .containsExactly("N1:A:6", "N1:A:8", "N1:A:9", "N1:A:4", "N1:A:10");
+        assertThat(claims("HELD")).containsExactly("N1:A:7");
+        assertThat(floorStock()).containsEntry("held", 0);
+    }
+
+    @Test
+    void aSeatThePlanDoesNotSellThatWay_isRefused() throws Exception {
+        for (String body : List.of(
+                seat(general, "N1:A:5"),                      // a crew seat
+                seat(general, "VIP:T1"),                      // another type's unit
+                seat(general, "N1:B:1"),                      // a row the type's block doesn't sell
+                seat(general, "N1:A:2") + "," + seat(general, "n1:a:2"), // twice
+                "{\"categoryId\":\"" + general + "\",\"sectionCode\":\"F\",\"seatKey\":\"N1:A:2\"}")) {
+            MvcResult refused = book("+263771234567", body);
+            assertThat(refused.getResponse().getStatus()).as(body).isEqualTo(400);
+            assertThat(errorCode(refused)).as(body).isIn(SeatingSale.SEAT_NOT_ON_SALE,
+                    SeatingSale.SECTION_NOT_ON_SALE);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM bookings WHERE event_id = ?", Integer.class, eventId))
+                .isZero();
+
+        UUID otherEvent = UUID.randomUUID();
+        UUID otherType = UUID.randomUUID();
+        when(seatServiceClient.getCategory(otherType)).thenReturn(ApiResult.ok(CategoryLookupDTO.builder()
+                .seatCategoryId(otherType).eventId(otherEvent).name("General").price(new BigDecimal("10.00"))
+                .totalSeats(10).build()));
+        MvcResult noPlan = mvc.perform(post("/bookings").contentType(MediaType.APPLICATION_JSON).content("""
+                {"eventId":"%s","customerName":"Rufaro Moyo","phoneNumber":"+263771234567","seats":[%s]}
+                """.formatted(otherEvent, seat(otherType, "N1:A:1")))).andReturn();
+        assertThat(noPlan.getResponse().getStatus()).isEqualTo(400);
+        assertThat(errorCode(noPlan)).isEqualTo(SeatingSale.SEAT_NOT_ON_SALE);
+    }
+
+    @Test
+    void aRaceForOneNamedSeat_hasOneWinner() throws Exception {
+        List<MvcResult> results = burst(10, i -> book("+26377600" + String.format("%04d", i),
+                seat(general, "N1:A:9")));
+
+        assertThat(results.stream().filter(r -> r.getResponse().getStatus() == 201)).hasSize(1);
+        assertThat(results.stream().filter(r -> r.getResponse().getStatus() == 409)).hasSize(9);
+        assertThat(claims("HELD")).containsExactly("N1:A:9");
+    }
+
     // ------------------------------------------------------------ helpers
 
     private static com.innbucks.bookingservice.dto.AvailabilityResponseDTO released() {

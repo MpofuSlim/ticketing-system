@@ -15,7 +15,9 @@ import java.util.UUID;
  * block's free places, read under the ticket types' seating locks, and
  * applies what it chose.
  *
- * <p>The tickets are grouped by ticket type and section (a ticket that names
+ * <p>A ticket that names its seat or unit gets exactly that place, or the
+ * whole booking is {@link SeatTaken} (with up to {@value #NEARBY} free seats
+ * nearby). The others are grouped by ticket type and section (a ticket that names
  * no section joins its type's "anywhere" group). Groups that name a section
  * are placed first, so a ticket asking for anywhere never takes the last seat
  * a ticket asking for that section needed. Each group, in plan order:
@@ -35,8 +37,16 @@ final class SeatAllocator {
     private SeatAllocator() {
     }
 
-    /** One requested ticket: its position in the request, its ticket type, the section it asks for (or null). */
-    record Want(int index, UUID categoryId, String sectionCode) {
+    /**
+     * One requested ticket: its position in the request, its ticket type, the
+     * section it asks for (or null), and the seat or unit it names (or null),
+     * as the map spells its key.
+     */
+    record Want(int index, UUID categoryId, String sectionCode, String placeKey) {
+
+        Want(int index, UUID categoryId, String sectionCode) {
+            this(index, categoryId, sectionCode, null);
+        }
     }
 
     /** Where one ticket goes: its block, its section, and its seat or unit (null on a count block). */
@@ -62,6 +72,29 @@ final class SeatAllocator {
             return sectionCode;
         }
     }
+
+    /** Named seats someone else holds; {@code nearby} are free seats of the same type close to the first. */
+    static final class SeatTaken extends RuntimeException {
+        private final List<String> taken;
+        private final List<String> nearby;
+
+        SeatTaken(List<String> taken, List<String> nearby) {
+            super("seat taken", null, false, false);
+            this.taken = List.copyOf(taken);
+            this.nearby = List.copyOf(nearby);
+        }
+
+        List<String> taken() {
+            return taken;
+        }
+
+        List<String> nearby() {
+            return nearby;
+        }
+    }
+
+    /** How many free seats a {@link SeatTaken} suggests. */
+    static final int NEARBY = 5;
 
     /**
      * One block's free places. A count block has {@code free} places; a block
@@ -149,6 +182,19 @@ final class SeatAllocator {
             return out;
         }
 
+        private boolean holds(String key) {
+            for (List<String> row : rows) {
+                if (row.contains(key)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private boolean isTaken(String key) {
+            return taken.contains(key);
+        }
+
         private List<Placement> takeCount(int n) {
             List<Placement> out = new ArrayList<>(n);
             for (int i = 0; i < n; i++) {
@@ -173,11 +219,47 @@ final class SeatAllocator {
         int size = 0;
         for (Want w : wants) {
             size = Math.max(size, w.index() + 1);
+        }
+        Placement[] out = new Placement[size];
+
+        // Named seats first: each must be in one of its type's seat blocks and
+        // free. Any that is not refuses the whole booking, naming every seat
+        // that is gone and a few free ones near the first.
+        List<String> gone = new ArrayList<>();
+        Map<Integer, Stock> namedIn = new LinkedHashMap<>();
+        Set<String> named = new HashSet<>();
+        for (Want w : wants) {
+            if (w.placeKey() == null) {
+                continue;
+            }
+            named.add(w.placeKey());
+            Stock home = stocks.stream()
+                    .filter(s -> !s.count && s.categoryId.equals(w.categoryId()) && s.holds(w.placeKey()))
+                    .findFirst().orElse(null);
+            if (home == null || home.isTaken(w.placeKey())) {
+                gone.add(w.placeKey());
+            } else {
+                namedIn.put(w.index(), home);
+            }
+        }
+        if (!gone.isEmpty()) {
+            Want first = wants.stream().filter(w -> gone.get(0).equals(w.placeKey())).findFirst().orElseThrow();
+            throw new SeatTaken(gone, nearby(stocks, first.categoryId(), gone.get(0), named));
+        }
+        for (Want w : wants) {
+            if (w.placeKey() != null) {
+                out[w.index()] = namedIn.get(w.index()).take(List.of(w.placeKey())).get(0);
+            }
+        }
+
+        for (Want w : wants) {
+            if (w.placeKey() != null) {
+                continue;
+            }
             String section = w.sectionCode() == null ? null : w.sectionCode().trim().toUpperCase(Locale.ROOT);
             String key = w.categoryId() + "|" + (section == null ? "" : section);
             (section == null ? anywhere : withSection).computeIfAbsent(key, k -> new ArrayList<>()).add(w);
         }
-        Placement[] out = new Placement[size];
         for (Map<String, List<Want>> groups : List.of(withSection, anywhere)) {
             for (List<Want> group : groups.values()) {
                 Want first = group.get(0);
@@ -197,6 +279,65 @@ final class SeatAllocator {
             }
         }
         return out;
+    }
+
+    /**
+     * Up to {@value #NEARBY} free seats of the type near {@code key}, in the
+     * same section: the same row first, nearest seat first, then the rows
+     * before and after it, nearest row first. Seats named in the request are
+     * left out. A unit's "row" is its section's units.
+     */
+    static List<String> nearby(List<Stock> stocks, UUID categoryId, String key, Set<String> exclude) {
+        String[] target = key.split(":", -1);
+        List<String> rowOrder = new ArrayList<>();
+        record Free(String key, int row, int position) {
+        }
+        List<Free> free = new ArrayList<>();
+        int targetRow = -1;
+        int targetPosition = -1;
+        for (Stock s : stocks) {
+            if (s.count || !s.categoryId.equals(categoryId) || !s.sectionCode.equalsIgnoreCase(target[0])) {
+                continue;
+            }
+            for (List<String> row : s.rows) {
+                for (int i = 0; i < row.size(); i++) {
+                    String k = row.get(i);
+                    String[] parts = k.split(":", -1);
+                    String rowLabel = parts.length == 3 ? parts[1] : "";
+                    int rowIndex = rowOrder.indexOf(rowLabel);
+                    if (rowIndex < 0) {
+                        rowOrder.add(rowLabel);
+                        rowIndex = rowOrder.size() - 1;
+                    }
+                    int position = parts.length == 3 ? number(parts[2], i) : i;
+                    if (k.equals(key)) {
+                        targetRow = rowIndex;
+                        targetPosition = position;
+                    }
+                    if (!s.taken.contains(k) && !exclude.contains(k)) {
+                        free.add(new Free(k, rowIndex, position));
+                    }
+                }
+            }
+        }
+        if (targetRow < 0) {
+            return free.stream().limit(NEARBY).map(Free::key).toList();
+        }
+        int r = targetRow;
+        int p = targetPosition;
+        return free.stream()
+                .sorted(java.util.Comparator.<Free>comparingInt(f -> Math.abs(f.row() - r))
+                        .thenComparingInt(f -> Math.abs(f.position() - p))
+                        .thenComparingInt(Free::position))
+                .limit(NEARBY).map(Free::key).toList();
+    }
+
+    private static int number(String text, int fallback) {
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     private static List<Placement> place(int n, List<Stock> candidates) {

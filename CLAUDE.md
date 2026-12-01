@@ -5091,8 +5091,8 @@ analytics. Existing apps keep working with no change. Owner's go (2026-12-01).
 
 **`POST /bookings` on an event whose seating plan is PUBLISHED sells from the
 plan: each ticket gets a place on it, best available, optionally in a named
-section (`seats[i].sectionCode`).** Named seats (`seatKey`, 409 `SEAT_TAKEN`
-with nearby free seats) are the next PR. Owner's go 2026-12-01. No switch of
+section (`seats[i].sectionCode`), or on the exact seat or unit it names
+(`seats[i].seatKey`).** Owner's go 2026-12-01. No switch of
 its own: `bookings.seating.enabled=false` makes a plan event 409
 `SEATED_EVENT` as before. No production event has a plan.
 
@@ -5117,6 +5117,16 @@ its own: `bookings.seating.enabled=false` makes a plan event 409
   price tiers, add-on limits and promo uses are counted exactly as under the
   category row (TIC-39; each pinned by `SeatedBookingPostgresIT`). A sales
   agent's cap and assigned numbers work unchanged.
+- **Named seats** (`seatKey`, `N1:A:12` or `VIP:T4`, any letter case):
+  checked in `forSale` against the map and the type's seat blocks
+  (`canonicalKey`: a crew seat, another type's seat, a seat sold by count,
+  outside the named section, or the same seat twice is 400
+  `SEAT_NOT_ON_SALE`; on an event with no plan too), then taken first under
+  the type lock. One already held, sold or kept off sale refuses the whole
+  booking: 409 `SEAT_TAKEN`, `data.seatKey`, `data.seatKeys` (every one
+  taken), `data.nearby` (up to five free seats of the type in that section:
+  same row nearest first, then nearest rows; the request's own seats left
+  out). A booking can mix named and best-available tickets.
 - **Best available (`SeatAllocator`, pure):** tickets grouped by type and
   section, section groups first. Per group, in plan order: one block that
   seats the group together (a count block with room, or one row with that many
