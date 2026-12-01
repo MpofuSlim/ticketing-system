@@ -35,7 +35,7 @@ public class SeriesPublicDateDTO {
     private LocalDateTime endDateTime;
 
     @Schema(description = "Whether the date sells now: ON_SALE, NOT_YET_ON_SALE (sales open at "
-            + "salesStartDateTime) or SALES_CLOSED (also while the series is paused). Worked out on every "
+            + "salesStartDateTime), SALES_CLOSED or SALES_PAUSED (the date or the series is paused). Worked out on every "
             + "request.", example = "ON_SALE")
     private SalesStatus salesStatus;
 

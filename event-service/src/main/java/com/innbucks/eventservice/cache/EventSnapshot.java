@@ -61,7 +61,10 @@ public record EventSnapshot(
         LocalDateTime originalStartDateTime,
         LocalDateTime originalEndDateTime,
         String postponementReason,
-        LocalDateTime refundWindowUntil
+        LocalDateTime refundWindowUntil,
+        LocalDateTime salesPausedAt,
+        String salesPauseReason,
+        Boolean salesPausedWithSeries
 ) {
 
     /** Null in, null out (a mocked mapper may answer null). */
@@ -102,7 +105,10 @@ public record EventSnapshot(
                 dto.getOriginalStartDateTime(),
                 dto.getOriginalEndDateTime(),
                 dto.getPostponementReason(),
-                dto.getRefundWindowUntil());
+                dto.getRefundWindowUntil(),
+                dto.getSalesPausedAt(),
+                dto.getSalesPauseReason(),
+                dto.getSalesPausedWithSeries());
     }
 
     /** A new, independent DTO carrying exactly what the mapper produced. */
@@ -123,7 +129,7 @@ public record EventSnapshot(
                 .endDateTime(endDateTime)
                 .salesStartDateTime(salesStartDateTime)
                 .salesEndDateTime(salesEndDateTime)
-                .salesStatus(SalesStatus.of(active, rejected, cancelledAt != null, salesStartDateTime, salesEndDateTime, endDateTime,
+                .salesStatus(SalesStatus.of(active, rejected, cancelledAt != null, salesPausedAt != null, salesStartDateTime, salesEndDateTime, endDateTime,
                         LocalDateTime.now(ZoneOffset.UTC)))
                 .termsVersion(termsVersion)
                 .totalCapacity(totalCapacity)
@@ -142,6 +148,9 @@ public record EventSnapshot(
                 .originalEndDateTime(originalEndDateTime)
                 .postponementReason(postponementReason)
                 .refundWindowUntil(refundWindowUntil)
+                .salesPausedAt(salesPausedAt)
+                .salesPauseReason(salesPauseReason)
+                .salesPausedWithSeries(salesPausedWithSeries)
                 .build();
     }
 }

@@ -608,9 +608,10 @@ public class EventSeriesController {
     @Operation(summary = "Pause a series",
             description = """
                     No new dates are made, and every date that has not ended stops selling: its sales close now
-                    (salesStatus SALES_CLOSED, salesPaused true). The dates stay listed, tickets already sold stay valid
-                    and are scanned at the gate as usual. Resume opens them again. Only a live (ACTIVE) series can be
-                    paused.""")
+                    (salesStatus SALES_PAUSED, salesPaused true; on each date's event, salesPausedWithSeries true).
+                    The dates stay listed, tickets already sold stay valid and are scanned at the gate as usual, and
+                    a buyer already paying for a hold may finish. Resume opens them again. Only a live (ACTIVE)
+                    series can be paused.""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Paused",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Paused",

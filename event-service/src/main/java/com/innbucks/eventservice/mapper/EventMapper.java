@@ -30,7 +30,8 @@ public class EventMapper {
                 .salesStartDateTime(event.getSalesStartAt())
                 .salesEndDateTime(event.getSalesEndAt())
                 // Worked out per call, never cached (see SalesStatus).
-                .salesStatus(SalesStatus.of(event.isActive(), event.isRejected(), event.isCancelled(), event.getSalesStartAt(),
+                .salesStatus(SalesStatus.of(event.isActive(), event.isRejected(), event.isCancelled(), event.isSalesPaused(),
+                        event.getSalesStartAt(),
                         event.getSalesEndAt(), event.getEndDateTime(), LocalDateTime.now(ZoneOffset.UTC)))
                 // The version only; the text and the questions are attached by
                 // EventService where a response carries them (never on lists).
@@ -58,6 +59,10 @@ public class EventMapper {
                 .originalEndDateTime(event.getOriginalEndDateTime())
                 .postponementReason(event.getPostponementReason())
                 .refundWindowUntil(event.getRefundWindowUntil())
+                // Sales pause (V30, TIC-37): the event's own pause, else its series'.
+                .salesPausedAt(event.getSalesPausedAt() != null ? event.getSalesPausedAt() : event.getSeriesPausedAt())
+                .salesPauseReason(event.getSalesPausedAt() != null ? event.getSalesPauseReason() : null)
+                .salesPausedWithSeries(event.getSeriesPausedAt() != null ? Boolean.TRUE : null)
                 .build();
     }
 

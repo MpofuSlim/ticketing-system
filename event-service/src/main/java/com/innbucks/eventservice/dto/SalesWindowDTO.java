@@ -28,7 +28,7 @@ public class SalesWindowDTO {
     private UUID eventId;
 
     @Schema(example = "ON_SALE",
-            description = "ON_SALE, NOT_YET_ON_SALE, SALES_CLOSED, ENDED, NOT_PUBLISHED, CANCELLED or NOT_FOUND.")
+            description = "ON_SALE, NOT_YET_ON_SALE, SALES_CLOSED, SALES_PAUSED, ENDED, NOT_PUBLISHED, CANCELLED or NOT_FOUND.")
     private String status;
 
     @Schema(nullable = true, description = "When sales open (UTC on this S2S path). Null: no schedule.")

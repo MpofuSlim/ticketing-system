@@ -15,7 +15,7 @@ final class SeatingPlanExamples {
 
     static final String PLAN = """
             {"eventId":"3fa85f64-5717-4562-b3fc-2c963f66afa6","planId":"0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
-             "layoutVersionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","revision":0,"ownEdits":false,
+             "layoutVersionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","revision":0,"status":"DRAFT","ownEdits":false,
              "totalPlaces":315,"updatedAt":"2026-12-01T10:15:00+02:00",
              "blocks":[
               {"id":"c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f","position":0,
@@ -62,6 +62,25 @@ final class SeatingPlanExamples {
     static final String NOT_TEMPLATE_409 = """
             {"code":"409 CONFLICT","message":"This event isn't a series template. Save a plan on it directly.",
              "data":{"errorCode":"NOT_A_SERIES_TEMPLATE"}}""";
+
+    static final String PUBLISHED = """
+            {"code":"200 OK","message":"Seating plan published",
+             "data":{"plan":{"eventId":"3fa85f64-5717-4562-b3fc-2c963f66afa6","planId":"0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
+               "layoutVersionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","revision":0,"status":"PUBLISHED",
+               "publishedAt":"2026-12-01T11:00:00+02:00","ownEdits":false,"totalPlaces":315,
+               "updatedAt":"2026-12-01T10:15:00+02:00","blocks":[]},
+              "dates":[{"eventId":"7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f","outcome":"PUBLISHED"},
+                       {"eventId":"8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a","outcome":"NOT_READY"},
+                       {"eventId":"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b","outcome":"NO_PLAN"}]}}""";
+
+    static final String NOT_READY_400 = """
+            {"code":"400 BAD_REQUEST","message":"The seating plan isn't ready to publish.",
+             "data":{"errorCode":"SEATING_PLAN_INVALID","blocks":{
+               "categories[2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091]":"VIP Tables has no places on the map. Give it a block, or remove the ticket type."}}}""";
+
+    static final String IN_USE_409 = """
+            {"code":"409 CONFLICT","message":"12 places are held, sold or kept off sale on this plan, so it can't go back to a draft. Pause the event's ticket sales instead.",
+             "data":{"errorCode":"PLAN_IN_USE","placesTaken":12}}""";
 
     static final String PLAN_404 = """
             {"code":"404 NOT_FOUND","message":"Seating plan not found","data":null}""";

@@ -366,4 +366,97 @@ class SeatingPlanServiceTest {
         assertThat(copy.isOwnEdits()).isFalse();
         verify(countStock).deleteUntaken(oldCount.getId());
     }
+
+    // ------------------------------------------------------------ publish (TIC-37)
+
+    private Map<UUID, String> names(UUID... ids) {
+        Map<UUID, String> byId = new java.util.LinkedHashMap<>();
+        for (UUID id : ids) {
+            byId.put(id, id.equals(floor) ? "Floor" : id.equals(vip) ? "VIP Tables" : "General");
+        }
+        return byId;
+    }
+
+    @Test
+    void publish_aReadyPlan_isPublished_underTheEventLock() {
+        PlanView p = existingPlan(2, countBlock(UUID.randomUUID(), 0, floor, "F", 400),
+                unitsBlock(UUID.randomUUID(), 1, vip, List.of("T1")));
+
+        SeatingPlanService.PlanView view = service.publish(eventId, names(floor, vip), 500, "organizer@example.com");
+
+        assertThat(view.plan().getStatus()).isEqualTo(SeatingPlanStatus.PUBLISHED);
+        assertThat(view.plan().getPublishedAt()).isNotNull();
+        assertThat(view.plan().getPublishedBy()).isEqualTo("organizer@example.com");
+        assertThat(view.plan().getRevision()).as("publishing is not an edit").isEqualTo(2);
+        InOrder order = inOrder(plans);
+        order.verify(plans).lockEventExclusive(eventId);
+        order.verify(plans).lockByEventId(eventId);
+        assertThat(p.plan().getStatus()).isEqualTo(SeatingPlanStatus.PUBLISHED);
+    }
+
+    @Test
+    void publish_refuses_aTicketTypeWithNoPlaces_aGoneTicketType_andTooManyPlaces() {
+        existingPlan(0, countBlock(UUID.randomUUID(), 0, floor, "F", 400),
+                unitsBlock(UUID.randomUUID(), 1, vip, List.of("T1")));
+
+        Map<String, String> problems = problems(org.assertj.core.api.Assertions.catchThrowable(
+                () -> service.publish(eventId, names(floor, general), 300, "o")));
+
+        assertThat(problems).containsKeys("blocks[1].categoryId", "categories[" + general + "]", "capacity");
+        assertThat(problems.get("categories[" + general + "]")).startsWith("General has no places on the map");
+        verify(plans, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void publishIfReady_answersPerDate_andLeavesANotReadyPlanADraft() {
+        assertThat(service.publishIfReady(eventId, names(floor), "o"))
+                .isEqualTo(SeatingPlanService.PublishOutcome.NO_PLAN);
+
+        PlanView p = existingPlan(0, countBlock(UUID.randomUUID(), 0, floor, "F", 400));
+        assertThat(service.publishIfReady(eventId, names(floor, vip), "o"))
+                .isEqualTo(SeatingPlanService.PublishOutcome.NOT_READY);
+        assertThat(p.plan().getStatus()).isEqualTo(SeatingPlanStatus.DRAFT);
+
+        assertThat(service.publishIfReady(eventId, names(floor), "o"))
+                .isEqualTo(SeatingPlanService.PublishOutcome.PUBLISHED);
+        assertThat(service.publishIfReady(eventId, names(floor), "o"))
+                .isEqualTo(SeatingPlanService.PublishOutcome.ALREADY_PUBLISHED);
+    }
+
+    @Test
+    void unpublish_isRefusedWhilePlacesAreTaken_andAllowedOtherwise() {
+        SeatingPlanBlock floorBlock = countBlock(UUID.randomUUID(), 0, floor, "F", 400);
+        PlanView p = existingPlan(0, floorBlock);
+        p.plan().setStatus(SeatingPlanStatus.PUBLISHED);
+        p.plan().setPublishedAt(LocalDateTime.now(ZoneOffset.UTC));
+        SeatingCountStock stock = SeatingCountStock.builder().blockId(floorBlock.getId()).eventId(eventId)
+                .capacity(400).sold(3).held(1).build();
+        when(countStock.findByEventId(eventId)).thenReturn(List.of(stock));
+
+        assertThatThrownBy(() -> service.unpublish(eventId, "o"))
+                .isInstanceOfSatisfying(ApiProblemException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.PLAN_IN_USE);
+                    assertThat(e.getExtra()).containsEntry("placesTaken", 4L);
+                });
+
+        when(countStock.findByEventId(eventId)).thenReturn(List.of());
+        assertThat(service.unpublish(eventId, "o").plan().getStatus()).isEqualTo(SeatingPlanStatus.DRAFT);
+        assertThat(p.plan().getPublishedAt()).isNull();
+    }
+
+    @Test
+    void savingAPublishedPlan_mustKeepEveryTicketTypePlaced() {
+        PlanView p = existingPlan(1, countBlock(UUID.randomUUID(), 0, floor, "F", 400),
+                unitsBlock(UUID.randomUUID(), 1, vip, List.of("T1")));
+        p.plan().setStatus(SeatingPlanStatus.PUBLISHED);
+        p.plan().setPublishedAt(LocalDateTime.now(ZoneOffset.UTC));
+        PlanRequest floorOnly = new PlanRequest(SeatingMaps.VERSION, List.of(
+                new PlanRequest.Block(floor, PlanBlockKind.SECTION, "F", null, null, null, 400)));
+
+        Map<String, String> problems = problems(org.assertj.core.api.Assertions.catchThrowable(
+                () -> service.save(eventId, 1L, floorOnly, SeatingMaps.map(), Set.of(floor, vip), names(floor, vip),
+                        500, true, "o")));
+
+        assertThat(problems.get("categories[" + vip + "]")).startsWith("VIP Tables has no places on the map");
+    }
 }

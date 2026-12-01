@@ -75,6 +75,11 @@ public final class SeatingPlanDtos {
     @Schema(name = "SeatingPlan")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record PlanView(UUID eventId, UUID planId, UUID layoutVersionId, long revision,
+                           @Schema(description = "DRAFT or PUBLISHED. Buyers see and book only a published plan "
+                                   + "(TIC-37).", example = "PUBLISHED") SeatingPlanStatus status,
+                           @Schema(description = "When it was published; absent on a draft.")
+                           LocalDateTime publishedAt,
+                           @Schema(description = "Who published it. Staff only.") String publishedBy,
                            @Schema(description = "A series date whose plan someone changed: \"apply to dates\" "
                                    + "keeps it.") boolean ownEdits,
                            @Schema(description = "The series template it was copied from.") UUID copiedFromEventId,
@@ -82,13 +87,28 @@ public final class SeatingPlanDtos {
 
         static PlanView of(SeatingPlanService.PlanView view, boolean staff) {
             SeatingPlan p = view.plan();
-            return new PlanView(p.getEventId(), p.getId(), p.getLayoutVersionId(), p.getRevision(), p.isOwnEdits(),
+            return new PlanView(p.getEventId(), p.getId(), p.getLayoutVersionId(), p.getRevision(), p.getStatus(),
+                    p.getPublishedAt(), staff ? p.getPublishedBy() : null, p.isOwnEdits(),
                     p.getCopiedFromEventId(), view.totalPlaces(), p.getUpdatedAt(),
                     staff ? p.getUpdatedBy() : null,
                     view.blocks().stream()
                             .map(b -> BlockView.of(b, view.takenByBlock().getOrDefault(b.getId(), 0L))).toList());
         }
     }
+
+    @Schema(name = "SeatingPlanPublishRequest")
+    public record PublishBody(
+            @Schema(description = "Optional, a series template only: also publish every date's plan. Default "
+                    + "false.", example = "true") Boolean dates) { }
+
+    @Schema(name = "SeatingPlanDatePublishOutcome")
+    public record DatePublishOutcome(UUID eventId, SeatingPlanService.PublishOutcome outcome) { }
+
+    @Schema(name = "SeatingPlanPublishResult")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record PublishView(PlanView plan,
+                              @Schema(description = "Each date's outcome; absent unless dates was true.")
+                              List<DatePublishOutcome> dates) { }
 
     @Schema(name = "SeatingPlanCheck")
     public record CheckView(int totalPlaces, Integer eventCapacity, Map<UUID, Integer> placesByCategory) { }

@@ -226,6 +226,20 @@ class PriceTierReminderServiceTest {
     }
 
     @Test
+    void anEventWhoseSalesArePaused_isNotAnnounced_andNothingIsClaimed() {
+        seatReports("2026-09-08T21:59:59Z");
+        sold(4);
+        follower();
+        when(events.getEvent(eventId)).thenReturn(ApiResult.ok(EventLookupDTO.builder().eventId(eventId)
+                .title("Harare Jazz Festival").salesStatus("SALES_PAUSED").build()));
+
+        service.remind();
+
+        verifyNoInteractions(whatsApp, sms);
+        verify(subs, never()).claimReminder(any(), any(), any());
+    }
+
+    @Test
     void aTierEndingAfterTheSalesEnd_isNotAnnounced_becauseSalesCloseFirst() {
         seatReports("2026-09-08T21:59:59Z");
         sold(4);

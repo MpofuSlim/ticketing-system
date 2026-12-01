@@ -51,4 +51,7 @@ public class EventLookupDTO {
     // and READY / GENERATING / TEMPLATE. Null for a one-off event.
     private UUID seriesId;
     private String seriesState;
+
+    /** event-service's salesStatus right now (e.g. SALES_PAUSED, TIC-37); display and reminders only. */
+    private String salesStatus;
 }

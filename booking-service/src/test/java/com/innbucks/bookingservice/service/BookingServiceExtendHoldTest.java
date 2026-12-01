@@ -406,6 +406,19 @@ class BookingServiceExtendHoldTest {
     }
 
     @Test
+    void whileSalesArePaused_aHoldMadeBefore_canStillBePaid() {
+        // TIC-37: a pause stops NEW bookings; a buyer already holding tickets pays for them.
+        BookingService paused = withSalesWindow("SALES_PAUSED", null);
+        Booking b = pendingForAnEvent(2, now().plusMinutes(3));
+        LocalDateTime until = now().plusMinutes(13);
+
+        BookingResponseDTO dto = paused.extendHold(b.getId(), until);
+
+        assertThat(dto.getExpiresAt()).isEqualTo(until);
+        assertThat(b.getPaymentOpenUntil()).isEqualTo(until);
+    }
+
+    @Test
     void whileOnSale_theHoldExtends_asBefore() {
         BookingService onSale = withSalesWindow("ON_SALE", now().plusHours(1));
         Booking b = pendingForAnEvent(2, now().plusMinutes(3));

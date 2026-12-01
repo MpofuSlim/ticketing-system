@@ -81,10 +81,66 @@ public class SeatingPlanEndpoints {
         EventLookupDTO event = requireEvent(eventId, caller);
         PlanRequest request = body.toRequest();
         SeatingMap map = maps.approved(request.layoutVersionId());
-        Set<UUID> categories = categoryIds(eventId);
-        SeatingPlanService.PlanView saved = service.save(eventId, body.revision(), request, map, categories,
-                event.getTotalCapacity(), true, caller.actor());
+        Map<UUID, String> categories = names(answer(() -> seats.categoriesForEvent(eventId), TYPES));
+        SeatingPlanService.PlanView saved = service.save(eventId, body.revision(), request, map,
+                new LinkedHashSet<>(categories.keySet()), categories, event.getTotalCapacity(), true, caller.actor());
         return SeatingPlanDtos.PlanView.of(saved, caller.staff());
+    }
+
+    /**
+     * Publishes the event's plan (TIC-37), checked against its ticket types
+     * and capacity read now. With {@code dates} on a series template, also
+     * each date's plan, each in its own transaction, answering per date.
+     */
+    public SeatingPlanDtos.PublishView publish(UUID eventId, SeatingPlanDtos.PublishBody body, Caller caller) {
+        EventLookupDTO event = requireEvent(eventId, caller);
+        boolean withDates = body != null && Boolean.TRUE.equals(body.dates());
+        if (withDates && (!"TEMPLATE".equals(event.getSeriesState()) || event.getSeriesId() == null)) {
+            throw new ApiProblemException(HttpStatus.CONFLICT, NOT_A_TEMPLATE,
+                    "This event isn't a series template, so it has no dates to publish. Leave dates out.");
+        }
+        Map<UUID, String> categories = names(answer(() -> seats.categoriesForEvent(eventId), TYPES));
+        SeatingPlanDtos.PlanView plan = SeatingPlanDtos.PlanView.of(
+                service.publish(eventId, categories, event.getTotalCapacity(), caller.actor()), caller.staff());
+        if (!withDates) {
+            return new SeatingPlanDtos.PublishView(plan, null);
+        }
+        List<SeatingPlanDtos.DatePublishOutcome> outcomes = new ArrayList<>();
+        Map<UUID, Map<UUID, String>> dateTypes = dateTypes(event, eventId);
+        for (Map.Entry<UUID, Map<UUID, String>> date : dateTypes.entrySet()) {
+            outcomes.add(new SeatingPlanDtos.DatePublishOutcome(date.getKey(),
+                    service.publishIfReady(date.getKey(), date.getValue(), caller.actor())));
+        }
+        log.info("Seating plan published with its series dates templateEventId={} dates={}", eventId,
+                outcomes.size());
+        return new SeatingPlanDtos.PublishView(plan, outcomes);
+    }
+
+    /** Takes the event's plan back to a draft while nothing is taken on it (TIC-37). */
+    public SeatingPlanDtos.PlanView unpublish(UUID eventId, Caller caller) {
+        requireEvent(eventId, caller);
+        return SeatingPlanDtos.PlanView.of(service.unpublish(eventId, caller.actor()), caller.staff());
+    }
+
+    /** Each date of the template's series (not the template), with its ticket types by id and name. */
+    private Map<UUID, Map<UUID, String>> dateTypes(EventLookupDTO template, UUID templateEventId) {
+        SeriesDateIdsDTO series = answer(() -> events.seriesDates(template.getSeriesId(), internalToken),
+                "We couldn't read this series' dates just now. Try again.");
+        List<UUID> dates = series.getEventIds() == null ? List.of() : series.getEventIds().stream()
+                .filter(id -> !id.equals(templateEventId)).toList();
+        Map<UUID, Map<UUID, String>> dateTypes = new LinkedHashMap<>();
+        for (UUID date : dates) {
+            dateTypes.put(date, new LinkedHashMap<>());
+        }
+        for (int from = 0; from < dates.size(); from += BATCH) {
+            List<UUID> batch = dates.subList(from, Math.min(dates.size(), from + BATCH));
+            for (CategoryLookupDTO c : answer(() -> seats.categoriesForEvents(batch), TYPES)) {
+                if (c.getEventId() != null && c.getSeatCategoryId() != null && dateTypes.containsKey(c.getEventId())) {
+                    dateTypes.get(c.getEventId()).put(c.getSeatCategoryId(), c.getName());
+                }
+            }
+        }
+        return dateTypes;
     }
 
     /**

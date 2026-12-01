@@ -42,6 +42,7 @@ import static com.innbucks.bookingservice.controller.BookingController.EXAMPLE_N
 import static com.innbucks.bookingservice.controller.BookingController.EXAMPLE_PAYMENT_IN_PROGRESS;
 import static com.innbucks.bookingservice.controller.BookingController.EXAMPLE_HOLD_SALES_CLOSED;
 import static com.innbucks.bookingservice.controller.BookingController.EXAMPLE_SALES_CLOSED;
+import static com.innbucks.bookingservice.controller.BookingController.EXAMPLE_SALES_PAUSED;
 import static com.innbucks.bookingservice.controller.BookingController.EXAMPLE_SALES_NOT_STARTED;
 import static com.innbucks.bookingservice.controller.BookingController.EXAMPLE_SEAT_SERVICE_DOWN;
 import static com.innbucks.bookingservice.controller.BookingController.EXAMPLE_UNREADABLE_HOLD_UNTIL;
@@ -368,6 +369,9 @@ class BookingErrorExamplesPostgresIT extends BookingStockPostgresTestBase {
         createAgainst(eventId, ApiResult.ok("Sales window resolved", closed))
                 .andExpect(status().isConflict())
                 .andExpect(content().json(EXAMPLE_SALES_CLOSED, JsonCompareMode.STRICT));
+        createAgainst(eventId, ApiResult.ok("Sales window resolved", window(eventId, EventSalesWindowDTO.SALES_PAUSED)))
+                .andExpect(status().isConflict())
+                .andExpect(content().json(EXAMPLE_SALES_PAUSED, JsonCompareMode.STRICT));
         for (String status : List.of(EventSalesWindowDTO.NOT_PUBLISHED, EventSalesWindowDTO.NOT_FOUND)) {
             createAgainst(eventId, ApiResult.ok("Sales window resolved", window(eventId, status)))
                     .andExpect(status().isNotFound())

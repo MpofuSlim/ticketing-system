@@ -1,6 +1,7 @@
 package com.innbucks.bookingservice.seating;
 
 import com.innbucks.bookingservice.exception.ApiProblemException;
+import com.innbucks.bookingservice.exception.NotFoundException;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -60,6 +61,9 @@ public class SeatingPlanService {
     public static final String PLAN_CHANGED = "PLAN_CHANGED";
     public static final String TICKET_TYPES_DIFFER = "TICKET_TYPES_DIFFER";
     public static final String SEATED_EVENT = "SEATED_EVENT";
+    /** Places are taken on a published plan, so it can't go back to a draft (TIC-37). */
+    public static final String PLAN_IN_USE = "PLAN_IN_USE";
+    static final String NOT_READY_MESSAGE = "The seating plan isn't ready to publish.";
 
     private final SeatingPlanRepository plans;
     private final SeatingPlanBlockRepository blocks;
@@ -94,6 +98,18 @@ public class SeatingPlanService {
         TICKET_TYPES_DIFFER,
         /** The template has no plan: nothing to copy. */
         NO_TEMPLATE_PLAN
+    }
+
+    /** How publishing a series date's plan went (TIC-37). */
+    public enum PublishOutcome {
+        /** Published now. */
+        PUBLISHED,
+        /** It already was. */
+        ALREADY_PUBLISHED,
+        /** The date has no plan (yet): nothing to publish. */
+        NO_PLAN,
+        /** The plan doesn't pass the publish checks (a ticket type with no places, say): left a draft. */
+        NOT_READY
     }
 
     @Transactional(readOnly = true)
@@ -141,6 +157,17 @@ public class SeatingPlanService {
     @Transactional
     public PlanView save(UUID eventId, Long expectedRevision, PlanRequest request, SeatingMap map,
                          Set<UUID> eventCategories, Integer eventCapacity, boolean ownEdit, String actor) {
+        return save(eventId, expectedRevision, request, map, eventCategories, null, eventCapacity, ownEdit, actor);
+    }
+
+    /**
+     * As above, with the ticket types' names, for the message when a change
+     * would leave a PUBLISHED plan with a ticket type nobody can buy (TIC-37).
+     */
+    @Transactional
+    public PlanView save(UUID eventId, Long expectedRevision, PlanRequest request, SeatingMap map,
+                         Set<UUID> eventCategories, Map<UUID, String> categoryNames, Integer eventCapacity,
+                         boolean ownEdit, String actor) {
         CheckedPlan checked = SeatingPlanValidator.check(request, map, eventCategories, eventCapacity);
         plans.lockEventExclusive(eventId);
         Optional<SeatingPlan> existing = plans.lockByEventId(eventId);
@@ -177,6 +204,11 @@ public class SeatingPlanService {
         SeatingPlan plan = existing.get();
         if (expectedRevision == null || expectedRevision != plan.getRevision()) {
             throw changed(plan.getRevision());
+        }
+        if (plan.getStatus() == SeatingPlanStatus.PUBLISHED) {
+            // A published plan keeps every ticket type buyable (TIC-37).
+            failIf(unplaced(eventCategories, categoryNames, checked.placesByCategory().keySet()),
+                    "A published seating plan must give every ticket type places.");
         }
         List<SeatingPlanBlock> current = blocks.findByPlanIdOrderByPosition(plan.getId());
         Map<UUID, SeatingPlanBlock> byId = current.stream()
@@ -277,6 +309,142 @@ public class SeatingPlanService {
     }
 
     /**
+     * Publishes the event's plan (TIC-37): from now on buyers see its map
+     * (TIC-41) and book on it (TIC-40). Checked again first, against the
+     * event's ticket types and capacity as they are now: every block's ticket
+     * type still exists, every ticket type has places, and the plan sells no
+     * more than the event holds (400 {@code SEATING_PLAN_INVALID}). Already
+     * published = no change. Takes the event's seating lock, so it never
+     * overlaps a save.
+     *
+     * @param eventCategories the event's ticket types by id with their names, read before this call
+     * @param eventCapacity   the event's total capacity, read before this call (null: not checked)
+     */
+    @Transactional
+    public PlanView publish(UUID eventId, Map<UUID, String> eventCategories, Integer eventCapacity, String actor) {
+        plans.lockEventExclusive(eventId);
+        SeatingPlan plan = plans.lockByEventId(eventId)
+                .orElseThrow(() -> new NotFoundException("Seating plan not found"));
+        List<SeatingPlanBlock> current = blocks.findByPlanIdOrderByPosition(plan.getId());
+        failIf(readinessProblems(current, eventCategories, eventCapacity), NOT_READY_MESSAGE);
+        if (plan.getStatus() != SeatingPlanStatus.PUBLISHED) {
+            markPublished(plan, actor);
+            plan = plans.saveAndFlush(plan);
+            log.info("Seating plan published eventId={} planId={}", eventId, plan.getId());
+        }
+        return view(plan, eventId);
+    }
+
+    /**
+     * {@link #publish} for one date of a series, answering how it went
+     * instead of refusing: a date with no plan, or one that isn't ready, is
+     * left as it is. Capacity is not checked here (each date's capacity is
+     * not read); it was checked when the plan was saved or copied.
+     */
+    @Transactional
+    public PublishOutcome publishIfReady(UUID eventId, Map<UUID, String> eventCategories, String actor) {
+        plans.lockEventExclusive(eventId);
+        Optional<SeatingPlan> found = plans.lockByEventId(eventId);
+        if (found.isEmpty()) {
+            return PublishOutcome.NO_PLAN;
+        }
+        SeatingPlan plan = found.get();
+        if (plan.getStatus() == SeatingPlanStatus.PUBLISHED) {
+            return PublishOutcome.ALREADY_PUBLISHED;
+        }
+        if (!readinessProblems(blocks.findByPlanIdOrderByPosition(plan.getId()), eventCategories, null)
+                .isEmpty()) {
+            return PublishOutcome.NOT_READY;
+        }
+        markPublished(plan, actor);
+        plans.saveAndFlush(plan);
+        log.info("Seating plan published with its series eventId={} planId={}", eventId, plan.getId());
+        return PublishOutcome.PUBLISHED;
+    }
+
+    /**
+     * Takes a published plan back to a draft (TIC-37), only while nothing is
+     * held, sold or kept off sale on it (409 {@value #PLAN_IN_USE}): buyers
+     * who hold places must keep seeing them. To stop selling for a while,
+     * pause the EVENT's sales instead. A draft = no change.
+     */
+    @Transactional
+    public PlanView unpublish(UUID eventId, String actor) {
+        plans.lockEventExclusive(eventId);
+        SeatingPlan plan = plans.lockByEventId(eventId)
+                .orElseThrow(() -> new NotFoundException("Seating plan not found"));
+        if (plan.getStatus() == SeatingPlanStatus.DRAFT) {
+            return view(plan, eventId);
+        }
+        long taken = taken(eventId).total();
+        if (taken > 0) {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("placesTaken", taken);
+            throw new ApiProblemException(HttpStatus.CONFLICT, PLAN_IN_USE, taken + " place"
+                    + (taken == 1 ? " is" : "s are") + " held, sold or kept off sale on this plan, so it can't go "
+                    + "back to a draft. Pause the event's ticket sales instead.", data);
+        }
+        plan.setStatus(SeatingPlanStatus.DRAFT);
+        plan.setPublishedAt(null);
+        plan.setPublishedBy(null);
+        plan.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        plan.setUpdatedBy(actor);
+        plan = plans.saveAndFlush(plan);
+        log.info("Seating plan back to draft eventId={} planId={}", eventId, plan.getId());
+        return view(plan, eventId);
+    }
+
+    private static void markPublished(SeatingPlan plan, String actor) {
+        plan.setStatus(SeatingPlanStatus.PUBLISHED);
+        plan.setPublishedAt(LocalDateTime.now(ZoneOffset.UTC));
+        plan.setPublishedBy(actor);
+    }
+
+    /** What stops a plan being published, keyed like the save's problems. Empty = ready. */
+    static Map<String, String> readinessProblems(List<SeatingPlanBlock> planBlocks, Map<UUID, String> eventCategories,
+                                                 Integer eventCapacity) {
+        Map<String, String> problems = new LinkedHashMap<>();
+        Map<UUID, String> categories = eventCategories == null ? Map.of() : eventCategories;
+        if (planBlocks.isEmpty()) {
+            problems.put("blocks", "The plan has no blocks, so it sells nothing.");
+            return problems;
+        }
+        int total = 0;
+        Set<UUID> placed = new HashSet<>();
+        for (SeatingPlanBlock b : planBlocks) {
+            total += b.getPlaceCount();
+            placed.add(b.getCategoryId());
+            if (!categories.containsKey(b.getCategoryId())) {
+                problems.put("blocks[" + b.getPosition() + "].categoryId",
+                        "This ticket type is no longer on the event. Change or remove the block.");
+            }
+        }
+        problems.putAll(unplaced(categories.keySet(), categories, placed));
+        if (eventCapacity != null && total > eventCapacity) {
+            problems.put("capacity", "The plan sells " + total + " places but the event holds " + eventCapacity
+                    + ". Raise the event's capacity or sell fewer places.");
+        }
+        return problems;
+    }
+
+    /** Every event ticket type that has no block, keyed {@code categories[<id>]}. */
+    private static Map<String, String> unplaced(Set<UUID> eventCategories, Map<UUID, String> names,
+                                                Set<UUID> placed) {
+        Map<String, String> problems = new LinkedHashMap<>();
+        if (eventCategories == null) {
+            return problems;
+        }
+        for (UUID id : eventCategories) {
+            if (!placed.contains(id)) {
+                String name = names == null ? null : names.get(id);
+                problems.put("categories[" + id + "]", (name == null || name.isBlank() ? "This ticket type" : name)
+                        + " has no places on the map. Give it a block, or remove the ticket type.");
+            }
+        }
+        return problems;
+    }
+
+    /**
      * Puts a series template's plan on a new date (the generator, TIC-36). Safe
      * to repeat: a date that already has a plan keeps it.
      * {@code categoryMap} maps each template ticket type to the date's.
@@ -355,6 +523,11 @@ public class SeatingPlanService {
                     .updatedAt(now).updatedBy(actor)
                     .build());
             outcome = CopyOutcome.COPIED;
+            if (template.get().getStatus() == SeatingPlanStatus.PUBLISHED) {
+                // A date made from a published series sells on its map at once (TIC-37).
+                markPublished(plan, actor);
+                plan = plans.saveAndFlush(plan);
+            }
         } else {
             plan = existing.get();
             List<SeatingPlanBlock> old = blocks.findByPlanIdOrderByPosition(plan.getId());
@@ -367,6 +540,10 @@ public class SeatingPlanService {
             blocks.flush();
             plan.setLayoutVersionId(template.get().getLayoutVersionId());
             plan.setCopiedFromEventId(templateEventId);
+            if (template.get().getStatus() == SeatingPlanStatus.PUBLISHED
+                    && plan.getStatus() != SeatingPlanStatus.PUBLISHED) {
+                markPublished(plan, actor);
+            }
             plan.setRevision(plan.getRevision() + 1);
             plan.setUpdatedAt(now);
             plan.setUpdatedBy(actor);
@@ -483,9 +660,13 @@ public class SeatingPlanService {
     }
 
     private static void failIf(Map<String, String> problems) {
+        failIf(problems, "The seating plan doesn't fit the map.");
+    }
+
+    private static void failIf(Map<String, String> problems, String message) {
         if (!problems.isEmpty()) {
             throw new ApiProblemException(HttpStatus.BAD_REQUEST, SeatingPlanValidator.INVALID,
-                    "The seating plan doesn't fit the map.", Map.of("blocks", problems));
+                    message, Map.of("blocks", problems));
         }
     }
 

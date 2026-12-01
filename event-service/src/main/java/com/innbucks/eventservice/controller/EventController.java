@@ -241,8 +241,8 @@ public class EventController {
                     Filters and sorting follow the same rules as `GET /events`.
 
                     `salesStatus` (optional) keeps only the events whose `salesStatus` is that
-                    value right now: `ON_SALE`, `NOT_YET_ON_SALE`, `SALES_CLOSED`, `ENDED` or
-                    `NOT_PUBLISHED` (upper case). The filter runs on the server, so `totalElements`
+                    value right now: `ON_SALE`, `NOT_YET_ON_SALE`, `SALES_CLOSED`, `SALES_PAUSED`, `ENDED`,
+                    `NOT_PUBLISHED` or `CANCELLED` (upper case). The filter runs on the server, so `totalElements`
                     and every page count only matching events. Leave it out for all of them.
 
                     Use this instead of `GET /events` when the caller wants to see
@@ -2165,7 +2165,8 @@ public class EventController {
                     unless `status` is `ON_SALE`. Read live from the event row on every call, never cached.
 
                     `status` is one of `ON_SALE`, `NOT_YET_ON_SALE` (sales open at `salesStartDateTime`),
-                    `SALES_CLOSED` (sales closed at `salesEndDateTime`), `ENDED` (the event's end has passed),
+                    `SALES_CLOSED` (sales closed at `salesEndDateTime`), `SALES_PAUSED` (paused by its organizer,
+                    InnBucks or its series), `ENDED` (the event's end has passed),
                     `NOT_PUBLISHED` (draft or rejected) and `NOT_FOUND` (no such event, or deleted).
                     booking-service also asks before extending a booking's hold for payment, so a payment can
                     no longer be started once sales have closed. Always a 200 for a valid id, an unknown event included, so a
