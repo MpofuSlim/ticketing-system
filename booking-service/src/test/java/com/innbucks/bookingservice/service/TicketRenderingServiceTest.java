@@ -2,6 +2,8 @@ package com.innbucks.bookingservice.service;
 
 import com.innbucks.bookingservice.entity.Booking;
 import com.innbucks.bookingservice.entity.BookingItem;
+import com.innbucks.bookingservice.refund.BookingRefund;
+import com.innbucks.bookingservice.refund.PostponementRefundService;
 import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -352,6 +354,90 @@ class TicketRenderingServiceTest {
                 .doesNotContain(b.getId().toString())
                 .doesNotContain(b.getItems().get(0).getId().toString())
                 .doesNotContain(b.getItems().get(1).getId().toString());
+    }
+
+    // ------------------------------------------------ postponement refund (TIC-128)
+
+    private static PostponementRefundService.Offer offer(boolean organizerPays) {
+        return new PostponementRefundService.Offer("Jazz Night", LocalDateTime.of(2026, 12, 14, 7, 15),
+                new BigDecimal("50.00"), "USD", false, organizerPays);
+    }
+
+    @Test
+    void tokenPage_offersTheRefund_whileItCanBeTaken_atTheMarketsTime() {
+        Booking b = booking(Booking.BookingStatus.CONFIRMED);
+        when(repo.findByLinkTokenWithItems(BOOKING_TOKEN)).thenReturn(Optional.of(b));
+        PostponementRefundService refunds = mock(PostponementRefundService.class);
+        when(refunds.offerIfAvailable(b)).thenReturn(Optional.of(offer(false)));
+        service.setRefundOffers(refunds);
+
+        String html = service.ticketPageHtmlByToken(BOOKING_TOKEN, BASE).orElseThrow();
+
+        assertThat(html).contains("Can't make the new date?")
+                .contains("until 14 Dec 2026, 09:15")
+                .contains("href=\"" + BASE + "/bookings/view/" + BOOKING_TOKEN + "/refund\">Get a refund</a>")
+                .doesNotContain("<form");
+    }
+
+    @Test
+    void tokenPage_withNoRefundToOffer_hasNoRefundSection() {
+        Booking b = booking(Booking.BookingStatus.CONFIRMED);
+        when(repo.findByLinkTokenWithItems(BOOKING_TOKEN)).thenReturn(Optional.of(b));
+        PostponementRefundService refunds = mock(PostponementRefundService.class);
+        when(refunds.offerIfAvailable(b)).thenReturn(Optional.empty());
+        service.setRefundOffers(refunds);
+
+        assertThat(service.ticketPageHtmlByToken(BOOKING_TOKEN, BASE).orElseThrow())
+                .doesNotContain("Get a refund").contains("20260610-T1");
+    }
+
+    @Test
+    void tokenPage_ofABookingNotConfirmed_neverAsksAboutARefund() {
+        Booking b = booking(Booking.BookingStatus.CANCELLED);
+        when(repo.findByLinkTokenWithItems(BOOKING_TOKEN)).thenReturn(Optional.of(b));
+        PostponementRefundService refunds = mock(PostponementRefundService.class);
+        service.setRefundOffers(refunds);
+
+        assertThat(service.ticketPageHtmlByToken(BOOKING_TOKEN, BASE)).isEmpty();
+        verify(refunds, never()).offerIfAvailable(any());
+    }
+
+    @Test
+    void confirmPage_saysWhatComesBack_andPostsToTheSamePath_withNoScript() {
+        Booking b = booking(Booking.BookingStatus.CONFIRMED);
+
+        String html = service.refundConfirmPageHtml(b, offer(false), BASE);
+
+        assertThat(html).contains("Booking INN-20260610-A1B2C3 for Jazz Night")
+                .contains("its tickets will no longer get you in")
+                .contains("You will get USD 50.00 back")
+                .contains("<form method=\"post\" action=\"" + BASE + "/bookings/view/" + BOOKING_TOKEN + "/refund\">")
+                .contains("href=\"" + BASE + "/bookings/view/" + BOOKING_TOKEN + "/tickets\">No, keep my tickets")
+                .doesNotContain("<script");
+        assertThat(service.refundConfirmPageHtml(b, offer(true), BASE))
+                .contains("please collect your USD 50.00 from the organiser");
+    }
+
+    @Test
+    void donePage_usesTheMessagesWords() {
+        BookingRefund refund = BookingRefund.builder().amount(new BigDecimal("50.00")).currency("USD")
+                .refundedBy(BookingRefund.RefundedBy.INNBUCKS).build();
+
+        assertThat(service.refundDonePageHtml("INN-20260610-A1B2C3", refund))
+                .contains("Booking INN-20260610-A1B2C3 is cancelled, as you asked, and its tickets no longer get you in.")
+                .contains("You will get USD 50.00 back.");
+        assertThat(service.refundDonePageHtml("INN-20260610-A1B2C3", null)).contains("Nothing was charged for it.");
+    }
+
+    @Test
+    void refusedPage_isEscaped_andLinksBackOnlyWhileTheTicketsWork() {
+        Booking b = booking(Booking.BookingStatus.CONFIRMED);
+
+        assertThat(service.refundRefusedPageHtml("The time to ask for a refund has passed.", b, BASE))
+                .contains("The time to ask for a refund has passed.")
+                .contains("Back to your tickets");
+        assertThat(service.refundRefusedPageHtml("<b>x</b>", booking(Booking.BookingStatus.CANCELLED), BASE))
+                .contains("&lt;b&gt;x&lt;/b&gt;").doesNotContain("Back to your tickets");
     }
 
     @Test

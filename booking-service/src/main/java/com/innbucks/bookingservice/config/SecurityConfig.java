@@ -119,6 +119,10 @@ public class SecurityConfig {
                         // buyer is ever given. Exact shape only; the session route
                         // POST /bookings/{id}/postponement-refund stays authenticated.
                         .requestMatchers(HttpMethod.POST, "/bookings/view/*/postponement-refund").permitAll()
+                        // The same refund from the buyer's ticket page (TIC-128): a
+                        // confirm page and its HTML form, the link token the credential.
+                        .requestMatchers(HttpMethod.GET, "/bookings/view/*/refund").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/bookings/view/*/refund").permitAll()
                         // Confirm is called by payment-service after a payment.
                         // No JWT is involved — payment-service authenticates via
                         // the shared `X-Internal-Token` checked inside

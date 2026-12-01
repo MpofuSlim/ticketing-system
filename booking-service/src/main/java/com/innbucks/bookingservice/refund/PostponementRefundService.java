@@ -24,11 +24,13 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -128,9 +130,73 @@ public class PostponementRefundService {
         return refund(snapshot, "buyer-link");
     }
 
+    /**
+     * What the buyer's ticket page can offer them right now (TIC-128): the
+     * refund deadline, what they would get back and who pays it. Nothing is
+     * changed. Built from a snapshot with its items loaded.
+     */
+    public record Offer(String eventTitle, LocalDateTime refundUntilUtc, BigDecimal amount, String currency,
+                        boolean pointsBack, boolean organizerPays) {}
+
+    /**
+     * The booking behind a buyer's link token, items loaded, in a read-only
+     * transaction of its own (closed before any remote call); null when the
+     * token is malformed or unknown.
+     */
+    public Booking snapshotByViewToken(String viewToken) {
+        if (!LinkTokens.isWellFormed(viewToken)) {
+            return null;
+        }
+        return readTx.execute(status -> bookings.findByLinkTokenWithItems(viewToken).orElse(null));
+    }
+
+    /**
+     * The refund this booking could take now, or the refusal the refund itself
+     * would answer (the same {@link ApiProblemException}, code and words). Asks
+     * event-service live, so call it with no transaction open.
+     */
+    public Offer offer(Booking snapshot) {
+        requireRefundable(snapshot);
+        EventSalesWindowDTO window = salesWindow(snapshot.getEventId());
+        requireWindowOpen(snapshot, window, LocalDateTime.now(ZoneOffset.UTC));
+        BigDecimal points = snapshot.getPointsUsed();
+        return new Offer(window.getTitle(), window.getRefundWindowUntil(), RefundRecorder.amountPaid(snapshot),
+                refundRecorder.currency(), points != null && points.signum() > 0,
+                RefundRecorder.refundedBy(snapshot) == BookingRefund.RefundedBy.ORGANIZER);
+    }
+
+    /**
+     * {@link #offer} for a page that must render whatever happens: empty when
+     * the refund can't be taken, and empty when event-service can't say (the
+     * page then simply shows no refund section). Never throws.
+     */
+    public Optional<Offer> offerIfAvailable(Booking snapshot) {
+        if (snapshot == null || snapshot.getStatus() != Booking.BookingStatus.CONFIRMED) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(offer(snapshot));
+        } catch (ApiProblemException refused) {
+            return Optional.empty();
+        } catch (RuntimeException ex) {
+            log.warn("Postponement refund offer not checked bookingId={} cause={}", snapshot.getId(), ex.toString());
+            return Optional.empty();
+        }
+    }
+
+    /** True when this booking was cancelled by the buyer's own postponement refund. */
+    public static boolean refundTaken(Booking booking) {
+        return booking != null && booking.getStatus() == Booking.BookingStatus.CANCELLED
+                && booking.getCancelReason() == Booking.CancelReason.POSTPONEMENT_REFUND;
+    }
+
+    /** The refund recorded for a booking, or null (nothing was charged). */
+    public BookingRefund refundOf(Booking booking) {
+        return refundRecorder.find(booking.getId());
+    }
+
     private Result refund(Booking snapshot, String actor) {
-        if (snapshot.getStatus() == Booking.BookingStatus.CANCELLED
-                && snapshot.getCancelReason() == Booking.CancelReason.POSTPONEMENT_REFUND) {
+        if (refundTaken(snapshot)) {
             // Asked twice: answer the first refund.
             return new Result(snapshot.getConfirmationNumber(), snapshot.getStatus().name(),
                     refundRecorder.find(snapshot.getId()));

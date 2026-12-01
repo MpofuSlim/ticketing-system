@@ -4213,6 +4213,20 @@ refunded bookings.
   (`TICKET_SCANNED` after a scan), `POSTPONEMENT_REFUND`, seats back on sale,
   refund row. Asking twice answers the first refund. A plain `PUT` that moves
   the start still exists and offers no refund: steer organizers to postpone.
+- **The refund is on the buyer's own ticket page (TIC-128).** The postponement
+  message says "open the ticket link we sent you and choose Refund", and that
+  link is `/bookings/view/{token}/tickets`, which booking-service draws, never
+  Ticketize web. While the refund can be taken (`PostponementRefundService.offerIfAvailable`:
+  the refund's own rules, event-service asked live with no transaction open,
+  never throws: no answer = no section) the page shows a "Can't make the new
+  date?" section linking `GET /bookings/view/{token}/refund` (what comes back,
+  "Yes, refund my booking"; changes nothing, so a link preview can't refund),
+  whose plain HTML form POSTs to the same path (`TicketRefundPageController`,
+  both permitAll, `no-store`). Every refusal is a page in the refusal's own
+  words with its status. The page's and the SMS's money words are one method,
+  `RefundWording.moneyBack`. **Never point ticket links at a frontend** to put
+  the button there: the view token opens every QR, so it stays off pages that
+  carry analytics. Ticketize web's button is for a buyer already on its site.
 - **Messages** are SMS-safe (no `! : / ? " * ;`, amounts as `USD 25.00`,
   times `19.00`). The change notice's new time is now in words at the market's
   time (it was raw UTC: `2026-12-04T17:30`), on single-event and series edits.

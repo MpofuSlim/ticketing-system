@@ -1,7 +1,11 @@
 package com.innbucks.bookingservice.service;
 
+import com.innbucks.bookingservice.config.MarketTimeZone;
 import com.innbucks.bookingservice.entity.Booking;
 import com.innbucks.bookingservice.entity.BookingItem;
+import com.innbucks.bookingservice.refund.BookingRefund;
+import com.innbucks.bookingservice.refund.PostponementRefundService;
+import com.innbucks.bookingservice.refund.RefundWording;
 import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.util.Money;
@@ -10,9 +14,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -50,6 +59,16 @@ public class TicketRenderingService {
 
     private volatile IdLinkPolicy idLinks = IdLinkPolicy.OPEN;
 
+    /** The buyer's page loads in a read-only transaction of its own, closed before any remote call. */
+    private TransactionTemplate readTx;
+
+    /** Asked whether the buyer can take a postponement refund (TIC-128); none = no refund section. */
+    private PostponementRefundService refundOffers;
+
+    private MarketTimeZone marketTime = new MarketTimeZone("ZW");
+
+    private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("d MMM uuuu, HH:mm", Locale.ENGLISH);
+
     /** The cell's currency, shown with the total on the ticket pages ({@link Money}). */
     @Value("${innbucks.currency:USD}")
     private String currency = "USD";
@@ -57,6 +76,21 @@ public class TicketRenderingService {
     @Autowired(required = false)
     public void setIdLinkPolicy(IdLinkPolicy idLinks) {
         this.idLinks = Objects.requireNonNull(idLinks, "idLinks");
+    }
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.readTx = TransactionPhases.readOnly(transactionManager);
+    }
+
+    @Autowired(required = false)
+    public void setRefundOffers(PostponementRefundService refundOffers) {
+        this.refundOffers = refundOffers;
+    }
+
+    @Autowired(required = false)
+    public void setMarketTime(MarketTimeZone marketTime) {
+        this.marketTime = Objects.requireNonNull(marketTime, "marketTime");
     }
 
     // ------------------------------------------------------------------ paths
@@ -89,18 +123,37 @@ public class TicketRenderingService {
         return holderTicketPath(item) + "/qr.png";
     }
 
+    /**
+     * The buyer's postponement refund page (TIC-128):
+     * {@code /bookings/view/{token}/refund}. A GET shows what they would get
+     * back and asks them to confirm; the page's form POSTs to the same path.
+     */
+    public static String refundPagePath(Booking booking) {
+        return "/bookings/view/" + booking.getLinkToken() + "/refund";
+    }
+
     // ------------------------------------------------------ by link token (V31)
 
-    /** The buyer's page for a CONFIRMED booking, by its link token; else empty. */
-    @Transactional(readOnly = true)
+    /**
+     * The buyer's page for a CONFIRMED booking, by its link token; else empty.
+     * While the buyer can take a postponement refund it also offers one
+     * (TIC-128): the booking is read in a short read-only transaction, then
+     * event-service is asked with none open, then the page is drawn.
+     */
     public Optional<String> ticketPageHtmlByToken(String token, String publicBaseUrl) {
         if (!LinkTokens.isWellFormed(token)) {
             return Optional.empty();
         }
-        return bookingRepository.findByLinkTokenWithItems(token)
-                .filter(b -> b.getStatus() == Booking.BookingStatus.CONFIRMED)
-                .map(b -> renderHtml(b,
-                        item -> esc(publicBaseUrl) + esc(ticketQrPath(item))));
+        Booking booking = TransactionPhases.inTransaction(readTx,
+                () -> bookingRepository.findByLinkTokenWithItems(token).orElse(null));
+        if (booking == null || booking.getStatus() != Booking.BookingStatus.CONFIRMED) {
+            return Optional.empty();
+        }
+        PostponementRefundService.Offer offer = refundOffers == null ? null
+                : refundOffers.offerIfAvailable(booking).orElse(null);
+        String base = esc(publicBaseUrl);
+        return Optional.of(renderHtml(booking, item -> base + esc(ticketQrPath(item)),
+                offer == null ? null : refundSection(offer, base + esc(refundPagePath(booking)))));
     }
 
     /** One ticket's page for its holder, by the ticket's link token; else empty. */
@@ -159,7 +212,7 @@ public class TicketRenderingService {
         }
         return Optional.of(renderHtml(booking,
                 item -> esc(publicBaseUrl) + "/bookings/" + booking.getId()
-                        + "/tickets/" + esc(item.getTicketNumber()) + "/qr"));
+                        + "/tickets/" + esc(item.getTicketNumber()) + "/qr", null));
     }
 
     /**
@@ -199,13 +252,19 @@ public class TicketRenderingService {
 
     // -------------------------------------------------------------- rendering
 
-    /** {@code qrSrc} gives each ticket's image URL, already escaped. */
-    private String renderHtml(Booking booking, Function<BookingItem, String> qrSrc) {
+    /**
+     * {@code qrSrc} gives each ticket's image URL, already escaped.
+     * {@code refundSection} is HTML drawn above the tickets, or null.
+     */
+    private String renderHtml(Booking booking, Function<BookingItem, String> qrSrc, String refundSection) {
         StringBuilder sb = new StringBuilder(2048);
         appendHead(sb, "InnBucks Tickets — " + esc(booking.getConfirmationNumber()));
         sb.append("<h1>Your tickets are confirmed</h1>")
                 .append("<p class=\"sub\">Booking ").append(esc(booking.getConfirmationNumber()))
                 .append(" — show each QR at the gate.</p>");
+        if (refundSection != null) {
+            sb.append(refundSection);
+        }
 
         for (BookingItem item : items(booking)) {
             appendTicket(sb, item, qrSrc.apply(item));
@@ -246,6 +305,13 @@ public class TicketRenderingService {
                 .append(".seat{color:#cbd5e1;font-size:14px}")
                 .append(".tn{font-family:monospace;font-size:13px;color:#93c5fd;margin-top:6px}")
                 .append(".tot{color:#cbd5e1;font-size:14px;text-align:center;margin-top:8px}")
+                .append(".rf{background:#3b2a10;border:1px solid #f59e0b;border-radius:14px;padding:18px;")
+                .append("margin-bottom:16px}.rf h2{font-size:17px;margin:0 0 6px}.rf p{margin:0 0 12px;")
+                .append("color:#fde68a;font-size:14px;line-height:1.4}")
+                .append(".btn{display:inline-block;background:#f59e0b;color:#0b1f33;font-weight:600;")
+                .append("font-size:15px;border:0;border-radius:10px;padding:12px 18px;text-decoration:none;")
+                .append("cursor:pointer}.lnk{display:inline-block;color:#93c5fd;margin-top:14px;font-size:14px}")
+                .append(".msg{background:#13283f;border-radius:14px;padding:20px;font-size:15px;line-height:1.45}")
                 .append("</style></head><body><div class=\"wrap\">");
     }
 
@@ -330,6 +396,75 @@ public class TicketRenderingService {
         sb.append("<p><a href=\"").append(esc(base)).append(esc(bookingPagePath(booking)))
                 .append("\">View your tickets online</a></p></div>");
         return sb.toString();
+    }
+
+    // ------------------------------------------------ postponement refund (TIC-128)
+
+    /** The section above the tickets: the deadline and a link to the confirm page. {@code href} is escaped. */
+    private String refundSection(PostponementRefundService.Offer offer, String href) {
+        return "<div class=\"rf\"><h2>Can't make the new date?</h2><p>This event has been postponed. You can "
+                + "get your money back until " + esc(when(offer.refundUntilUtc())) + ".</p>"
+                + "<a class=\"btn\" href=\"" + href + "\">Get a refund</a></div>";
+    }
+
+    /**
+     * The confirm step: what they get back, that the tickets stop working, and
+     * a form that POSTs to the same path. A GET never changes anything, so a
+     * link preview or a prefetch cannot take the refund.
+     */
+    public String refundConfirmPageHtml(Booking booking, PostponementRefundService.Offer offer, String publicBaseUrl) {
+        String base = esc(publicBaseUrl);
+        StringBuilder sb = new StringBuilder(1536);
+        appendHead(sb, "InnBucks refund — " + esc(booking.getConfirmationNumber()));
+        sb.append("<h1>Get your money back?</h1><p class=\"sub\">Booking ")
+                .append(esc(booking.getConfirmationNumber()));
+        if (offer.eventTitle() != null && !offer.eventTitle().isBlank()) {
+            sb.append(" for ").append(esc(offer.eventTitle()));
+        }
+        sb.append("</p><div class=\"rf\"><p>Your booking will be cancelled and its tickets will no longer get "
+                        + "you in. This can't be undone.")
+                .append(esc(RefundWording.moneyBack(offer.amount(), offer.currency(), offer.organizerPays(),
+                        offer.pointsBack())))
+                .append("</p><p>You can ask until ").append(esc(when(offer.refundUntilUtc()))).append(".</p>")
+                .append("<form method=\"post\" action=\"").append(base).append(esc(refundPagePath(booking)))
+                .append("\"><button class=\"btn\" type=\"submit\">Yes, refund my booking</button></form></div>")
+                .append("<a class=\"lnk\" href=\"").append(base).append(esc(bookingPagePath(booking)))
+                .append("\">No, keep my tickets</a>")
+                .append("</div></body></html>");
+        return sb.toString();
+    }
+
+    /** After the refund: the same words as the message we send. {@code refund} null = nothing was charged. */
+    public String refundDonePageHtml(String confirmationNumber, BookingRefund refund) {
+        StringBuilder sb = new StringBuilder(1024);
+        appendHead(sb, "InnBucks refund — " + esc(confirmationNumber));
+        sb.append("<h1>Your booking is cancelled</h1><div class=\"msg\">Booking ").append(esc(confirmationNumber))
+                .append(" is cancelled, as you asked, and its tickets no longer get you in.")
+                .append(esc(RefundWording.moneyBack(refund)))
+                .append("</div></div></body></html>");
+        return sb.toString();
+    }
+
+    /**
+     * Why the refund can't be taken (the refusal's own words), with a link
+     * back to the tickets when they still work. {@code booking} may be null.
+     */
+    public String refundRefusedPageHtml(String message, Booking booking, String publicBaseUrl) {
+        StringBuilder sb = new StringBuilder(1024);
+        appendHead(sb, "InnBucks refund");
+        sb.append("<h1>We couldn't refund this booking</h1><div class=\"msg\">").append(esc(message))
+                .append("</div>");
+        if (booking != null && booking.getStatus() == Booking.BookingStatus.CONFIRMED) {
+            sb.append("<a class=\"lnk\" href=\"").append(esc(publicBaseUrl)).append(esc(bookingPagePath(booking)))
+                    .append("\">Back to your tickets</a>");
+        }
+        sb.append("</div></body></html>");
+        return sb.toString();
+    }
+
+    /** A UTC instant as the market's wall clock, e.g. {@code 14 Dec 2026, 09:15}. */
+    private String when(LocalDateTime utc) {
+        return utc == null ? "" : WHEN.format(marketTime.atMarketFromUtc(utc));
     }
 
     private static List<BookingItem> items(Booking booking) {
