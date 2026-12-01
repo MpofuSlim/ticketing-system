@@ -26,6 +26,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -117,6 +118,65 @@ class SeatingPlanGatewayContractTest {
         assertThat(down.placesIfKnown(UUID.randomUUID())).isEmpty();
         assertThat(down.copy(UUID.randomUUID(), UUID.randomUUID(), Map.of()))
                 .isEqualTo(SeatingPlanGateway.Copy.UNAVAILABLE);
+    }
+
+    // ---- TIC-45: published maps ---------------------------------------
+
+    private static final String PUBLISHED = "/bookings/internal/seating-plans/published";
+
+    private static void published(String data) {
+        wireMock.stubFor(get(urlPathEqualTo(PUBLISHED))
+                .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/json")
+                        .withBody("{\"code\":\"200 OK\",\"message\":\"Published seating plans\",\"data\":"
+                                + data + "}")));
+    }
+
+    @Test
+    void publishedMaps_namesEachEventsMap_andLeavesTheOthersOut() {
+        UUID seated = UUID.randomUUID();
+        UUID plain = UUID.randomUUID();
+        UUID version = UUID.randomUUID();
+        published("[{\"eventId\":\"" + seated + "\",\"layoutVersionId\":\"" + version + "\"},"
+                + "{\"eventId\":\"not-a-uuid\",\"layoutVersionId\":\"" + version + "\"}]");
+
+        assertThat(gateway.publishedMaps(java.util.List.of(seated, plain))).containsExactly(Map.entry(seated, version));
+        wireMock.verify(getRequestedFor(urlPathEqualTo(PUBLISHED))
+                .withHeader("X-Internal-Token", equalTo("internal-token"))
+                .withQueryParam("eventIds", equalTo(seated.toString()))
+                .withQueryParam("eventIds", equalTo(plain.toString())));
+    }
+
+    @Test
+    void publishedMaps_anOutageOrAnUnreadableAnswer_isNoMap_andAsksNothingForNoEvents() throws Exception {
+        wireMock.stubFor(get(urlPathEqualTo(PUBLISHED)).willReturn(aResponse().withStatus(500)));
+        assertThat(gateway.publishedMaps(java.util.List.of(UUID.randomUUID()))).isEmpty();
+        published("{\"not\":\"a list\"}");
+        assertThat(gateway.publishedMaps(java.util.List.of(UUID.randomUUID()))).isEmpty();
+
+        wireMock.resetAll();
+        assertThat(gateway.publishedMaps(java.util.List.of())).isEmpty();
+        wireMock.verify(0, getRequestedFor(urlPathEqualTo(PUBLISHED)));
+    }
+
+    @Test
+    void publishedMaps_cachesEveryAnswer_includingNoPlan_butNeverAFailure() {
+        org.springframework.cache.concurrent.ConcurrentMapCacheManager caches =
+                new org.springframework.cache.concurrent.ConcurrentMapCacheManager(
+                        com.innbucks.eventservice.cache.ReadCacheConfig.SEATING_MAPS);
+        SeatingPlanGateway cached = new SeatingPlanGateway(new HttpClientConfig().restTemplate(500, 2000, POOL),
+                passThrough(), "http://localhost:" + wireMock.port(), "internal-token", caches);
+        UUID seated = UUID.randomUUID();
+        UUID plain = UUID.randomUUID();
+        UUID version = UUID.randomUUID();
+
+        wireMock.stubFor(get(urlPathEqualTo(PUBLISHED)).willReturn(aResponse().withStatus(503)));
+        assertThat(cached.publishedMaps(java.util.List.of(seated))).isEmpty();
+
+        published("[{\"eventId\":\"" + seated + "\",\"layoutVersionId\":\"" + version + "\"}]");
+        assertThat(cached.publishedMaps(java.util.List.of(seated, plain))).containsExactly(Map.entry(seated, version));
+        assertThat(cached.publishedMaps(java.util.List.of(seated, plain))).containsExactly(Map.entry(seated, version));
+        // The failure was not cached (asked again), and the answer, "no plan" included, was (asked once more only).
+        wireMock.verify(2, getRequestedFor(urlPathEqualTo(PUBLISHED)));
     }
 
     @Test

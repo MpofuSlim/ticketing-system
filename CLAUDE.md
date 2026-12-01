@@ -3287,6 +3287,7 @@ sibling services per request.
 | `public-event-pages` (event) | query kind + from/to + venue + country + category + search text + page + size + sort | 30s / 5000 **events** | ANY event write on this pod: update, activate, deactivate, reject, approve, banner replace/delete, delete | another replica can list an event as it was (incl. just unpublished/rejected/deleted, or just past its end) for ≤30s |
 | `organizers` (event) | organizer `userUuid` | 5m / 5000 | nothing (user-service owns it) | organizer business name/address/email ≤5m old |
 | `seat-categories` (event) | eventId | 30s / 5000 | nothing (seat-service owns it) | **public** event detail's category layout ≤30s behind seat-service's answer, which can itself be ≤60s old (next row): ≤90s worst case. The owner and staff read it live. Also filled by the list pages' `priceFrom` lookup, and holds each category's seats left for it (display only) |
+| `published-seating-maps` (event) | eventId | 30s / 5000 | nothing (booking-service owns plans) | `seatingMap` on lists and the event page ≤30s behind a plan's publish or unpublish. Display only: "no plan" is cached, a failure never |
 | `category-layout` (seat) | eventId | 60s / 5000 | create / update / delete of a category in that event, on this pod | another replica serves the old name/price/sections ≤60s. `GET /seat-categories/by-events` reads and fills the same entries |
 | `event-lookups` (booking) | eventId | 60s / 5000 | nothing (event-service owns it) | ticket list title/venue/dates, and its UPCOMING/LIVE/PAST label, ≤60s old |
 | `seating-maps` (booking) | layout version id | 24h / 50 | nothing (an approved version never changes) | nothing: the TTL only bounds memory (TIC-6) |
@@ -5214,6 +5215,38 @@ Owner's go 2026-12-01.
   on trips (TIC-74, epic U). seat-service's public `availableSeats` keeps its
   exact count (an existing field, unchanged).
 - Pinned by `SeatingPublicViewTest` and `SeatedBookingPostgresIT`.
+
+## `seatingMap` on event lists and the event page (event-service, booking-service, TIC-45)
+
+**Every event list and `GET /events/{id}` carry `seatingMap`: the approved
+map version an event sells on, when its seating plan is PUBLISHED.** It is
+absent otherwise (NON_NULL), so a buyer app can show "Pick your seat" without
+calling the public seat map for every card. Owner's go, 2026-12-01, trimmed
+from TIC-45:
+- `seriesId` and the next dates had already shipped (TIC-72, TIC-73).
+- `queue` waits for TIC-52 and `kind` waits for trips. Neither is added as an
+  always-null field.
+
+- **Read, not stamped.** event-service asks booking-service
+  `GET /bookings/internal/seating-plans/published?eventIds=` (at most 100).
+  - It is an internal endpoint, covered by the trio: the token check in
+    `SeatingPlanInternalController`, the `/bookings/internal/**` GET
+    permitAll, and `booking-internal-deny`.
+  - The answer is empty while `bookings.seating.enabled=false`, because the
+    public seat map is then a 404.
+  - It is asked on every list page and event page, in
+    `SeatingPlanGateway.publishedMaps`, like the live ticket counts.
+  - Why a read and not a stamp pushed on publish: every path that publishes a
+    plan (publish, a series' dates, the generator's copy, apply-to-dates)
+    would have to send the stamp, and one forgotten path leaves the flag wrong
+    for good. A read cannot drift.
+- **Best-effort and cached** (`published-seating-maps`, 30s, per event). "No plan" is
+  cached too; a failure never is. An event booking-service could not be asked
+  about has no `seatingMap`, and the page still serves.
+  - **Display only:** never decide anything on it. A booking asks
+    booking-service itself.
+- **Deploy:** either order. An event-service ahead of booking-service gets a
+  404 and simply shows no `seatingMap`.
 
 ## Seat and gate on every ticket (booking-service V42, TIC-43)
 

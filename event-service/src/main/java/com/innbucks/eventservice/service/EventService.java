@@ -405,6 +405,7 @@ public class EventService {
         // The same answer the lists give. For the public it comes from the
         // layout fetchForEvent just cached; it is still worked out now.
         response.setPriceFrom(priceFrom(List.of(eventId)).get(eventId));
+        response.setSeatingMap(seatingMaps(List.of(eventId)).get(eventId));
         // What checkout must show (V16): the current terms text and the
         // questions. Read live, like the row; the detail is the one response
         // that carries them.
@@ -604,6 +605,7 @@ public class EventService {
                 .map(EventSnapshot::tenantUserUuid)
                 .toList());
         Map<UUID, EventPriceFromDTO> prices = priceFrom(ids);
+        Map<UUID, UUID> maps = seatingMaps(ids);
         return page.map(snapshot -> {
             EventResponseDTO dto = snapshot.toDto();
             applyLiveAvailability(dto, snapshot.eventId(), snapshot.totalCapacity(), finalCounts);
@@ -612,6 +614,7 @@ public class EventService {
             }
             if (snapshot.eventId() != null) {
                 dto.setPriceFrom(prices.get(snapshot.eventId()));
+                dto.setSeatingMap(maps.get(snapshot.eventId()));
             }
             return dto;
         });
@@ -630,6 +633,20 @@ public class EventService {
         return prices == null ? Collections.emptyMap() : prices;
     }
 
+    /**
+     * The approved map each event of a page sells on, when its seating plan is
+     * published (TIC-45): one booking-service call for the events not in this
+     * pod's cache. Empty when booking-service could not be asked, or in a
+     * hand-built test with no gateway: the page still serves.
+     */
+    private Map<UUID, UUID> seatingMaps(List<UUID> eventIds) {
+        if (seatingPlans == null || eventIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<UUID, UUID> maps = seatingPlans.publishedMaps(eventIds);
+        return maps == null ? Collections.emptyMap() : maps;
+    }
+
     private Page<EventResponseDTO> enrichWithAvailability(Page<Event> page) {
         List<Event> content = page.getContent();
         List<UUID> ids = content.stream()
@@ -643,11 +660,13 @@ public class EventService {
         Map<UUID, Long> finalCounts = activeCounts;
         Map<UUID, OrganizerDTO> organizers = resolveOrganizers(content);
         Map<UUID, EventPriceFromDTO> prices = priceFrom(ids);
+        Map<UUID, UUID> maps = seatingMaps(ids);
         return page.map(e -> {
             EventResponseDTO dto = toDtoWithAvailability(e, finalCounts);
             attachOrganizer(dto, e, organizers);
             if (e.getEventId() != null) {
                 dto.setPriceFrom(prices.get(e.getEventId()));
+                dto.setSeatingMap(maps.get(e.getEventId()));
             }
             return dto;
         });

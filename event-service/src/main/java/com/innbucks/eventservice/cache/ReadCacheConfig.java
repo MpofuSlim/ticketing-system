@@ -42,6 +42,7 @@ public class ReadCacheConfig {
     public static final String PUBLIC_EVENT_PAGES = "public-event-pages";
     public static final String ORGANIZERS = "organizers";
     public static final String SEAT_CATEGORIES = "seat-categories";
+    public static final String SEATING_MAPS = "published-seating-maps";
 
     @Bean(READ_CACHE_MANAGER)
     public CacheManager readCacheManager(ReadCacheProperties properties) {
@@ -57,6 +58,7 @@ public class ReadCacheConfig {
         register(manager, PUBLIC_EVENT_PAGES, properties.getPublicEventPages(), true);
         register(manager, ORGANIZERS, properties.getOrganizers(), false);
         register(manager, SEAT_CATEGORIES, properties.getSeatCategories(), false);
+        register(manager, SEATING_MAPS, properties.getPublishedSeatingMaps(), false);
         return manager;
     }
 
