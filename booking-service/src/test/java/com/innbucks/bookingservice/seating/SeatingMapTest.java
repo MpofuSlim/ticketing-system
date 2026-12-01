@@ -30,4 +30,29 @@ class SeatingMapTest {
                 .isInstanceOf(SeatingMap.UnreadableMapException.class)
                 .hasMessageContaining("VEHICLE");
     }
+
+    @Test
+    void gatesOf_namesEachSectionsGates_asTheMapNamesThem() {
+        SeatingMap map = SeatingMaps.map();
+
+        assertThat(map.gatesOf("n1")).extracting(com.innbucks.bookingservice.dto.SeatingGateDTO::label)
+                .containsExactly("North Gate", "Gate 2");
+        // A code in another letter case finds the same gate's name.
+        assertThat(map.gatesOf("VIP")).extracting(com.innbucks.bookingservice.dto.SeatingGateDTO::getName)
+                .containsExactly("Gate 2");
+        assertThat(map.gatesOf("F")).isEmpty();
+        assertThat(map.gatesOf("NOPE")).isEmpty();
+    }
+
+    @Test
+    void aGateTheMapDoesNotName_keepsItsCode() {
+        SeatingMap map = SeatingMap.of(SeatingMaps.VERSION, new SeatingMapContent(1, List.of(
+                new SeatingMapContent.Section("S", "South", "STANDING", 10, null, null, List.of("X9", "x9")))));
+
+        assertThat(map.gatesOf("S")).singleElement().satisfies(g -> {
+            assertThat(g.getCode()).isEqualTo("X9");
+            assertThat(g.getName()).isNull();
+            assertThat(g.label()).isEqualTo("gate X9");
+        });
+    }
 }

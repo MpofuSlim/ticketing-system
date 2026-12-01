@@ -1,5 +1,6 @@
 package com.innbucks.bookingservice.seating;
 
+import com.innbucks.bookingservice.dto.SeatingGateDTO;
 import com.innbucks.bookingservice.entity.Booking;
 import com.innbucks.bookingservice.entity.BookingItem;
 import com.innbucks.bookingservice.exception.ApiProblemException;
@@ -103,8 +104,15 @@ public class SeatingSale {
         }
     }
 
-    /** Where one ticket goes: its block, its section and its seat or unit (null when sold by count). */
-    public record Seat(UUID blockId, String sectionCode, String seatKey) {
+    /**
+     * Where one ticket goes: its block, its section, its seat or unit (null when
+     * sold by count), and the gates that serve the section (TIC-43).
+     */
+    public record Seat(UUID blockId, String sectionCode, String seatKey, List<SeatingGateDTO> gates) {
+
+        public Seat(UUID blockId, String sectionCode, String seatKey) {
+            this(blockId, sectionCode, seatKey, List.of());
+        }
 
         /** What {@code booking_items.row_label} holds: the seat's row, the unit, or "GA" when by count. */
         public String rowLabel() {
@@ -303,7 +311,7 @@ public class SeatingSale {
         SortedMap<UUID, Integer> held = new TreeMap<>(StockLedger.CATEGORY_ORDER);
         List<Seat> seats = new ArrayList<>(placed.length);
         for (SeatAllocator.Placement p : placed) {
-            seats.add(new Seat(p.blockId(), p.sectionCode(), p.placeKey()));
+            seats.add(new Seat(p.blockId(), p.sectionCode(), p.placeKey(), plan.map().gatesOf(p.sectionCode())));
             if (p.placeKey() == null) {
                 held.merge(p.blockId(), 1, Integer::sum);
             }

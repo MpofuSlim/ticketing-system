@@ -243,6 +243,54 @@ class TicketDeliveryServiceTest {
                 plain.getValue());
     }
 
+    private static BookingItem seated(String tn, String section, String key, String... gateNames) {
+        BookingItem item = ticketFor(tn, null, null, null);
+        item.setSeatingBlockId(UUID.randomUUID());
+        item.setSeatingSection(section);
+        item.setSeatKey(key);
+        List<com.innbucks.bookingservice.dto.SeatingGateDTO> gates = new java.util.ArrayList<>();
+        for (int i = 0; i < gateNames.length; i++) {
+            gates.add(new com.innbucks.bookingservice.dto.SeatingGateDTO("G" + (i + 1), gateNames[i]));
+        }
+        item.setSeatingGates(gates);
+        return item;
+    }
+
+    @Test
+    void placeCaption_namesTheSeatAndGates_andStaysShort() {
+        assertEquals(", Section N1, Row A, Seat 12, enter by North Gate or Gate 2",
+                TicketDeliveryService.placeCaption(seated("TN-1", "N1", "N1:A:12", "North Gate", "Gate 2")));
+        assertEquals(", Section F", TicketDeliveryService.placeCaption(seated("TN-2", "F", null)));
+        // A gate name with a line break would make Twilio refuse the whole QR (63021).
+        assertEquals(", Section VIP, T1, enter by Gate 2",
+                TicketDeliveryService.placeCaption(seated("TN-3", "VIP", "VIP:T1", "Gate\n 2")));
+        assertEquals("", TicketDeliveryService.placeCaption(ticketFor("TN-4", null, null, null)));
+
+        // Long gate names drop the gates first, then a long place drops to the key.
+        String longGate = "The very long northern entrance gate beside the main car park";
+        assertEquals(", Section N1, Row A, Seat 12",
+                TicketDeliveryService.placeCaption(seated("TN-5", "N1", "N1:A:12", longGate, longGate)));
+        String longSection = "S".repeat(40);
+        String longRow = "R".repeat(40);
+        BookingItem huge = seated("TN-6", longSection, longSection + ":" + longRow + ":12");
+        String caption = TicketDeliveryService.placeCaption(huge);
+        assertEquals(", seat " + longSection + ":" + longRow + ":12", caption);
+        assertTrue(caption.length() <= 2 + TicketDeliveryService.PLACE_CAPTION_MAX + 40);
+    }
+
+    @Test
+    void seatsLine_listsEverySeatedTicket_inTicketOrder_withItsGates() {
+        BookingItem second = seated("TN-2", "N1", "N1:A:13", "Gate 2");
+        second.setSeatNumber(2);
+        BookingItem first = seated("TN-1", "N1", "N1:A:12", "Gate 2");
+        first.setSeatNumber(1);
+        BookingItem standing = seated("TN-3", "F", null);
+        standing.setSeatNumber(3);
+        assertEquals("Section N1, Row A, Seat 12 (Gate 2); Section N1, Row A, Seat 13 (Gate 2); Section F",
+                TicketDeliveryService.seatsLine(List.of(second, standing, first)));
+        assertNull(TicketDeliveryService.seatsLine(List.of(ticketFor("TN-4", null, null, null))));
+    }
+
     @Test
     void addOnsCaption_flattensOrganizerText_andCountsALongList() {
         BookingItem oneLine = ticketFor("TN-1", null, null, null);

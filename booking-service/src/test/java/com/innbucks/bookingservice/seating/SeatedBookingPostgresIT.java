@@ -173,6 +173,12 @@ class SeatedBookingPostgresIT extends BookingStockPostgresTestBase {
                 .containsExactlyInAnyOrder("Section N1, Row A, Seat 3", "Section N1, Row A, Seat 4",
                         "Section N1, Row A, Seat 6");
         assertThat(confirmed.getItems()).extracting(i -> i.getSeatSection()).containsOnly("N1");
+        // TIC-43: each ticket names the gates that serve its section, as the map named them at the sale.
+        assertThat(confirmed.getItems()).extracting(i -> i.getGateLabel()).containsOnly("North Gate or Gate 2");
+        assertThat(confirmed.getItems()).allSatisfy(i -> assertThat(i.getSeatGates())
+                .extracting(g -> g.getCode()).containsExactly("G1", "G2"));
+        assertThat(jdbc.queryForList("SELECT seating_gates FROM booking_items WHERE booking_id = ?", String.class,
+                booking)).allSatisfy(json -> assertThat(json).contains("\"code\":\"G1\"").contains("North Gate"));
     }
 
     @Test
@@ -181,6 +187,8 @@ class SeatedBookingPostgresIT extends BookingStockPostgresTestBase {
 
         assertThat(jdbc.queryForList("SELECT seating_section || '|' || COALESCE(seat_key, '-') FROM booking_items "
                 + "WHERE booking_id = ?", String.class, booking)).containsOnly("F|-");
+        assertThat(jdbc.queryForList("SELECT COALESCE(seating_gates, 'none') FROM booking_items WHERE booking_id = ?",
+                String.class, booking)).as("a section the map gives no gate stores none").containsOnly("none");
         assertThat(floorStock()).containsEntry("held", 2).containsEntry("sold", 0);
 
         bookingService.confirmBooking(booking, null);

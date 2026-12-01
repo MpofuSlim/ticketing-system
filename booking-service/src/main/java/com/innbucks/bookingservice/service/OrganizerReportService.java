@@ -294,8 +294,9 @@ public class OrganizerReportService {
         // promoCode + discountAmount at the END, so a positional parser of the
         // old export keeps working; totalAmount is already after the discount.
         // V29 appends paymentMethod (in words, empty when not recorded) after them.
+        // TIC-43 appends seats last: each seated ticket's place and gates.
         StringBuilder sb = new StringBuilder();
-        sb.append("confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod,assignedNumbers\n");
+        sb.append("confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod,assignedNumbers,seats\n");
         for (Booking b : confirmed) {
             sb.append(csv(b.getConfirmationNumber())).append(',')
               .append(csv(b.getEventId())).append(',')
@@ -310,7 +311,8 @@ public class OrganizerReportService {
               .append(csv(b.getPromoCode())).append(',')
               .append(b.getDiscountAmount() == null ? "" : scale2(b.getDiscountAmount())).append(',')
               .append(csv(PaymentMethods.label(b.getPaymentRail()))).append(',')
-              .append(csv(assignedNumbers(b))).append('\n');
+              .append(csv(assignedNumbers(b))).append(',')
+              .append(csv(seats(b))).append('\n');
         }
         return sb.toString();
     }
@@ -323,6 +325,20 @@ public class OrganizerReportService {
                         ? Integer.MAX_VALUE : i.getSeatNumber()))
                 .map(BookingItem::getAssignedNumber)
                 .filter(n -> n != null && !n.isBlank())
+                .collect(Collectors.joining("; "));
+    }
+
+    /**
+     * The booking's seated tickets (TIC-43), "; "-joined in ticket order, e.g.
+     * "Section N1, Row A, Seat 12 (Gate 3)"; empty on a booking with no seating plan.
+     */
+    private static String seats(Booking b) {
+        if (b.getItems() == null) return "";
+        return b.getItems().stream()
+                .filter(BookingItem::isSeated)
+                .sorted(java.util.Comparator.comparing((BookingItem i) -> i.getSeatNumber() == null
+                        ? Integer.MAX_VALUE : i.getSeatNumber()))
+                .map(i -> i.placeText() + (i.gateText() == null ? "" : " (" + i.gateText() + ")"))
                 .collect(Collectors.joining("; "));
     }
 

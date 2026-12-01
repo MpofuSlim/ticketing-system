@@ -338,6 +338,10 @@ public class TicketRenderingService {
         if (item.placeText() != null) {
             sb.append("<div class=\"seat\">").append(esc(item.placeText())).append("</div>");
         }
+        // The gates that serve a seated ticket's section (V42): where to go in.
+        if (item.gateText() != null) {
+            sb.append("<div class=\"seat\">Enter by ").append(esc(item.gateText())).append("</div>");
+        }
         sb.append("<div class=\"tn\">").append(esc(tn)).append("</div></div>");
     }
 
@@ -382,6 +386,10 @@ public class TicketRenderingService {
             if (item.placeText() != null) {
                 sb.append("<div style=\"color:#475569;font-size:14px\">")
                         .append(esc(item.placeText())).append("</div>");
+            }
+            if (item.gateText() != null) {
+                sb.append("<div style=\"color:#475569;font-size:14px\">Enter by ")
+                        .append(esc(item.gateText())).append("</div>");
             }
             sb.append("<div style=\"font-family:monospace;font-size:13px;color:#2563eb;margin-top:4px\">")
                     .append(esc(tn)).append("</div></div>");

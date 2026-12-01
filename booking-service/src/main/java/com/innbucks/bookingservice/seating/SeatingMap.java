@@ -1,7 +1,10 @@
 package com.innbucks.bookingservice.seating;
 
 import java.util.ArrayList;
+import com.innbucks.bookingservice.dto.SeatingGateDTO;
+
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,6 +72,14 @@ public final class SeatingMap {
      * section type this build does not know is refused.
      */
     public static SeatingMap of(UUID versionId, SeatingMapContent content) {
+        Map<String, String> gateNames = new HashMap<>();
+        if (content != null && content.gates() != null) {
+            for (SeatingMapContent.Gate g : content.gates()) {
+                if (g != null && g.code() != null) {
+                    gateNames.put(upper(g.code()), g.name());
+                }
+            }
+        }
         Map<String, Section> sections = new LinkedHashMap<>();
         if (content != null && content.sections() != null) {
             for (SeatingMapContent.Section s : content.sections()) {
@@ -82,7 +93,7 @@ public final class SeatingMap {
                     throw new UnreadableMapException("Section " + s.code() + " has a type this build can't sell: "
                             + s.type());
                 }
-                sections.put(upper(s.code()), Section.of(s, type));
+                sections.put(upper(s.code()), Section.of(s, type, gateNames));
             }
         }
         return new SeatingMap(versionId, Collections.unmodifiableMap(sections));
@@ -95,10 +106,20 @@ public final class SeatingMap {
         }
     }
 
-    public record Section(String code, SectionType type, int capacity,
-                          Map<String, Row> rows, Map<String, Unit> units) {
+    /**
+     * The gates that serve the section with this code, as the map names them
+     * (TIC-43): what a ticket sold there prints. Empty when the section is
+     * unknown or lists none.
+     */
+    public List<SeatingGateDTO> gatesOf(String sectionCode) {
+        Section section = section(sectionCode);
+        return section == null ? List.of() : section.gates();
+    }
 
-        static Section of(SeatingMapContent.Section s, SectionType type) {
+    public record Section(String code, SectionType type, int capacity,
+                          Map<String, Row> rows, Map<String, Unit> units, List<SeatingGateDTO> gates) {
+
+        static Section of(SeatingMapContent.Section s, SectionType type, Map<String, String> gateNames) {
             Map<String, Row> rows = new LinkedHashMap<>();
             if (type == SectionType.SEATED && s.rows() != null) {
                 for (SeatingMapContent.Row r : s.rows()) {
@@ -116,8 +137,19 @@ public final class SeatingMap {
                     }
                 }
             }
+            // A gate code the map's gate list does not name keeps its code alone:
+            // event-service refuses one, so this only guards an older map.
+            List<SeatingGateDTO> gates = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            if (s.gates() != null) {
+                for (String code : s.gates()) {
+                    if (code != null && !code.isBlank() && seen.add(upper(code))) {
+                        gates.add(new SeatingGateDTO(code.trim(), gateNames.get(upper(code))));
+                    }
+                }
+            }
             return new Section(s.code(), type, s.capacity() == null ? 0 : s.capacity(),
-                    Collections.unmodifiableMap(rows), Collections.unmodifiableMap(units));
+                    Collections.unmodifiableMap(rows), Collections.unmodifiableMap(units), List.copyOf(gates));
         }
 
         public Row row(String label) {

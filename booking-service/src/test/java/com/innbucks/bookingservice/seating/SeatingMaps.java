@@ -7,7 +7,8 @@ import java.util.UUID;
 /**
  * A small test map: standing section F (500), seated N1 (row A seats 1-10 with
  * seat 5 for crew, row B odd seats 1-9 without 7), units VIP (T1, T2, and T3
- * for crew).
+ * for crew). Gates: G1 "North Gate" and G2 "Gate 2" serve N1, G2 serves VIP,
+ * none serves F.
  */
 final class SeatingMaps {
 
@@ -18,14 +19,18 @@ final class SeatingMaps {
 
     static SeatingMapContent content() {
         return new SeatingMapContent(1, List.of(
+                new SeatingMapContent.Gate("G1", "North Gate"),
+                new SeatingMapContent.Gate("G2", "Gate 2")), List.of(
                 new SeatingMapContent.Section("F", "Field", "STANDING", 500, null, null),
                 new SeatingMapContent.Section("N1", "North 1", "SEATED", 20, List.of(
                         new SeatingMapContent.Row("A", 1, 10, null, null, Map.of("5", List.of("CREW"))),
-                        new SeatingMapContent.Row("B", 1, 9, "ODD", List.of(7), null)), null),
+                        new SeatingMapContent.Row("B", 1, 9, "ODD", List.of(7), null)), null,
+                        List.of("G1", "G2")),
                 new SeatingMapContent.Section("VIP", "VIP boxes", "UNITS", 30, null, List.of(
                         new SeatingMapContent.Unit("T1", "Table 1", 10, null),
                         new SeatingMapContent.Unit("T2", "Table 2", 10, List.of("ACCESSIBLE")),
-                        new SeatingMapContent.Unit("T3", "Crew table", 10, List.of("CREW"))))));
+                        new SeatingMapContent.Unit("T3", "Crew table", 10, List.of("CREW"))),
+                        List.of("g2"))));
     }
 
     static SeatingMap map() {

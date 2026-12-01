@@ -250,6 +250,11 @@ public class GateLookupService {
                 .redeemedByName(redeemed ? item.getRedeemedByName() : null)
                 .assignedNumber(item.getAssignedNumber())
                 .numberLabel(item.getNumberLabel())
+                .seatLabel(item.isSeated() ? item.placeText() : null)
+                .seatKey(item.getSeatKey())
+                .seatSection(item.getSeatingSection())
+                .seatGates(item.isSeated() ? item.getSeatingGates() : null)
+                .gateLabel(item.isSeated() ? item.gateText() : null)
                 .build();
     }
 
