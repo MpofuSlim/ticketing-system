@@ -60,6 +60,8 @@ import static org.mockito.Mockito.when;
 class SeriesEditPostgresIT extends PostgresIntegrationTestBase {
 
     @MockitoBean SeatLayoutGateway seatLayoutGateway;
+    // booking-service's seating plan copy (TIC-36): no booking-service here, and no template has a plan.
+    @MockitoBean com.innbucks.eventservice.client.SeatingPlanGateway seatingPlanGateway;
     @MockitoBean OrganizerNotificationGateway organizerNotices;
     @MockitoBean StaffNotificationGateway staffNotices;
     @MockitoBean BookingGateway bookingGateway;
@@ -93,6 +95,9 @@ class SeriesEditPostgresIT extends PostgresIntegrationTestBase {
     void stubs() {
         when(seatLayoutGateway.copyLayout(any(), any(), anyInt())).thenReturn(
                 new SeatLayoutGateway.LayoutCopy(SeatLayoutGateway.Outcome.DONE, Map.of()));
+        org.mockito.Mockito.when(seatingPlanGateway.copy(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(com.innbucks.eventservice.client.SeatingPlanGateway.Copy.DONE);
         when(bookingGateway.activeCountsIfKnown(anyCollection())).thenReturn(Optional.of(Map.of()));
         when(bookingGateway.activeCountsByEventIds(anyCollection())).thenReturn(Map.of());
     }
