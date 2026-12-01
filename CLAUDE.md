@@ -4729,6 +4729,35 @@ visible in production.
 - **Deploy:** event-service alone. V28 adds three tables and touches nothing
   else; the previous image ignores them.
 
+## Aisles in a row and a stand name on a section (event-service, booking-service, TIC-132)
+
+**A layout row may carry `aisleAfter`, the seat numbers after which an aisle
+falls, and a section may carry `group`, e.g. "East Stand".** Asked for by the
+Foundry portal for the National Sports Stadium (2026-12-01): in 27 of its 31
+bays each row is two runs of seats either side of an aisle. Neither field
+changes a seat's key.
+
+- **Validation (`LayoutValidator`).** An aisle value is a seat number of the
+  row (a removed seat counts), never the row's last seat, each listed once,
+  keyed `sections[i].rows[j].aisleAfter[k]`. A `group` is checked like a name
+  (not blank, at most 100 characters). Both optional; old documents are valid
+  as they are.
+- **Selling (booking-service).** `SeatingMap.Row.aisleBetween(a, b)`: an aisle
+  after seat x separates every pair with one seat at or before x and the other
+  after it. `SeatingSale.rows` splits each row into runs at every aisle, so
+  best-available's "side by side" (`SeatAllocator.together`) never seats a
+  group across an aisle, and `nearby` offers the same side of the aisle before
+  the other side of the same row. booking-service ignores `group`.
+- **Deploy booking-service FIRST.** It reads maps with
+  `@JsonIgnoreProperties(ignoreUnknown = true)`, so an older booking-service
+  reading a map with aisles would silently ignore them and keep seating groups
+  across the aisle. An older event-service refuses both fields (unknown
+  property), so nothing can be saved with them before it is deployed.
+- **Rollback is clean only until a layout is saved with either field.**
+  `LayoutContentCodec.read` refuses unknown properties, so after that an older
+  event-service cannot read those versions (the layout, its approved read and
+  every plan on it fail). An older booking-service only ignores the aisles.
+
 ## The venue and layout API (event-service, TIC-33, TIC-35)
 
 **Organizers and InnBucks staff create and edit venues and seating layouts

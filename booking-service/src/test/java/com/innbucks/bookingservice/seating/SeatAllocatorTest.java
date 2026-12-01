@@ -165,4 +165,29 @@ class SeatAllocatorTest {
                 .isInstanceOfSatisfying(SeatAllocator.SeatTaken.class,
                         e -> assertThat(e.nearby()).containsExactly("VIP:T2"));
     }
+
+    @Test
+    void aGroup_isNeverSeatedAcrossAnAisle_asTogether() {
+        // Row 1 is two runs, 1-3 and 4-6, with an aisle between; row 2 has four in one run.
+        SeatAllocator.Stock bay = SeatAllocator.Stock.seats(rowsBlock, general, "B12",
+                List.of(row("B12", "1", 1, 2, 3), row("B12", "1", 4, 5, 6), row("B12", "2", 1, 2, 3, 4)),
+                Set.of());
+
+        assertThat(keys(SeatAllocator.allocate(wants(general, null, 4), List.of(bay))))
+                .as("seats 3 and 4 of row 1 are across the aisle, so row 2 seats the four together")
+                .containsExactly("B12:2:1", "B12:2:2", "B12:2:3", "B12:2:4");
+    }
+
+    @Test
+    void nearby_offersTheSameSideOfTheAisleFirst() {
+        SeatAllocator.Stock bay = SeatAllocator.Stock.seats(rowsBlock, general, "B12",
+                List.of(row("B12", "1", 1, 2, 3, 4), row("B12", "1", 5, 6, 7, 8), row("B12", "2", 4)),
+                Set.of("B12:1:4"));
+
+        assertThatThrownBy(() -> SeatAllocator.allocate(List.of(
+                        new SeatAllocator.Want(0, general, null, "B12:1:4")), List.of(bay)))
+                .isInstanceOfSatisfying(SeatAllocator.SeatTaken.class, e -> assertThat(e.nearby())
+                        .as("seat 5 is one seat away but across the aisle: after the same side's seats")
+                        .containsExactly("B12:1:3", "B12:1:2", "B12:1:1", "B12:1:5", "B12:1:6"));
+    }
 }
