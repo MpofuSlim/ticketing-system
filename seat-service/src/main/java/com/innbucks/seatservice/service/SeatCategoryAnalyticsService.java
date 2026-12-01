@@ -129,8 +129,13 @@ public class SeatCategoryAnalyticsService {
         });
         List<SeatCategory> categories = local.categories();
         List<EventAnalyticsDTO.CategoryAnalytics> blocks = local.blocks();
+        Map<UUID, BookingServiceClient.PlanSeating> plan = reachable && !categories.isEmpty()
+                ? bookingServiceClient.fetchSeatingByCategories(
+                        categories.stream().map(SeatCategory::getId).toList()).orElse(Map.of())
+                : Map.of();
+        followPlan(categories, blocks, plan);
         if (reachable) {
-            project(categories, blocks, local.tiers());
+            project(categories, blocks, local.tiers(), plan);
         }
 
         EventAnalyticsDTO.EventTotals totals = rollUp(categories, blocks);
@@ -197,8 +202,34 @@ public class SeatCategoryAnalyticsService {
      * read transaction closed: the tier counts are asked of booking-service,
      * and only for categories that have a quantity-limited tier.
      */
+    /**
+     * A ticket type sold on a seating plan (TIC-38) counts the plan's places,
+     * not the number typed when it was created: its total, what is left
+     * (places minus those held, sold or kept off sale) and its potential
+     * revenue. Run after the read transaction, from booking-service's answer;
+     * with no answer every ticket type keeps its own count.
+     */
+    private static void followPlan(List<SeatCategory> categories, List<EventAnalyticsDTO.CategoryAnalytics> blocks,
+                                   Map<UUID, BookingServiceClient.PlanSeating> plan) {
+        for (int i = 0; i < categories.size(); i++) {
+            SeatCategory category = categories.get(i);
+            BookingServiceClient.PlanSeating seating = plan.get(category.getId());
+            if (seating == null) {
+                continue;
+            }
+            EventAnalyticsDTO.CategoryAnalytics block = blocks.get(i);
+            int places = (int) Math.min(Integer.MAX_VALUE, seating.places());
+            block.getCategory().setTotalSeats(places);
+            block.getSeatStatusCounts().setTotal(seating.places());
+            block.getSeatStatusCounts().setAvailable(seating.left());
+            block.getBookings().setPotentialRevenue(category.getPrice() == null
+                    ? null : category.getPrice().multiply(BigDecimal.valueOf(seating.places())));
+        }
+    }
+
     private void project(List<SeatCategory> categories, List<EventAnalyticsDTO.CategoryAnalytics> blocks,
-                         Map<UUID, List<CategoryPricing.Tier>> tiers) {
+                         Map<UUID, List<CategoryPricing.Tier>> tiers,
+                         Map<UUID, BookingServiceClient.PlanSeating> plan) {
         List<UUID> counted = tiers.entrySet().stream()
                 .filter(e -> e.getValue().stream().anyMatch(t -> t.quantity() != null))
                 .map(Map.Entry::getKey)
@@ -210,10 +241,13 @@ public class SeatCategoryAnalyticsService {
         for (int i = 0; i < categories.size(); i++) {
             SeatCategory category = categories.get(i);
             EventAnalyticsDTO.BookingStats stats = blocks.get(i).getBookings();
-            if (category.getTotalSeats() == null) {
+            BookingServiceClient.PlanSeating seating = plan.get(category.getId());
+            if (seating == null && category.getTotalSeats() == null) {
                 continue;
             }
-            long unsold = category.getTotalSeats() - (long) stats.getPendingRecords() - stats.getPaidRecords();
+            // On a plan, what is unsold is what is left on it; otherwise seats minus bookings.
+            long unsold = seating != null ? seating.left()
+                    : category.getTotalSeats() - (long) stats.getPendingRecords() - stats.getPaidRecords();
             Map<UUID, CategoryPricing.Sold> soldByTier = sold == null
                     ? null : sold.getOrDefault(category.getId(), Map.of());
             BigDecimal unsoldValue = CategoryPricing.valueIfSoldNow(category.getPrice(),

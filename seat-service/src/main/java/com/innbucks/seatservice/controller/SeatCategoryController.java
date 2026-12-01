@@ -1088,22 +1088,34 @@ public class SeatCategoryController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Category not found"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "409",
-                    description = "Category still has active bookings",
+                    description = "Category still has active bookings, or a seating plan sells it "
+                            + "(data.errorCode CATEGORY_ON_SEATING_PLAN: remove it from the plan first)",
                     content = @Content(
                             mediaType = "application/json",
-                            examples = @ExampleObject(name = "Has bookings", value = """
+                            examples = {
+                                    @ExampleObject(name = "Has bookings", value = """
                                     {
                                       "code": "409 CONFLICT",
                                       "message": "'VIP' has 12 active bookings and cannot be deleted. Cancel or refund them first.",
                                       "data": null
                                     }
+                                    """),
+                                    @ExampleObject(name = "On a seating plan", value = """
+                                    {
+                                      "code": "409 CONFLICT",
+                                      "message": "'VIP' is sold on the event's seating plan. Remove it from the seating plan first.",
+                                      "data": { "errorCode": "CATEGORY_ON_SEATING_PLAN" }
+                                    }
                                     """)
+                            }
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "503",
-                    description = "booking-service unreachable, so the booking count could not be checked. "
-                            + "The delete is refused rather than assumed safe; retry unchanged.",
+                    description = "booking-service unreachable, so the bookings or the seating plan could not be "
+                            + "checked. The delete is refused rather than assumed safe; retry unchanged. The plan check "
+                            + "answers \"Cannot verify whether this category is on a seating plan right now. Please try "
+                            + "again shortly.\"",
                     content = @Content(
                             mediaType = "application/json",
                             examples = @ExampleObject(name = "Cannot verify", value = """

@@ -628,6 +628,7 @@ class SeatCategoryServiceTest {
         // entirely — the guard must read a missing key as zero, not as unknown.
         when(booking.fetchActiveCountsByCategories(List.of(id)))
                 .thenReturn(Optional.of(Map.of()));
+        when(booking.fetchSeatingByCategories(List.of(id))).thenReturn(Optional.of(Map.of()));
 
         service.deleteCategory(id);
 
@@ -696,11 +697,103 @@ class SeatCategoryServiceTest {
         when(catRepo.findById(id)).thenReturn(Optional.of(category));
         when(booking.fetchActiveCountsByCategories(List.of(id)))
                 .thenReturn(Optional.of(Map.of(other, 99L)));
+        when(booking.fetchSeatingByCategories(List.of(id))).thenReturn(Optional.of(Map.of()));
 
         service.deleteCategory(id);
 
         assertTrue(category.isDeleted());
         verify(booking).fetchActiveCountsByCategories(List.of(id));
+    }
+
+    @Test
+    void deleteCategory_refusedWhileASeatingPlanSellsIt() {
+        // TIC-38: the plan's blocks name the category; deleting it would leave
+        // the plan selling places for a ticket type the event no longer lists.
+        SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
+        BookingServiceClient booking = mock(BookingServiceClient.class);
+        SeatCategoryService service = service(catRepo, mock(SeatRepository.class), booking);
+
+        UUID id = UUID.randomUUID();
+        SeatCategory category = SeatCategory.builder().id(id).name("VIP").deleted(false).build();
+        when(catRepo.findById(id)).thenReturn(Optional.of(category));
+        when(booking.fetchActiveCountsByCategories(List.of(id))).thenReturn(Optional.of(Map.of()));
+        when(booking.fetchSeatingByCategories(List.of(id))).thenReturn(Optional.of(Map.of(id,
+                new BookingServiceClient.PlanSeating(id, 40, 0))));
+
+        ConflictException ex = assertThrows(ConflictException.class, () -> service.deleteCategory(id));
+
+        assertEquals(SeatCategoryService.ON_SEATING_PLAN, ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("Remove it from the seating plan first."), "actual: " + ex.getMessage());
+        assertFalse(category.isDeleted());
+        verify(catRepo, never()).save(any());
+    }
+
+    @Test
+    void deleteCategory_refusedWhenTheSeatingPlanCheckCannotBeAnswered() {
+        SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
+        BookingServiceClient booking = mock(BookingServiceClient.class);
+        SeatCategoryService service = service(catRepo, mock(SeatRepository.class), booking);
+
+        UUID id = UUID.randomUUID();
+        SeatCategory category = SeatCategory.builder().id(id).name("VIP").deleted(false).build();
+        when(catRepo.findById(id)).thenReturn(Optional.of(category));
+        when(booking.fetchActiveCountsByCategories(List.of(id))).thenReturn(Optional.of(Map.of()));
+        when(booking.fetchSeatingByCategories(List.of(id))).thenReturn(Optional.empty());
+
+        assertThrows(ServiceUnavailableException.class, () -> service.deleteCategory(id));
+        assertFalse(category.isDeleted());
+        verify(catRepo, never()).save(any());
+    }
+
+    @Test
+    void getCategoriesByEvent_aCategoryOnASeatingPlan_showsWhatIsLeftOnThePlan() {
+        // TIC-38: the plan, not the number typed at creation, is what sells. A
+        // category off the plan keeps its own count; one on it shows places
+        // minus those held, sold or kept off sale.
+        SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
+        SeatRepository seatRepo = mock(SeatRepository.class);
+        BookingServiceClient booking = mock(BookingServiceClient.class);
+        UUID eventId = UUID.randomUUID();
+        SeatCategory onPlan = category(UUID.randomUUID(), eventId, 100, 100);
+        SeatCategory offPlan = category(UUID.randomUUID(), eventId, 50, 50);
+        when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of(onPlan, offPlan));
+        when(booking.fetchActiveCountsByCategories(any())).thenReturn(Optional.of(Map.of(offPlan.getId(), 5L)));
+        when(booking.fetchSeatingByCategories(any())).thenReturn(Optional.of(Map.of(onPlan.getId(),
+                new BookingServiceClient.PlanSeating(onPlan.getId(), 300, 42))));
+
+        List<CreateCategoryResponseDTO> listed = service(catRepo, seatRepo, booking).getCategoriesByEvent(eventId);
+
+        assertEquals(258, listed.get(0).getAvailableSeats());
+        assertEquals(45, listed.get(1).getAvailableSeats());
+    }
+
+    @Test
+    void getCategoriesByEvent_withNoSeatingAnswer_countsEveryCategoryAsBefore() {
+        SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
+        BookingServiceClient booking = mock(BookingServiceClient.class);
+        UUID eventId = UUID.randomUUID();
+        SeatCategory cat = category(UUID.randomUUID(), eventId, 100, 100);
+        when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of(cat));
+        when(booking.fetchActiveCountsByCategories(any())).thenReturn(Optional.of(Map.of(cat.getId(), 7L)));
+        when(booking.fetchSeatingByCategories(any())).thenReturn(Optional.empty());
+
+        assertEquals(93, service(catRepo, mock(SeatRepository.class), booking).getCategoriesByEvent(eventId)
+                .get(0).getAvailableSeats());
+    }
+
+    @Test
+    void aSoldOutPlanCategory_showsZero_neverBelow() {
+        SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
+        BookingServiceClient booking = mock(BookingServiceClient.class);
+        UUID eventId = UUID.randomUUID();
+        SeatCategory cat = category(UUID.randomUUID(), eventId, 10, 10);
+        when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of(cat));
+        when(booking.fetchActiveCountsByCategories(any())).thenReturn(Optional.of(Map.of()));
+        when(booking.fetchSeatingByCategories(any())).thenReturn(Optional.of(Map.of(cat.getId(),
+                new BookingServiceClient.PlanSeating(cat.getId(), 13, 15))));
+
+        assertEquals(0, service(catRepo, mock(SeatRepository.class), booking).getCategoriesByEvent(eventId)
+                .get(0).getAvailableSeats());
     }
 
     @Test

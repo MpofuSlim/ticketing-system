@@ -75,10 +75,11 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(ConflictException.class)
-    public ResponseEntity<ApiResult<Void>> handleConflict(ConflictException ex) {
+    public ResponseEntity<ApiResult<Object>> handleConflict(ConflictException ex) {
         log.warn("Conflict: {}", ex.getMessage());
+        Object data = ex.getErrorCode() == null ? null : java.util.Map.of("errorCode", ex.getErrorCode());
         return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(ApiResult.error(HttpStatus.CONFLICT, ex.getMessage()));
+                .body(ApiResult.of(HttpStatus.CONFLICT, ex.getMessage(), data));
     }
 
     @ExceptionHandler(ForbiddenException.class)
