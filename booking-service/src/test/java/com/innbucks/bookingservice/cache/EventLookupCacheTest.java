@@ -108,7 +108,8 @@ class EventLookupCacheTest {
                 .withConfiguration(AutoConfigurations.of(CacheMetricsAutoConfiguration.class));
         runner.run(ctx -> {
             CacheManager manager = ctx.getBean(ReadCacheConfig.READ_CACHE_MANAGER, CacheManager.class);
-            assertThat(manager.getCacheNames()).containsExactly(ReadCacheConfig.EVENT_LOOKUPS);
+            assertThat(manager.getCacheNames())
+                    .containsExactlyInAnyOrder(ReadCacheConfig.EVENT_LOOKUPS, ReadCacheConfig.SEATING_MAPS);
             assertThat(ctx.getBean(MeterRegistry.class).find("cache.gets")
                     .tags("cache", ReadCacheConfig.EVENT_LOOKUPS, "cache.manager", "read")
                     .functionCounters()).isNotEmpty();

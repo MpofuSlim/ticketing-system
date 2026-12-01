@@ -276,6 +276,11 @@ bookings:
     event-lookups:
       ttl: 60s
       max-size: 5000
+    # Approved seating maps (TIC-6). An approved version never changes, so the
+    # TTL only bounds memory, never staleness.
+    seating-maps:
+      ttl: 24h
+      max-size: 50
 
 jwt:
   secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}
