@@ -28,4 +28,12 @@ public class ScanTicketRequestDTO {
                     + "CUSTOMER session); optional for the organizer. When sent, a ticket for any other "
                     + "event is WRONG_EVENT and is not redeemed.")
     private java.util.UUID eventId;
+
+    @jakarta.validation.constraints.Size(max = 40, message = "gateCode is at most 40 characters")
+    @Schema(example = "G1", nullable = true,
+            description = "Optional (TIC-44): the code of the gate this scanner stands at, as the venue's "
+                    + "seating map names it. Sent, a seated ticket whose section that gate doesn't serve is "
+                    + "WRONG_GATE, with the right gates, and is not redeemed. Ignored for a ticket with no "
+                    + "seating plan, a section the map gives no gate, and a ticket already scanned.")
+    private String gateCode;
 }

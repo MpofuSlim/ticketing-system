@@ -131,6 +131,77 @@ class TicketScanServiceTest {
         assertThat(result.getRedeemedAt()).isNotNull();
     }
 
+    // ---- TIC-44: the gate check ----------------------------------------
+
+    /** A seated ticket in N1, served by gates G1 (North Gate) and G2. */
+    private BookingItem seatedItem(UUID organizerUuid) {
+        BookingItem item = confirmedItem(organizerUuid);
+        item.setSeatingBlockId(UUID.randomUUID());
+        item.setSeatingSection("N1");
+        item.setSeatKey("N1:A:12");
+        item.setSeatingGates(List.of(
+                new com.innbucks.bookingservice.dto.SeatingGateDTO("G1", "North Gate"),
+                new com.innbucks.bookingservice.dto.SeatingGateDTO("G2", "Gate 2")));
+        return item;
+    }
+
+    @Test
+    void scan_atAGateThatDoesNotServeTheSeat_isWrongGate_namesTheRightGates_andRedeemsNothing() {
+        UUID organizerUuid = UUID.randomUUID();
+        BookingItem item = seatedItem(organizerUuid);
+        authenticateAs("tariro@harare-arena.co.zw", UUID.randomUUID(), organizerUuid);
+        when(bookingItemRepository.findByTicketNumberWithBooking("20260619-48291X"))
+                .thenReturn(Optional.of(item));
+
+        ScanTicketResponseDTO result = service.scan("20260619-48291X", null, "G7", "Tariro");
+
+        assertThat(result.getStatus()).isEqualTo(ScanTicketResponseDTO.Status.WRONG_GATE);
+        assertThat(result.getSeatLabel()).isEqualTo("Section N1, Row A, Seat 12");
+        assertThat(result.getGateLabel()).isEqualTo("North Gate or Gate 2");
+        assertThat(result.getSeatGates()).extracting(g -> g.getCode()).containsExactly("G1", "G2");
+        assertThat(result.getRedeemedAt()).isNull();
+        verify(bookingItemRepository, never()).claimRedemption(any(), any(), any(), any());
+        ArgumentCaptor<ScanAttempt> audit = ArgumentCaptor.forClass(ScanAttempt.class);
+        verify(scanAttemptRepository).save(audit.capture());
+        assertThat(audit.getValue().getOutcome()).isEqualTo(ScanAttempt.Outcome.WRONG_GATE);
+    }
+
+    @Test
+    void scan_atARightGate_inAnyLetterCase_isAllowed() {
+        UUID organizerUuid = UUID.randomUUID();
+        UUID scannerUuid = UUID.randomUUID();
+        BookingItem item = seatedItem(organizerUuid);
+        authenticateAs("tariro@harare-arena.co.zw", scannerUuid, organizerUuid);
+        when(bookingItemRepository.findByTicketNumberWithBooking("20260619-48291X"))
+                .thenReturn(Optional.of(item));
+        when(bookingItemRepository.claimRedemption(eq(item.getId()), any(LocalDateTime.class), eq(scannerUuid),
+                eq("Tariro"))).thenReturn(1);
+
+        ScanTicketResponseDTO result = service.scan("20260619-48291X", null, " g2 ", "Tariro");
+
+        assertThat(result.getStatus()).isEqualTo(ScanTicketResponseDTO.Status.ALLOWED);
+        assertThat(result.getGateLabel()).isEqualTo("North Gate or Gate 2");
+    }
+
+    @Test
+    void theGateCheck_staysOut_withNoGate_noPlan_noGatesOnTheMap_orATicketAlreadyScanned() {
+        BookingItem seated = seatedItem(UUID.randomUUID());
+        assertThat(TicketScanService.wrongGate(seated, "G7")).isTrue();
+        assertThat(TicketScanService.wrongGate(seated, null)).as("no gate sent").isFalse();
+        assertThat(TicketScanService.wrongGate(seated, "  ")).as("a blank gate").isFalse();
+        assertThat(TicketScanService.wrongGate(confirmedItem(UUID.randomUUID()), "G7"))
+                .as("a ticket with no seating plan").isFalse();
+
+        BookingItem noGates = seatedItem(UUID.randomUUID());
+        noGates.setSeatingGates(List.of());
+        assertThat(TicketScanService.wrongGate(noGates, "G7")).as("the map gave the section no gate").isFalse();
+
+        BookingItem scanned = seatedItem(UUID.randomUUID());
+        scanned.setRedeemedAt(LocalDateTime.of(2026, 6, 19, 19, 0));
+        assertThat(TicketScanService.wrongGate(scanned, "G7"))
+                .as("an already-scanned ticket hears ALREADY_REDEEMED here, not at another gate").isFalse();
+    }
+
     @Test
     void scan_guestBooking_allowed_whenTenantUserUuidMatchesScannerOrganizer() {
         // Pins the guest-checkout fix: a guest's CONFIRMED booking carries

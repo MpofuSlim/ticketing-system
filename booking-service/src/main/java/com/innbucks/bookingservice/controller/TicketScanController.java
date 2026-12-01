@@ -84,7 +84,9 @@ public class TicketScanController {
                           "genuine and the scanner is authorised, but today is not one of the event's " +
                           "market-local days — the ticket is NOT redeemed and stays valid for its own " +
                           "day, and the response carries `eventDate` so staff can say which day that " +
-                          "is. " +
+                          "is. WRONG_GATE (TIC-44) when the request names its `gateCode` and the seated " +
+                          "ticket's section is served by other gates: NOT redeemed, and the answer names " +
+                          "the seat and the right gates (`seatGates`, `gateLabel`). " +
                           "**200 carries verdicts about the ticket; 503 means the server could not " +
                           "decide.** The scan result always arrives as 200 with the {@code status} " +
                           "field, so the scanner's verdict branch stays deterministic. The one " +
@@ -197,6 +199,24 @@ public class TicketScanController {
                                               }
                                             }
                                             """),
+                                    @ExampleObject(name = "WRONG_GATE", value = """
+                                            {
+                                              "code": "200 OK",
+                                              "message": "Scan result",
+                                              "data": {
+                                                "status": "WRONG_GATE",
+                                                "ticketNumber": "20260619-7KQ4M-9XZ2B",
+                                                "bookingItemId": "f1c0d2e3-2345-6789-abcd-ef0123456789",
+                                                "holderName": "Tendai Ncube",
+                                                "categoryName": "General",
+                                                "seatLabel": "Section N1, Row A, Seat 12",
+                                                "seatKey": "N1:A:12",
+                                                "seatSection": "N1",
+                                                "seatGates": [{"code": "G1", "name": "North Gate"}, {"code": "G2", "name": "Gate 2"}],
+                                                "gateLabel": "North Gate or Gate 2"
+                                              }
+                                            }
+                                            """),
                                     @ExampleObject(name = "NOT_ASSIGNED_TO_EVENT", value = """
                                             {
                                               "code": "200 OK",
@@ -270,7 +290,8 @@ public class TicketScanController {
     ) {
         String scannerDisplayName = resolveScannerDisplayName(authentication);
         ScanTicketResponseDTO result = ticketScanService.scan(
-                issuedForm(request.getTicketNumber()), request.getEventId(), scannerDisplayName);
+                issuedForm(request.getTicketNumber()), request.getEventId(), request.getGateCode(),
+                scannerDisplayName);
         return ResponseEntity.ok(ApiResult.ok("Scan result", result));
     }
 

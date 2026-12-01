@@ -288,7 +288,8 @@ public class ScanReportController {
                                           "TICKET_NOT_FOUND": 1,
                                           "BOOKING_NOT_CONFIRMED": 0,
                                           "WRONG_EVENT_DAY": 0,
-                                          "WRONG_EVENT": 2
+                                          "WRONG_EVENT": 2,
+                                          "WRONG_GATE": 0
                                         },
                                         "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6"
                                       }
