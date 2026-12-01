@@ -68,23 +68,53 @@ public final class StockLedger {
     }
 
     /**
-     * Return a cancelled, expired or reversed booking's tickets to their
-     * category counters, one bulk {@code UPDATE} per category, in ascending
-     * category order. The caller holds the booking row's lock (that is what
-     * makes this run once per booking: each path moves the booking to
-     * CANCELLED exactly once, under that lock) and runs this inside the same
-     * transaction; reading {@code booking.getItems()} loads them there if they
-     * are not loaded yet.
+     * Seat sales (TIC-40): the seating side of a release. Set by each service
+     * that releases stock; absent in hand-built tests, where no booking is
+     * seated (a seated booking released without it fails loudly rather than
+     * leave its seats taken).
      */
-    public void release(Booking booking) {
+    private com.innbucks.bookingservice.seating.SeatingSale seating;
+
+    public StockLedger useSeating(com.innbucks.bookingservice.seating.SeatingSale seating) {
+        this.seating = seating;
+        return this;
+    }
+
+    /**
+     * Return a cancelled, expired, reversed or voided booking's tickets to
+     * stock. Category tickets go back to their category counters, one bulk
+     * {@code UPDATE} per category, in ascending category order. Tickets sold on
+     * a seating plan (TIC-40) free their seats and count places through
+     * {@link com.innbucks.bookingservice.seating.SeatingSale#release}, which
+     * needs to know whether those places were sold or only held:
+     * {@code wasConfirmed} is the booking's status BEFORE this cancellation
+     * (each caller knows it; some have already moved the row to CANCELLED).
+     *
+     * <p>The caller holds the booking row's lock (that is what makes this run
+     * once per booking: each path moves the booking to CANCELLED exactly once,
+     * under that lock) and runs this inside the same transaction; reading
+     * {@code booking.getItems()} loads them there if they are not loaded yet.
+     */
+    public void release(Booking booking, boolean wasConfirmed) {
         List<BookingItem> items = booking.getItems();
         if (items == null || items.isEmpty()) {
             return;
         }
         SortedMap<UUID, Integer> qtyByCategory = byCategory();
+        boolean anySeated = false;
         for (BookingItem item : items) {
-            qtyByCategory.merge(item.getCategoryId(), 1, Integer::sum);
+            if (item.isSeated()) {
+                anySeated = true;
+            } else {
+                qtyByCategory.merge(item.getCategoryId(), 1, Integer::sum);
+            }
         }
         qtyByCategory.forEach(categoryInventoryRepository::release);
+        if (anySeated) {
+            if (seating == null) {
+                throw new IllegalStateException("A seated booking was released with no seating: " + booking.getId());
+            }
+            seating.release(booking, wasConfirmed);
+        }
     }
 }

@@ -140,4 +140,16 @@ public class CategoryBookingDTO {
     // For PENDING bookings: the instant the seat hold lapses. Null for
     // CONFIRMED (paid) and CANCELLED bookings.
     private LocalDateTime expiresAt;
+
+    @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-40): the seat or unit this ticket holds, as section:row:seat or section:unit. Absent on a ticket sold by count (standing or unreserved seating) and on every other event.", example = "N1:A:12")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String seatKey;
+
+    @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-40): the map section the ticket is in.", example = "N1")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String seatSection;
+
+    @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-40): where the ticket sits, in words, as the ticket prints it.", example = "Section N1, Row A, Seat 12")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String seatLabel;
 }

@@ -383,7 +383,7 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
     }
 
     @Test
-    void aCategoryBookingOnAPlanEvent_isRefused() throws Exception {
+    void aBookingOnADraftPlan_isRefused_untilThePlanIsPublished() throws Exception {
         category(eventId, general, "General", 100);
         save(null, plan(400));
 
@@ -391,7 +391,7 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
                         {"eventId":"%s","customerName":"Rufaro Moyo","phoneNumber":"+263771234567",
                          "seats":[{"categoryId":"%s"}]}""".formatted(eventId, general)))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.data.errorCode").value("SEATED_EVENT"));
+                .andExpect(jsonPath("$.data.errorCode").value("SEATING_PLAN_NOT_PUBLISHED"));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM bookings WHERE event_id = ?", Integer.class, eventId))
                 .isZero();
     }

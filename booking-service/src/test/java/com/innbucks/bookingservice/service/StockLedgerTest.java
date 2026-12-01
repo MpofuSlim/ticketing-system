@@ -44,7 +44,7 @@ class StockLedgerTest {
         CategoryInventoryRepository inventory = mock(CategoryInventoryRepository.class);
         Booking booking = bookingWith(TOP, MID, HIGH, TOP, LOW, MID, TOP);
 
-        new StockLedger(inventory).release(booking);
+        new StockLedger(inventory).release(booking, false);
 
         InOrder order = inOrder(inventory);
         order.verify(inventory).release(LOW, 1);
@@ -58,10 +58,37 @@ class StockLedgerTest {
     void release_ofABookingWithNoItems_touchesNothing() {
         CategoryInventoryRepository inventory = mock(CategoryInventoryRepository.class);
 
-        new StockLedger(inventory).release(Booking.builder().build());
-        new StockLedger(inventory).release(Booking.builder().items(new ArrayList<>()).build());
+        new StockLedger(inventory).release(Booking.builder().build(), false);
+        new StockLedger(inventory).release(Booking.builder().items(new ArrayList<>()).build(), false);
 
         verifyNoInteractions(inventory);
+    }
+
+    @Test
+    void release_sendsSeatedTicketsToTheSeating_withWhetherTheyWereSold_andTheRestToTheCounters() {
+        CategoryInventoryRepository inventory = mock(CategoryInventoryRepository.class);
+        com.innbucks.bookingservice.seating.SeatingSale seating =
+                mock(com.innbucks.bookingservice.seating.SeatingSale.class);
+        Booking booking = bookingWith(LOW);
+        booking.getItems().add(BookingItem.builder().categoryId(MID).seatingBlockId(UUID.randomUUID())
+                .seatingSection("N1").seatKey("N1:A:1").build());
+
+        new StockLedger(inventory).useSeating(seating).release(booking, true);
+
+        org.mockito.Mockito.verify(inventory).release(LOW, 1);
+        org.mockito.Mockito.verify(seating).release(booking, true);
+        org.mockito.Mockito.verifyNoMoreInteractions(inventory);
+    }
+
+    @Test
+    void release_ofASeatedBooking_withNoSeating_failsLoudly() {
+        CategoryInventoryRepository inventory = mock(CategoryInventoryRepository.class);
+        Booking booking = Booking.builder().id(UUID.randomUUID()).items(new ArrayList<>(List.of(
+                BookingItem.builder().categoryId(MID).seatingBlockId(UUID.randomUUID()).seatingSection("F")
+                        .build()))).build();
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new StockLedger(inventory).release(booking, false))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test

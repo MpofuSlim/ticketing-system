@@ -106,6 +106,12 @@ public class PostponementRefundService {
         this.internalToken = internalToken;
     }
 
+    /** Seat sales (TIC-40): seated bookings release their seats too. Absent in hand-built tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSeatingSale(com.innbucks.bookingservice.seating.SeatingSale seatingSale) {
+        stockLedger.useSeating(seatingSale);
+    }
+
     /** The answer: the booking, now cancelled, and what the buyer is owed. */
     public record Result(String confirmationNumber, String status, BookingRefund refund) {}
 
@@ -223,7 +229,7 @@ public class PostponementRefundService {
             }
             Hibernate.initialize(booking.getItems());
             if (!booking.isAvailabilityReleased()) {
-                stockLedger.release(booking);
+                stockLedger.release(booking, true);
             }
             booking.setAvailabilityReleased(true);
             booking.setStatus(Booking.BookingStatus.CANCELLED);

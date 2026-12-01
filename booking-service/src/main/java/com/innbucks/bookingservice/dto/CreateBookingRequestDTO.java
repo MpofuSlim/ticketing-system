@@ -96,6 +96,14 @@ public class CreateBookingRequestDTO {
                         + "Checked at booking (ADD_ONS_INVALID); a limit reached is ADD_ON_SOLD_OUT.")
         @Size(max = 10, message = "At most 10 add-ons per ticket")
         private List<UUID> addOnIds;
+
+        @Schema(nullable = true, example = "N1",
+                description = "Only for an event sold on a seating plan: the map section to sit in, e.g. "
+                        + "\"N1\". Left out, the best place for this ticket type is chosen anywhere on the plan. "
+                        + "Either way a booking's tickets of one type and section are kept together where they "
+                        + "can be. Refused on an event with no seating plan (400 SECTION_NOT_ON_SALE).")
+        @Size(max = 40, message = "sectionCode is at most 40 characters")
+        private String sectionCode;
     }
 
     @Data

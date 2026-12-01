@@ -335,10 +335,8 @@ public class TicketRenderingService {
         if (item.numberText() != null) {
             sb.append("<div class=\"cat\">").append(esc(item.numberText())).append("</div>");
         }
-        if (item.getRowLabel() != null || item.getSeatNumber() != null) {
-            sb.append("<div class=\"seat\">Row ").append(esc(nullSafe(item.getRowLabel(), "-")))
-                    .append(", Seat ").append(item.getSeatNumber() == null ? "-" : item.getSeatNumber())
-                    .append("</div>");
+        if (item.placeText() != null) {
+            sb.append("<div class=\"seat\">").append(esc(item.placeText())).append("</div>");
         }
         sb.append("<div class=\"tn\">").append(esc(tn)).append("</div></div>");
     }
@@ -381,10 +379,9 @@ public class TicketRenderingService {
                 sb.append("<div style=\"font-weight:bold;margin-top:4px\">")
                         .append(esc(item.numberText())).append("</div>");
             }
-            if (item.getRowLabel() != null || item.getSeatNumber() != null) {
-                sb.append("<div style=\"color:#475569;font-size:14px\">Row ")
-                        .append(esc(nullSafe(item.getRowLabel(), "-"))).append(", Seat ")
-                        .append(item.getSeatNumber() == null ? "-" : item.getSeatNumber()).append("</div>");
+            if (item.placeText() != null) {
+                sb.append("<div style=\"color:#475569;font-size:14px\">")
+                        .append(esc(item.placeText())).append("</div>");
             }
             sb.append("<div style=\"font-family:monospace;font-size:13px;color:#2563eb;margin-top:4px\">")
                     .append(esc(tn)).append("</div></div>");

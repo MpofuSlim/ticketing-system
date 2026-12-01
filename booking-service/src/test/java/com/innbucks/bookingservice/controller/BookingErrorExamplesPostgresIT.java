@@ -111,7 +111,7 @@ class BookingErrorExamplesPostgresIT extends BookingStockPostgresTestBase {
         // clock is a moment ahead of extend-hold's; the statements are real.
         Future<?> sweep = sweeper.submit(() -> new TransactionTemplate(txManager).executeWithoutResult(s -> {
             Booking locked = bookingRepository.lockByIdSkipLocked(hold.getId()).orElseThrow();
-            new StockLedger(categoryInventoryRepository).release(locked);
+            new StockLedger(categoryInventoryRepository).release(locked, false);
             sweepHasTheRow.countDown();
             awaitQuietly(sweepMayCommit);
             assertThat(bookingRepository.markExpired(hold.getId(), LocalDateTime.now(ZoneOffset.UTC)))

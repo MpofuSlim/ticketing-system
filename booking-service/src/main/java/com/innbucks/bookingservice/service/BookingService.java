@@ -327,6 +327,17 @@ public class BookingService {
             ticketSpecs.set(i, ticketSpecs.get(i).withAddOns(addOnsPerTicket.get(i)));
         }
 
+        // An event sold on a published seating plan (TIC-40): the plan and its
+        // map are read here, with no transaction open, and what the request
+        // names is checked against them. Empty for an event with no plan: a
+        // category booking, exactly as before.
+        com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan = null;
+        if (seatingSale != null) {
+            salePlan = seatingSale.forSale(request.getEventId(),
+                    ticketSpecs.stream().map(TicketSpec::want).toList(), categoryNames(categoryById))
+                    .orElse(null);
+        }
+
         // The total is NOT worked out here: a ticket's price can depend on how
         // many tickets a price tier has already sold, which is only exact once
         // the category's stock row is locked. persistBooking prices every
@@ -347,7 +358,7 @@ public class BookingService {
         ClaimInputs inputs = new ClaimInputs(userEmail, customerName, phoneNumber, request.getEventId(),
                 tenantUserUuid, qtyByCategory, categoryById, ticketSpecs,
                 PromoCodes.normalize(request.getPromoCode()), checked.acceptedTermsVersion(), answersPurgeAfter,
-                seller);
+                seller, salePlan);
 
         // === Write phase — the ONLY place a DB connection is held. ===
         return claimWithRetries(inputs);
@@ -363,7 +374,8 @@ public class BookingService {
                                UUID tenantUserUuid, Map<UUID, Integer> qtyByCategory,
                                Map<UUID, CategoryLookupDTO> categoryById, List<TicketSpec> ticketSpecs,
                                String promoCode, Integer termsVersion, LocalDateTime answersPurgeAfter,
-                               BoxOfficeSeller seller) {
+                               BoxOfficeSeller seller,
+                               com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan) {
     }
 
     /**
@@ -473,7 +485,8 @@ public class BookingService {
                 .answersPurgeAfter(inputs.answersPurgeAfter())
                 .build();
         return txTemplate.execute(status -> persistBooking(booking, inputs.qtyByCategory(),
-                inputs.categoryById(), inputs.ticketSpecs(), inputs.userEmail(), inputs.promoCode(), seller));
+                inputs.categoryById(), inputs.ticketSpecs(), inputs.userEmail(), inputs.promoCode(), seller,
+                inputs.salePlan()));
     }
 
     /** The SQLState that makes {@code ex} worth one retry (40P01 / 40001), else null. */
@@ -575,21 +588,27 @@ public class BookingService {
      */
     private record TicketSpec(UUID categoryId, String attendeeName, String attendeeEmail, String attendeePhone,
                               List<com.innbucks.bookingservice.dto.BookingAnswerDTO> answers,
-                              List<com.innbucks.bookingservice.dto.BookingAddOnDTO> addOns) {
+                              List<com.innbucks.bookingservice.dto.BookingAddOnDTO> addOns,
+                              String sectionCode) {
         static TicketSpec of(CreateBookingRequestDTO.SeatItemRequest item,
                              List<com.innbucks.bookingservice.dto.BookingAnswerDTO> answers) {
             CreateBookingRequestDTO.AttendeeRequest a = item.getAttendee();
+            String section = blankToNull(item.getSectionCode());
             if (a == null) {
-                return new TicketSpec(item.getCategoryId(), null, null, null, answers, List.of());
+                return new TicketSpec(item.getCategoryId(), null, null, null, answers, List.of(), section);
             }
             return new TicketSpec(item.getCategoryId(),
                     blankToNull(a.getFullName()), blankToNull(a.getEmail()), blankToNull(a.getPhoneNumber()),
-                    answers, List.of());
+                    answers, List.of(), section);
         }
 
         TicketSpec withAddOns(List<com.innbucks.bookingservice.dto.BookingAddOnDTO> chosen) {
             return new TicketSpec(categoryId, attendeeName, attendeeEmail, attendeePhone, answers,
-                    chosen == null ? List.of() : List.copyOf(chosen));
+                    chosen == null ? List.of() : List.copyOf(chosen), sectionCode);
+        }
+
+        com.innbucks.bookingservice.seating.SeatingSale.TicketWant want() {
+            return new com.innbucks.bookingservice.seating.SeatingSale.TicketWant(categoryId, sectionCode);
         }
 
         private static String blankToNull(String v) {
@@ -622,11 +641,16 @@ public class BookingService {
                                               List<TicketSpec> ticketSpecs,
                                               String userEmail,
                                               String promoCode,
-                                              BoxOfficeSeller seller) {
-        // An event sold by seating plan (TIC-36) sells no category tickets.
-        // The shared seating lock taken here holds until this booking commits,
-        // so a plan saved at the same moment waits for it and then sees it.
-        if (seatingPlans != null) {
+                                              BoxOfficeSeller seller,
+                                              com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan) {
+        // The event's seating lock, shared (TIC-36). It holds until this
+        // booking commits, so a plan saved at the same moment waits for it and
+        // then sees it; and the plan this booking was priced against must be
+        // the one still in force (TIC-40: 409 SEATING_PLAN_CHANGED otherwise,
+        // including a plan that appeared on a category event).
+        if (seatingSale != null) {
+            seatingSale.lockForBooking(booking.getEventId(), salePlan);
+        } else if (seatingPlans != null) {
             seatingPlans.requireNoPlanForBooking(booking.getEventId());
         }
 
@@ -637,6 +661,16 @@ public class BookingService {
             requireAgentRoom(seller, booking.getEventId(), ticketSpecs.size());
         }
 
+        // On a seating plan (TIC-40), the plan's places are the stock: each
+        // ticket gets a place under its ticket type's seating lock, and
+        // category_inventory is never used. Everything after this (tiers,
+        // promo codes, add-ons) counts under those locks exactly as it counts
+        // under the category rows below.
+        com.innbucks.bookingservice.seating.SeatingSale sale = seatingSale;
+        List<com.innbucks.bookingservice.seating.SeatingSale.Seat> seats = salePlan == null || sale == null ? null
+                : sale.hold(salePlan, ticketSpecs.stream().map(TicketSpec::want).toList(),
+                        categoryNames(categoryById));
+
         // Claim capacity atomically, per category, in THIS transaction. The
         // per-category counter — not a seat row — is the oversell guard now.
         // Seed the counter once per category (remaining = total_seats −
@@ -644,7 +678,7 @@ public class BookingService {
         // the row lock. A failed claim (sold out) throws, rolling back the
         // whole transaction and releasing any categories already claimed in
         // this same request — no manual compensation needed within a request.
-        for (Map.Entry<UUID, Integer> e : qtyByCategory.entrySet()) {
+        for (Map.Entry<UUID, Integer> e : (seats == null ? qtyByCategory : Map.<UUID, Integer>of()).entrySet()) {
             UUID categoryId = e.getKey();
             int qty = e.getValue();
             CategoryLookupDTO category = categoryById.get(categoryId);
@@ -752,11 +786,15 @@ public class BookingService {
             CategoryLookupDTO category = categoryById.get(spec.categoryId());
             PriceTierAllocator.TicketPrice price = ticketPrices.get(i);
             BigDecimal discount = discounts.get(i);
+            com.innbucks.bookingservice.seating.SeatingSale.Seat seat = seats == null ? null : seats.get(i);
             items.add(BookingItem.builder()
                     .booking(booking)
                     .seatId(UUID.randomUUID())
                     .categoryId(spec.categoryId())
-                    .rowLabel("GA")
+                    .rowLabel(seat == null ? "GA" : seat.rowLabel())
+                    .seatingBlockId(seat == null ? null : seat.blockId())
+                    .seatingSection(seat == null ? null : seat.sectionCode())
+                    .seatKey(seat == null ? null : seat.seatKey())
                     .seatNumber(ticketIndex++)
                     .categoryName(category.getName())
                     .priceAtBooking(discount == null ? price.price() : price.price().subtract(discount))
@@ -774,6 +812,9 @@ public class BookingService {
         bookingItemRepository.saveAllAndFlush(items);
         booking.setItems(items);
         bookingRepository.save(booking);
+        if (seats != null) {
+            sale.recordClaims(booking, items);
+        }
 
         List<UUID> ticketIds = items.stream().map(BookingItem::getSeatId).toList();
         eventPublisher.publishEvent(BookingDomainEvent.BookingCreated.of(booking, ticketIds));
@@ -1200,6 +1241,9 @@ public class BookingService {
                 .categoryId(item.getCategoryId())
                 .categoryName(item.getCategoryName())
                 .rowLabel(item.getRowLabel())
+                .seatKey(item.getSeatKey())
+                .seatSection(item.getSeatingSection())
+                .seatLabel(item.isSeated() ? item.placeText() : null)
                 .seatNumber(item.getSeatNumber())
                 // Read by organizers and staff only, never the holder.
                 .ticketNumber(TicketNumbers.forDisplay(item.getTicketNumber()))
@@ -1428,6 +1472,9 @@ public class BookingService {
                                 .categoryId(i.getCategoryId())
                                 .categoryName(i.getCategoryName())
                                 .rowLabel(i.getRowLabel())
+                .seatKey(i.getSeatKey())
+                .seatSection(i.getSeatingSection())
+                .seatLabel(i.isSeated() ? i.placeText() : null)
                                 .seatNumber(i.getSeatNumber())
                                 .priceAtBooking(i.getPriceAtBooking())
                                 .priceTierName(i.getPriceTierName())
@@ -1612,6 +1659,9 @@ public class BookingService {
                             .categoryId(i.getCategoryId())
                             .categoryName(i.getCategoryName())
                             .rowLabel(i.getRowLabel())
+                .seatKey(i.getSeatKey())
+                .seatSection(i.getSeatingSection())
+                .seatLabel(i.isSeated() ? i.placeText() : null)
                             .seatNumber(i.getSeatNumber())
                             .priceAtBooking(i.getPriceAtBooking())
                             .priceTierName(i.getPriceTierName())
@@ -1692,7 +1742,7 @@ public class BookingService {
         // booking can only transition PENDING -> CANCELLED here (the guards
         // above reject an already-CANCELLED booking, read under the row lock),
         // so no double-release.
-        stockLedger.release(booking);
+        stockLedger.release(booking, false);
 
         eventPublisher.publishEvent(BookingDomainEvent.BookingCancelled.of(booking));
 
@@ -1818,7 +1868,7 @@ public class BookingService {
             }
             Hibernate.initialize(booking.getItems());
             if (!booking.isAvailabilityReleased()) {
-                stockLedger.release(booking);
+                stockLedger.release(booking, true);
                 booking.setAvailabilityReleased(true);
             }
             booking.setStatus(Booking.BookingStatus.CANCELLED);
@@ -1905,7 +1955,7 @@ public class BookingService {
             }
             Hibernate.initialize(booking.getItems());
             if (!booking.isAvailabilityReleased()) {
-                stockLedger.release(booking);
+                stockLedger.release(booking, true);
                 booking.setAvailabilityReleased(true);
             }
             booking.setStatus(Booking.BookingStatus.CANCELLED);
@@ -2331,6 +2381,30 @@ public class BookingService {
         this.seatingPlans = seatingPlans;
     }
 
+    private com.innbucks.bookingservice.seating.SeatingSale seatingSale;
+
+    /**
+     * Seat sales (TIC-40): a booking on an event with a published seating
+     * plan takes its places from the plan, and a seated booking's confirm,
+     * release and resurrect move its seats. Absent in hand-built tests, where
+     * no event has a plan.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSeatingSale(com.innbucks.bookingservice.seating.SeatingSale seatingSale) {
+        this.seatingSale = seatingSale;
+        stockLedger.useSeating(seatingSale);
+    }
+
+    private static Map<UUID, String> categoryNames(Map<UUID, CategoryLookupDTO> categoryById) {
+        Map<UUID, String> names = new HashMap<>();
+        categoryById.forEach((id, c) -> {
+            if (c != null && c.getName() != null) {
+                names.put(id, c.getName());
+            }
+        });
+        return names;
+    }
+
     /** Refunds owed (V37, TIC-58); absent in hand-built tests, where no event is ever cancelled. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setRefundRecorder(com.innbucks.bookingservice.refund.RefundRecorder refundRecorder) {
@@ -2419,7 +2493,13 @@ public class BookingService {
                     bookingId, booking.getStatus(), booking.getCancelReason());
             throw new BookingConflictException(NOT_CONFIRMABLE_MESSAGE);
         }
-        for (Map.Entry<UUID, Integer> tickets : resurrection.ticketsByCategory().entrySet()) {
+        SortedMap<UUID, Integer> categoryTickets = StockLedger.byCategory();
+        for (BookingItem item : booking.getItems()) {
+            if (!item.isSeated()) {
+                categoryTickets.merge(item.getCategoryId(), 1, Integer::sum);
+            }
+        }
+        for (Map.Entry<UUID, Integer> tickets : categoryTickets.entrySet()) {
             // The counter row exists: this booking's own claim created or used
             // it, and rows are never deleted. A missing one claims nothing and
             // is refused, never seeded.
@@ -2429,6 +2509,15 @@ public class BookingService {
                 // Rolls back every claim made above for this booking.
                 throw new BookingConflictException(NOT_CONFIRMABLE_MESSAGE);
             }
+        }
+        // Seats and count places (TIC-40) come back the same way: every seat
+        // still free and still on the plan, every count block with room, or
+        // nothing is taken and the confirm is refused.
+        if (booking.getItems().stream().anyMatch(BookingItem::isSeated)
+                && (seatingSale == null || !seatingSale.reclaimSold(booking))) {
+            log.warn("Resurrect refused, the booking's seats are no longer free bookingId={} reason={}",
+                    bookingId, resurrection.reason());
+            throw new BookingConflictException(NOT_CONFIRMABLE_MESSAGE);
         }
         // CONFIRMED with its reason cleared: the row reads as if the payment
         // had landed in time. The V5 trigger (sync_booking_items_is_active)
@@ -2452,6 +2541,9 @@ public class BookingService {
      * transaction, under the row lock the caller holds.
      */
     private BookingResponseDTO markConfirmed(Booking booking, ConfirmBookingRequestDTO confirmRequest) {
+        // A held seated booking's places become sold (TIC-40); a resurrected
+        // one took them back as sold already.
+        boolean wasHeld = booking.getStatus() == Booking.BookingStatus.PENDING;
         // Default to pure-cash if the caller didn't pass a payload. This
         // preserves the legacy contract where PATCH /confirm has no body.
         BigDecimal pointsToUse = confirmRequest == null || confirmRequest.getPointsToUse() == null
@@ -2468,6 +2560,12 @@ public class BookingService {
         booking.setStatus(Booking.BookingStatus.CONFIRMED);
         booking.setExpiresAt(null); // paid — hold no longer applicable
         bookingRepository.save(booking);
+
+        // Seats (TIC-40): taken after the booking row, before the number
+        // series rows, like the counter rows on a resurrect.
+        if (wasHeld && seatingSale != null) {
+            seatingSale.confirmHeld(booking);
+        }
 
         // Assigned numbers (V34) are given here, at payment, under the booking
         // row's lock this method's callers hold: the series rows are taken

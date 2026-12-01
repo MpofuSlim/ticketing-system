@@ -272,6 +272,15 @@ public class BookingController {
                                     """),
                             @ExampleObject(name = "Promo code would make a ticket free", value = """
                                     { "code": "400 BAD_REQUEST", "message": "This promo code takes off more than a ticket costs.", "data": { "errorCode": "PROMO_CODE_TOO_LARGE" } }
+                                    """),
+                            @ExampleObject(name = "Seating plan: this ticket type isn't on the plan (NOT_ON_SEATING_PLAN)", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "\"Balcony\" isn't sold on this event's seating plan. Please choose another ticket type.", "data": { "errorCode": "NOT_ON_SEATING_PLAN", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11" } }
+                                    """),
+                            @ExampleObject(name = "Seating plan: the section doesn't sell this ticket type (SECTION_NOT_ON_SALE)", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "Section F doesn't sell \"General\" tickets. Please choose another section, or leave it out.", "data": { "errorCode": "SECTION_NOT_ON_SALE", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11", "sectionCode": "F" } }
+                                    """),
+                            @ExampleObject(name = "A section on an event with no seating plan (SECTION_NOT_ON_SALE)", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "This event isn't sold by section. Leave the section out.", "data": { "errorCode": "SECTION_NOT_ON_SALE" } }
                                     """)
                     })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -282,7 +291,12 @@ public class BookingController {
                             + "open; the message says it in words), SALES_CLOSED (data.salesEndDateTime is when "
                             + "sales closed), SALES_PAUSED (the organizer or InnBucks paused sales for now) or EVENT_ENDED; or the event's terms changed after checkout opened: "
                             + "TERMS_CHANGED (data.termsVersion is the new version; show the terms again); or an add-on "
-                            + "has reached its limit: ADD_ON_SOLD_OUT (data.addOnId, data.remaining).",
+                            + "has reached its limit: ADD_ON_SOLD_OUT (data.addOnId, data.remaining). On an event sold "
+                            + "on a seating plan (TIC-40): not enough places left for a ticket type "
+                            + "(TICKET_TYPE_SOLD_OUT) or in the section asked for (SECTION_SOLD_OUT), both with "
+                            + "data.categoryId (and data.sectionCode); the plan is still a draft "
+                            + "(SEATING_PLAN_NOT_PUBLISHED); or the plan changed while the booking was made "
+                            + "(SEATING_PLAN_CHANGED: send the same request again).",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Sales have not opened yet (SALES_NOT_STARTED)",
                                     value = EXAMPLE_SALES_NOT_STARTED),
@@ -295,6 +309,18 @@ public class BookingController {
                                     value = EXAMPLE_ADD_ON_SOLD_OUT),
                             @ExampleObject(name = "Sold out", value = """
                             { "code": "409 CONFLICT", "message": "Not enough tickets left in \\"VIP\\". Please choose fewer tickets or a different category.", "data": null }
+                            """),
+                            @ExampleObject(name = "Seating plan: not enough places of a ticket type (TICKET_TYPE_SOLD_OUT)", value = """
+                            { "code": "409 CONFLICT", "message": "Not enough \"General\" tickets left. Please choose fewer tickets or a different ticket type.", "data": { "errorCode": "TICKET_TYPE_SOLD_OUT", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11" } }
+                            """),
+                            @ExampleObject(name = "Seating plan: not enough places in the section (SECTION_SOLD_OUT)", value = """
+                            { "code": "409 CONFLICT", "message": "Not enough \"General\" tickets left in section N1. Please choose fewer tickets or another section.", "data": { "errorCode": "SECTION_SOLD_OUT", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11", "sectionCode": "N1" } }
+                            """),
+                            @ExampleObject(name = "Seating plan still a draft (SEATING_PLAN_NOT_PUBLISHED)", value = """
+                            { "code": "409 CONFLICT", "message": "Tickets for this event go on sale once its seating plan is published. Please check back soon.", "data": { "errorCode": "SEATING_PLAN_NOT_PUBLISHED" } }
+                            """),
+                            @ExampleObject(name = "Seating plan changed meanwhile (SEATING_PLAN_CHANGED)", value = """
+                            { "code": "409 CONFLICT", "message": "The seating plan for this event changed just now. Please try again.", "data": { "errorCode": "SEATING_PLAN_CHANGED" } }
                             """),
                             @ExampleObject(name = "Promo code used up", value = """
                             { "code": "409 CONFLICT", "message": "This promo code has been used up.", "data": { "errorCode": "PROMO_CODE_USED_UP" } }
