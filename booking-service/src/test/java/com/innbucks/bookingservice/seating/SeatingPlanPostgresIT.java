@@ -418,4 +418,35 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.outcome").value("COPIED"));
     }
+
+    @Test
+    void theCategorySeatingCall_answersPlacesAndTakenPerTicketType_andLeavesOtherTypesOut() throws Exception {
+        UUID notOnAPlan = UUID.randomUUID();
+        String url = "/bookings/internal/categories/seating?categoryIds=" + floor + "," + general + "," + vip
+                + "," + notOnAPlan;
+        mvc.perform(get(url)).andExpect(status().isUnauthorized());
+
+        SeatingPlanService.PlanView view = save(null, plan(400));
+        Map<String, UUID> blockIds = new java.util.HashMap<>();
+        jdbc.queryForList("SELECT id, section_code FROM seating_plan_blocks WHERE plan_id = ?", view.plan().getId())
+                .forEach(r -> blockIds.put((String) r.get("section_code"), (UUID) r.get("id")));
+        claim(eventId, blockIds.get("N1"), "N1:A:1");
+        claim(eventId, blockIds.get("N1"), "N1:A:2");
+        claim(eventId, blockIds.get("VIP"), "VIP:T1");
+        jdbc.update("UPDATE seating_count_stock SET sold = 30, held = 5 WHERE block_id = ?", blockIds.get("F"));
+
+        mvc.perform(get(url).header("X-Internal-Token", internalToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(3))
+                .andExpect(jsonPath("$.data[?(@.categoryId=='%s')].places".formatted(floor)).value(400))
+                .andExpect(jsonPath("$.data[?(@.categoryId=='%s')].taken".formatted(floor)).value(35))
+                .andExpect(jsonPath("$.data[?(@.categoryId=='%s')].places".formatted(general)).value(9))
+                .andExpect(jsonPath("$.data[?(@.categoryId=='%s')].taken".formatted(general)).value(2))
+                .andExpect(jsonPath("$.data[?(@.categoryId=='%s')].places".formatted(vip)).value(2))
+                .andExpect(jsonPath("$.data[?(@.categoryId=='%s')].taken".formatted(vip)).value(1))
+                .andExpect(jsonPath("$.data[?(@.categoryId=='%s')]".formatted(notOnAPlan)).isEmpty());
+        mvc.perform(get("/bookings/internal/categories/seating").header("X-Internal-Token", internalToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+    }
 }

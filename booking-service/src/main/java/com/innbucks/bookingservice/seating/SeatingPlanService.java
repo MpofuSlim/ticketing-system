@@ -126,6 +126,29 @@ public class SeatingPlanService {
     }
 
     /**
+     * For each ticket type a seating plan sells: its places, and how many are
+     * taken (seats and units held, sold or kept off sale, plus count places
+     * sold or held). A ticket type no plan sells is absent. seat-service reads
+     * it so its category counts follow the plan (TIC-38).
+     */
+    @Transactional(readOnly = true)
+    public List<SeatingPlanDtos.CategorySeating> seatingByCategory(java.util.Collection<UUID> categoryIds) {
+        Set<UUID> ids = categoryIds == null ? Set.of() : categoryIds.stream()
+                .filter(java.util.Objects::nonNull).collect(Collectors.toCollection(HashSet::new));
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, Long> taken = new HashMap<>();
+        blocks.claimsByCategory(ids).forEach(c -> taken.merge(c.categoryId(), c.value(), Long::sum));
+        blocks.countStockByCategory(ids).forEach(c -> taken.merge(c.categoryId(), c.value(), Long::sum));
+        return blocks.placesByCategory(ids).stream()
+                .map(p -> new SeatingPlanDtos.CategorySeating(p.categoryId(), p.value(),
+                        Math.min(p.value(), taken.getOrDefault(p.categoryId(), 0L))))
+                .sorted(Comparator.comparing(SeatingPlanDtos.CategorySeating::categoryId))
+                .toList();
+    }
+
+    /**
      * Refuses a category booking on an event that sells by seating plan (409
      * {@value #SEATED_EVENT}). Called inside booking creation's transaction, so
      * the shared lock it takes holds until that booking commits.

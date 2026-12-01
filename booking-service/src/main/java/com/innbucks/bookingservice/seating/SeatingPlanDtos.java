@@ -122,6 +122,9 @@ public final class SeatingPlanDtos {
     /** booking-service's answer to event-service: how many places an event's plan sells. */
     public record PlacesView(UUID eventId, boolean hasPlan, Integer places) { }
 
+    /** One ticket type a seating plan sells: its places and how many are taken (TIC-38). */
+    public record CategorySeating(UUID categoryId, long places, long taken) { }
+
     public record CopyBody(UUID templateEventId, UUID dateEventId, Map<UUID, UUID> categoryIds) { }
 
     public record CopyView(SeatingPlanService.CopyOutcome outcome) { }

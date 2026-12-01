@@ -65,6 +65,7 @@ class SeatCategoryServiceCachingTest {
         when(catRepo.findById(vip.getId())).thenReturn(Optional.of(vip));
         when(seatRepo.countSections(anyCollection())).thenAnswer(inv -> sectionsFor(inv.getArgument(0)));
         when(bookings.fetchActiveCountsByCategories(anyCollection())).thenReturn(Optional.of(Map.of()));
+        when(bookings.fetchSeatingByCategories(anyCollection())).thenReturn(Optional.of(Map.of()));
     }
 
     private SeatCategory category(UUID id, String name, int total, int storedAvailable) {

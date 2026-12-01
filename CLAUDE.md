@@ -5035,6 +5035,57 @@ Owner's go (2026-12-01): "your recommended approach".
   `BookingServiceExtendHoldTest`, `PriceTierReminderServiceTest` and
   `BookingErrorExamplesPostgresIT`.
 
+## Ticket types on a seating plan count the plan (seat-service, booking-service, TIC-38)
+
+**A ticket type (seat category) that a seating plan sells shows the plan's
+places, not the number typed when it was created.** That holds everywhere
+seat-service counts seats: the listing, `GET /seat-categories/by-events` (so
+event-service's `priceFrom` and `soldOut` follow), the edit answers and
+analytics. Existing apps keep working with no change. Owner's go (2026-12-01).
+
+- **booking-service answers** `GET /bookings/internal/categories/seating?categoryIds=`
+  (`SeatingCategoryInternalController`, internal trio: token in the controller,
+  the `/bookings/internal/**` GET permitAll, gateway `booking-internal-deny`;
+  not behind the seating switch). It returns `{categoryId, places, taken}` for
+  each ticket type a plan sells, and a type no plan sells is absent.
+  - `places` is the sum of its blocks' `place_count`.
+  - `taken` is its `seating_claims` rows (HELD, SOLD, BLOCKED) plus its count
+    stock `sold + held`, capped at `places`.
+  - Three grouped queries (`SeatingPlanBlockRepository`), never one per
+    category. At most 1000 ids (400).
+- **seat-service:** `availableSeats` = places − taken for a type on a plan;
+  every other type is unchanged (`liveAvailableSeats`). Analytics also sets
+  `totalSeats`, the seat counts, and potential and projected revenue from the
+  plan (`SeatCategoryAnalyticsService.followPlan`). The plan question is asked
+  after the read transaction, beside the active counts.
+- **No answer = as before.** If booking-service can't answer the plan question,
+  every type counts as it always did (active counts, else the stored mirror).
+  Display only: a booking claims its own stock.
+- **Deleting a type a plan sells is refused**: 409, `data.errorCode`
+  `CATEGORY_ON_SEATING_PLAN`, "'VIP' is sold on the event's seating plan.
+  Remove it from the seating plan first." (`requireNotOnSeatingPlan`, after the
+  active-bookings check). It fails closed: no answer is a 503. It is a second
+  remote call inside `deleteCategory`'s transaction, which already held one on
+  purpose (see "No remote call while a transaction is open").
+  `ConflictException` now takes an optional error code, rendered as
+  `data.errorCode`; without one, `data` stays null as before.
+- **Not done, deliberately:**
+  - hiding exact counts on `/seat-categories` for plan events (a platform-wide
+    decision);
+  - reworking `totalSeats` entry for plan events;
+  - booking a plan event by category (refused `SEATED_EVENT`; best-available is
+    TIC-40).
+  - The internal `GET /seat-categories/{id}` that booking-service reads still
+    carries the typed `totalSeats`: booking never sells a plan type by
+    category.
+- **Deploy order:** booking-service, then seat-service. No migration. A
+  seat-service ahead of booking-service gets a 404 on the plan question:
+  listings count as before, and a category delete is a 503 until
+  booking-service is updated.
+- Pinned by `SeatingPlanPostgresIT` (the endpoint and the counts),
+  `SeatingPlanServiceTest`, `SeatCategoryServiceTest`,
+  `SeatCategoryAnalyticsServiceTest` and `GlobalExceptionHandlerTest`.
+
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 
 **An organizer can set `salesStartDateTime` on an event: the event is listed

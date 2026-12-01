@@ -11,7 +11,20 @@ package com.innbucks.seatservice.exception;
  * first (refetch, pick a different seat, restart the lock flow).
  */
 public class ConflictException extends RuntimeException {
+
+    /** A machine-readable reason, rendered as {@code data.errorCode}; null for none. */
+    private final String errorCode;
+
     public ConflictException(String message) {
+        this(message, null);
+    }
+
+    public ConflictException(String message, String errorCode) {
         super(message);
+        this.errorCode = errorCode;
+    }
+
+    public String getErrorCode() {
+        return errorCode;
     }
 }

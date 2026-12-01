@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -43,6 +44,9 @@ import java.util.stream.Collectors;
 @Service
 @Slf4j
 public class SeatCategoryService {
+
+    /** 409 code: the category is sold on a seating plan, so it can't be deleted (TIC-38). */
+    public static final String ON_SEATING_PLAN = "CATEGORY_ON_SEATING_PLAN";
 
     // Aggregate cap on top of the DTO's per-section @Max + sections @Size.
     // A request that passes bean validation can still ask for 100 sections ×
@@ -588,11 +592,12 @@ public class SeatCategoryService {
         Map<UUID, Long> counts = bookingServiceClient
                 .fetchActiveCountsByCategories(List.of(categoryId))
                 .orElse(null);
+        Map<UUID, BookingServiceClient.PlanSeating> plan = planSeating(List.of(categoryId));
         SeatCategory category = edited.category();
         Map<UUID, CategoryPricing.Sold> sold = soldByTier(categoryId, tierSoldCounts(
                 Map.of(categoryId, tierTermsOf(edited.tiers()))));
         // After the commit, like the counts above: no transaction is open.
-        return withAddOns(toCreateResponseDTO(category, edited.sections(), liveAvailableSeats(category, counts),
+        return withAddOns(toCreateResponseDTO(category, edited.sections(), liveAvailableSeats(category, counts, plan),
                 edited.tiers(), sold));
     }
 
@@ -1108,6 +1113,7 @@ public class SeatCategoryService {
             mirror = known;
         }
         Map<UUID, Integer> mirrorNow = mirror;
+        Map<UUID, BookingServiceClient.PlanSeating> plan = planSeating(categoryIds);
 
         // The price in force is worked out for THIS request, not when the
         // layout was cached, so a tier closes on time on every replica. Tier
@@ -1119,9 +1125,24 @@ public class SeatCategoryService {
         LocalDateTime now = nowUtc();
         return categories.stream()
                 .map(category -> category.toDto(liveAvailableSeats(
-                        category.id(), category.totalSeats(), mirrorNow.get(category.id()), counts),
+                        category.id(), category.totalSeats(), mirrorNow.get(category.id()), counts, plan),
                         soldByTier(category.id(), soldCounts), now))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * The categories among {@code categoryIds} that a seating plan sells, with
+     * their places and what is taken (TIC-38). Empty when booking-service
+     * can't say: each category then counts as it always did. Display only;
+     * the delete guard asks for itself and fails closed.
+     */
+    private Map<UUID, BookingServiceClient.PlanSeating> planSeating(List<UUID> categoryIds) {
+        if (categoryIds.isEmpty()) {
+            return Map.of();
+        }
+        Optional<Map<UUID, BookingServiceClient.PlanSeating>> seating =
+                bookingServiceClient.fetchSeatingByCategories(categoryIds);
+        return seating == null ? Map.of() : seating.orElse(Map.of());
     }
 
     /** The stored availableSeats mirror, read now — the degraded path only. */
@@ -1218,6 +1239,7 @@ public class SeatCategoryService {
             requireEventOwnership(category.getEventId(), callerOrganizerUuid, requesterEmail, authHeader);
         }
         requireNoActiveBookings(category);
+        requireNotOnSeatingPlan(category);
         category.setDeleted(true);
         categoryRepository.save(category);
         layoutCache.evict(category.getEventId());
@@ -1273,6 +1295,32 @@ public class SeatCategoryService {
                     "'" + category.getName() + "' has " + active + " active booking"
                             + (active == 1 ? "" : "s") + " and cannot be deleted. "
                             + "Cancel or refund them first.");
+        }
+    }
+
+    /**
+     * Refuses to delete a category a seating plan sells (409
+     * {@value #ON_SEATING_PLAN}, TIC-38). Its blocks name it; deleting it
+     * would leave the plan selling places for a ticket type the event no
+     * longer lists, and the plan could not be published again. Fails closed
+     * like the booking check above: no answer is a 503, never a pass.
+     */
+    private void requireNotOnSeatingPlan(SeatCategory category) {
+        UUID categoryId = category.getId();
+        Optional<Map<UUID, BookingServiceClient.PlanSeating>> answer =
+                bookingServiceClient.fetchSeatingByCategories(List.of(categoryId));
+        Map<UUID, BookingServiceClient.PlanSeating> seating = answer == null ? null : answer.orElse(null);
+        if (seating == null) {
+            log.warn("Category delete refused, seating plan check unavailable categoryId={} eventId={}",
+                    categoryId, category.getEventId());
+            throw new ServiceUnavailableException(
+                    "Cannot verify whether this category is on a seating plan right now. Please try again shortly.");
+        }
+        if (seating.containsKey(categoryId)) {
+            log.warn("Category delete refused, on a seating plan categoryId={} eventId={}",
+                    categoryId, category.getEventId());
+            throw new ConflictException("'" + category.getName() + "' is sold on the event's seating plan. "
+                    + "Remove it from the seating plan first.", ON_SEATING_PLAN);
         }
     }
 
@@ -1452,12 +1500,24 @@ public class SeatCategoryService {
      * booking-service is down. A category absent from a non-null {@code counts}
      * map has zero active bookings, so it reads as full capacity.
      */
-    private int liveAvailableSeats(SeatCategory category, Map<UUID, Long> counts) {
-        return liveAvailableSeats(category.getId(), category.getTotalSeats(), category.getAvailableSeats(), counts);
+    private int liveAvailableSeats(SeatCategory category, Map<UUID, Long> counts,
+                                   Map<UUID, BookingServiceClient.PlanSeating> plan) {
+        return liveAvailableSeats(category.getId(), category.getTotalSeats(), category.getAvailableSeats(), counts,
+                plan);
     }
 
+    /**
+     * A category sold on a seating plan (TIC-38) shows what is left on the
+     * plan: its places minus those held, sold or kept off sale. The plan, not
+     * the number typed when the category was created, is what sells there.
+     */
     private static int liveAvailableSeats(UUID categoryId, Integer totalSeats, Integer storedAvailable,
-                                          Map<UUID, Long> counts) {
+                                          Map<UUID, Long> counts,
+                                          Map<UUID, BookingServiceClient.PlanSeating> plan) {
+        BookingServiceClient.PlanSeating seating = plan.get(categoryId);
+        if (seating != null) {
+            return (int) Math.min(Integer.MAX_VALUE, seating.left());
+        }
         int total = totalSeats == null ? 0 : totalSeats;
         if (counts == null) {
             return storedAvailable == null ? total : storedAvailable;

@@ -220,6 +220,60 @@ public class BookingServiceClient {
         }
     }
 
+    /**
+     * For each category a seating plan sells, its places and how many are
+     * taken (booking-service's {@code GET /bookings/internal/categories/seating},
+     * TIC-38). A category no plan sells is absent from the map. Empty on any
+     * failure, like the active counts: the listing then falls back to the
+     * stored mirror, and the delete guard refuses (503).
+     */
+    public Optional<Map<UUID, PlanSeating>> fetchSeatingByCategories(Collection<UUID> categoryIds) {
+        if (categoryIds == null || categoryIds.isEmpty()) {
+            return Optional.of(Map.of());
+        }
+        try {
+            String body = restClient.get()
+                    .uri(uriBuilder -> {
+                        uriBuilder.path("/bookings/internal/categories/seating");
+                        for (UUID id : categoryIds) {
+                            uriBuilder.queryParam("categoryIds", id.toString());
+                        }
+                        return uriBuilder.build();
+                    })
+                    .header("X-Internal-Token", internalToken)
+                    .retrieve()
+                    .body(String.class);
+            if (body == null) {
+                return Optional.empty();
+            }
+            ApiResult<List<PlanSeating>> envelope = objectMapper.readValue(body,
+                    new TypeReference<ApiResult<List<PlanSeating>>>() {});
+            if (envelope.getData() == null) {
+                return Optional.empty();
+            }
+            Map<UUID, PlanSeating> seating = new HashMap<>();
+            for (PlanSeating row : envelope.getData()) {
+                if (row.categoryId() != null) {
+                    seating.put(row.categoryId(), row);
+                }
+            }
+            return Optional.of(seating);
+        } catch (Exception e) {
+            log.warn("booking-service seating counts unavailable categoryIds={} cause={}", categoryIds, e.toString());
+            return Optional.empty();
+        }
+    }
+
+    /** One category a seating plan sells: its places and how many are taken. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record PlanSeating(UUID categoryId, long places, long taken) {
+
+        /** Places still on sale, never below zero. */
+        public long left() {
+            return Math.max(0L, places - taken);
+        }
+    }
+
     public Optional<List<CategoryBookingDTO>> fetchBookingsByCategory(UUID categoryId, String authHeader) {
         return fetch("/bookings/by-category/" + categoryId, authHeader, "categoryId=" + categoryId);
     }

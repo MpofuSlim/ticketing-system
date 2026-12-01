@@ -459,4 +459,22 @@ class SeatingPlanServiceTest {
 
         assertThat(problems.get("categories[" + vip + "]")).startsWith("VIP Tables has no places on the map");
     }
+
+    @Test
+    void categorySeating_addsClaimsAndCountStock_capsTakenAtPlaces_andAsksNothingForNoIds() {
+        when(blocks.placesByCategory(org.mockito.ArgumentMatchers.anyCollection())).thenReturn(List.of(
+                new CategoryCount(floor, 400L), new CategoryCount(vip, 2L), new CategoryCount(general, 9L)));
+        when(blocks.claimsByCategory(org.mockito.ArgumentMatchers.anyCollection())).thenReturn(List.of(
+                new CategoryCount(vip, 3L), new CategoryCount(general, 2L)));
+        when(blocks.countStockByCategory(org.mockito.ArgumentMatchers.anyCollection())).thenReturn(List.of(
+                new CategoryCount(floor, 35L), new CategoryCount(general, null)));
+
+        assertThat(service.seatingByCategory(List.of(floor, vip, general, UUID.randomUUID())))
+                .extracting(c -> c.categoryId() + ":" + c.places() + ":" + c.taken())
+                .containsExactlyInAnyOrder(floor + ":400:35", vip + ":2:2", general + ":9:2");
+
+        assertThat(service.seatingByCategory(List.of())).isEmpty();
+        assertThat(service.seatingByCategory(null)).isEmpty();
+        verify(blocks, org.mockito.Mockito.times(1)).placesByCategory(org.mockito.ArgumentMatchers.anyCollection());
+    }
 }

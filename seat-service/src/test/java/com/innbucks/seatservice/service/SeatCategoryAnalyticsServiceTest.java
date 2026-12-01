@@ -13,6 +13,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -322,6 +323,48 @@ class SeatCategoryAnalyticsServiceTest {
         assertEquals(8, vip.getSeatStatusCounts().getAvailable());
         assertEquals(2, vip.getSeatStatusCounts().getBooked());
         assertNotNull(result.getFetchedAt());
+    }
+
+    @Test
+    void aCategoryOnASeatingPlan_countsThePlansPlaces_inTheBlockAndTheTotals() {
+        // TIC-38: the plan sells 300 places for VIP (42 taken), whatever was typed
+        // at creation (10). The total, what is left, potential and projected
+        // revenue all follow the plan.
+        SeatCategoryRepository categoryRepo = mock(SeatCategoryRepository.class);
+        BookingServiceClient bookingClient = mock(BookingServiceClient.class);
+        when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
+                category(CATEGORY_VIP, "VIP", 10, 10, BigDecimal.TEN)));
+        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of()));
+        when(bookingClient.fetchSeatingByCategories(List.of(CATEGORY_VIP))).thenReturn(Optional.of(Map.of(
+                CATEGORY_VIP, new BookingServiceClient.PlanSeating(CATEGORY_VIP, 300, 42))));
+
+        EventAnalyticsDTO result = newService(categoryRepo, mock(SeatRepository.class), bookingClient)
+                .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, null);
+
+        EventAnalyticsDTO.CategoryAnalytics vip = result.getCategories().get(0);
+        assertEquals(300, vip.getCategory().getTotalSeats());
+        assertEquals(300, vip.getSeatStatusCounts().getTotal());
+        assertEquals(258, vip.getSeatStatusCounts().getAvailable());
+        assertEquals(0, new BigDecimal("3000").compareTo(vip.getBookings().getPotentialRevenue()));
+        assertEquals(0, new BigDecimal("2580").compareTo(vip.getBookings().getProjectedRevenue()));
+        assertEquals(300, result.getTotals().getTotalSeats());
+        assertEquals(258, result.getTotals().getAvailableSeats());
+    }
+
+    @Test
+    void withNoSeatingAnswer_everyCategoryKeepsItsOwnCount() {
+        SeatCategoryRepository categoryRepo = mock(SeatCategoryRepository.class);
+        BookingServiceClient bookingClient = mock(BookingServiceClient.class);
+        when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
+                category(CATEGORY_VIP, "VIP", 10, 10, BigDecimal.TEN)));
+        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of()));
+        when(bookingClient.fetchSeatingByCategories(any())).thenReturn(Optional.empty());
+
+        EventAnalyticsDTO result = newService(categoryRepo, mock(SeatRepository.class), bookingClient)
+                .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, null);
+
+        assertEquals(10, result.getCategories().get(0).getSeatStatusCounts().getTotal());
+        assertEquals(10, result.getCategories().get(0).getCategory().getTotalSeats());
     }
 
     // --- projected revenue at the tier prices ---

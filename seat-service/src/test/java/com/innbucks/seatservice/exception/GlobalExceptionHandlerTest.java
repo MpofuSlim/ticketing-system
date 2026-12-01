@@ -57,11 +57,21 @@ class GlobalExceptionHandlerTest {
 
     @Test
     void handleConflict_returns409WithMessage() {
-        ResponseEntity<ApiResult<Void>> resp = handler.handleConflict(
+        ResponseEntity<ApiResult<Object>> resp = handler.handleConflict(
                 new ConflictException("Seat A1 is not available"));
         assertEquals(HttpStatus.CONFLICT, resp.getStatusCode());
         assertNotNull(resp.getBody());
         assertEquals("Seat A1 is not available", resp.getBody().getMessage());
+        assertEquals(null, resp.getBody().getData());
+    }
+
+    @Test
+    void handleConflict_withACode_putsItInData() {
+        ResponseEntity<ApiResult<Object>> resp = handler.handleConflict(
+                new ConflictException("'VIP' is sold on the event's seating plan.", "CATEGORY_ON_SEATING_PLAN"));
+        assertEquals(HttpStatus.CONFLICT, resp.getStatusCode());
+        assertEquals("409 CONFLICT", resp.getBody().getCode());
+        assertEquals(java.util.Map.of("errorCode", "CATEGORY_ON_SEATING_PLAN"), resp.getBody().getData());
     }
 
     @Test
