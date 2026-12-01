@@ -358,7 +358,7 @@ public class SeatingPlanService {
         }
         markPublished(plan, actor);
         plans.saveAndFlush(plan);
-        log.info("Seating plan published eventId={} planId={}", eventId, plan.getId());
+        log.info("Seating plan published with its series eventId={} planId={}", eventId, plan.getId());
         return PublishOutcome.PUBLISHED;
     }
 
