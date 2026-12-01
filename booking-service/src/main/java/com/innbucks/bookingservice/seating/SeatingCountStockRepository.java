@@ -34,4 +34,34 @@ public interface SeatingCountStockRepository extends JpaRepository<SeatingCountS
     @Query(value = "SELECT COALESCE(SUM(sold + held), 0) FROM seating_count_stock WHERE event_id = :eventId",
             nativeQuery = true)
     long takenOnEvent(@Param("eventId") UUID eventId);
+
+    /** Holds places on a count block for a booking being paid; 0 rows when they no longer fit (TIC-40). */
+    @Modifying
+    @Query(value = "UPDATE seating_count_stock SET held = held + :n "
+            + "WHERE block_id = :blockId AND sold + held + :n <= capacity", nativeQuery = true)
+    int hold(@Param("blockId") UUID blockId, @Param("n") int n);
+
+    /** Sells places outright (a resurrect: already paid); 0 rows when they no longer fit. */
+    @Modifying
+    @Query(value = "UPDATE seating_count_stock SET sold = sold + :n "
+            + "WHERE block_id = :blockId AND sold + held + :n <= capacity", nativeQuery = true)
+    int sell(@Param("blockId") UUID blockId, @Param("n") int n);
+
+    /** Held places become sold: the booking was paid. */
+    @Modifying
+    @Query(value = "UPDATE seating_count_stock SET held = held - :n, sold = sold + :n "
+            + "WHERE block_id = :blockId AND held >= :n", nativeQuery = true)
+    int sellHeld(@Param("blockId") UUID blockId, @Param("n") int n);
+
+    /** Held places go back on sale. */
+    @Modifying
+    @Query(value = "UPDATE seating_count_stock SET held = held - :n WHERE block_id = :blockId AND held >= :n",
+            nativeQuery = true)
+    int releaseHeld(@Param("blockId") UUID blockId, @Param("n") int n);
+
+    /** Sold places go back on sale. */
+    @Modifying
+    @Query(value = "UPDATE seating_count_stock SET sold = sold - :n WHERE block_id = :blockId AND sold >= :n",
+            nativeQuery = true)
+    int releaseSold(@Param("blockId") UUID blockId, @Param("n") int n);
 }

@@ -4947,8 +4947,9 @@ until next year); `BOOKINGS_SEATING_ENABLED=false` makes every one a 404.
   (`SeatingPlanService.requireNoPlanForBooking`, two statements per booking),
   and every plan save, copy and apply takes it EXCLUSIVE before reading the
   plan. So a first plan waits for bookings in flight and then sees them (409
-  `EVENT_HAS_BOOKINGS`), and a booking made after a plan sees it (409
-  `SEATED_EVENT`, "This event is sold by seat."; selling seats is TIC-40). Lock
+  `EVENT_HAS_BOOKINGS`), and a booking made after a plan sees it (since TIC-40
+  it sells on the plan, or is 409 `SEATING_PLAN_CHANGED` when the plan
+  appeared mid-request; see "Booking on a seating plan"). Lock
   order: seating lock, then everything a booking took before. The bookings
   that block a plan include a CANCELLED one whose payment may still land
   (`payment_open_until` in the future), since H2 could resurrect it.
@@ -4995,8 +4996,8 @@ Owner's go (2026-12-01): "your recommended approach".
   never bumps the revision. A save on a PUBLISHED plan must keep every ticket
   type placed. `POST .../unpublish` only while nothing is held, sold or kept
   off sale (409 `PLAN_IN_USE`, `data.placesTaken`). Both take the event's
-  seating lock exclusive. A plan of either status still refuses category
-  bookings (`SEATED_EVENT`).
+  seating lock exclusive. Since TIC-40 a booking on a PUBLISHED plan sells
+  on it; on a DRAFT one it is 409 `SEATING_PLAN_NOT_PUBLISHED`.
 - **Series:** `{"dates":true}` on a template's publish also publishes each
   date's plan, one transaction each, answering `PUBLISHED` / `ALREADY_PUBLISHED` /
   `NOT_READY` / `NO_PLAN` (no capacity check per date: it was checked at save
@@ -5073,8 +5074,8 @@ analytics. Existing apps keep working with no change. Owner's go (2026-12-01).
   - hiding exact counts on `/seat-categories` for plan events (a platform-wide
     decision);
   - reworking `totalSeats` entry for plan events;
-  - booking a plan event by category (refused `SEATED_EVENT`; best-available is
-    TIC-40).
+  - selling a plan type from `category_inventory`: a plan event sells from the
+    plan (TIC-40, "Booking on a seating plan").
   - The internal `GET /seat-categories/{id}` that booking-service reads still
     carries the typed `totalSeats`: booking never sells a plan type by
     category.
@@ -5085,6 +5086,82 @@ analytics. Existing apps keep working with no change. Owner's go (2026-12-01).
 - Pinned by `SeatingPlanPostgresIT` (the endpoint and the counts),
   `SeatingPlanServiceTest`, `SeatCategoryServiceTest`,
   `SeatCategoryAnalyticsServiceTest` and `GlobalExceptionHandlerTest`.
+
+## Booking on a seating plan (booking-service V41, TIC-40, TIC-39)
+
+**`POST /bookings` on an event whose seating plan is PUBLISHED sells from the
+plan: each ticket gets a place on it, best available, optionally in a named
+section (`seats[i].sectionCode`).** Named seats (`seatKey`, 409 `SEAT_TAKEN`
+with nearby free seats) are the next PR. Owner's go 2026-12-01. No switch of
+its own: `bookings.seating.enabled=false` makes a plan event 409
+`SEATED_EVENT` as before. No production event has a plan.
+
+- **Two phases.** `SeatingSale.forSale`, with no transaction open, reads the
+  plan and its approved map (cached) and refuses what the plan can't sell:
+  400 `NOT_ON_SEATING_PLAN` (a ticket type with no block), 400
+  `SECTION_NOT_ON_SALE` (a section not on the map, or not selling that type,
+  or any section on an event with no plan), 409 `SEATING_PLAN_NOT_PUBLISHED`
+  (a draft). In `persistBooking`, `lockForBooking` takes the event's seating
+  lock shared (as every booking always did) and compares the plan with what
+  was read: changed (edited, published, unpublished, appeared, gone) is 409
+  `SEATING_PLAN_CHANGED`; the client sends the request again.
+- **Lock order** (on top of `StockLedger`'s): the event's seating lock, then
+  one advisory lock per ticket type (`SeatingPlanRepository.lockTicketType`,
+  namespace "SEAT", keys ascending), then count stock rows (ascending block
+  id) and claims. A sale takes the seating lock before a sales agent's lock; a
+  confirm, release or resurrect takes it after the booking row. Nothing waits
+  for a booking row while holding one of them.
+- **The ticket-type lock replaces `category_inventory` for a plan event,**
+  which never gets a counter row. Two bookings of one type pick seats one
+  after the other (the unique claim is the backstop, never the mechanism), and
+  price tiers, add-on limits and promo uses are counted exactly as under the
+  category row (TIC-39; each pinned by `SeatedBookingPostgresIT`). A sales
+  agent's cap and assigned numbers work unchanged.
+- **Best available (`SeatAllocator`, pure):** tickets grouped by type and
+  section, section groups first. Per group, in plan order: one block that
+  seats the group together (a count block with room, or one row with that many
+  free places side by side; a units section is one row); else one block with
+  room, its first free places; else spread across blocks; else 409
+  `SECTION_SOLD_OUT` / `TICKET_TYPE_SOLD_OUT` (`data.categoryId`,
+  `data.sectionCode`). "Side by side" is among the row's sellable seats, so a
+  removed or crew seat between two free ones doesn't separate them. First fit
+  from the front, not centre-out.
+- **Stock.** A seat or unit is a `seating_claims` row: HELD at the sale
+  (`recordClaims`, after the tickets exist), SOLD at payment
+  (`confirmHeld`, from `markConfirmed` when the booking was PENDING: confirm
+  and box office alike), deleted on release. A count block's `held` / `sold`
+  move the same way. `held_until` is left null: the booking's hold is the one
+  clock.
+- **The ticket** (V41): `booking_items.seating_block_id`, `seating_section`,
+  `seat_key` (null when sold by count); `row_label` is the seat's row, the
+  unit, or `GA`; `seat_number` stays the ticket's place in the request
+  (numbering sorts by it). `BookingItem.placeText()` prints "Section N1, Row A,
+  Seat 12" on the ticket page and email. Every booking item view (buyer's,
+  organizer's, guest list, public) adds `seatKey`, `seatSection`, `seatLabel`,
+  `NON_NULL`: absent on every category ticket, so their JSON is unchanged.
+- **Every release puts the places back**: `StockLedger.release(booking,
+  wasConfirmed)` sends seated tickets to `SeatingSale.release`; `wasConfirmed`
+  is the status BEFORE the cancellation (expiry and customer cancel false;
+  admin reverse, cash void and postponement refund true; event cancellation
+  `paid`). A count block needs it to know `held` from `sold`. A seated booking
+  released with no `SeatingSale` throws rather than leave its seats taken.
+- **Resurrect (H2)** takes the same seats back as SOLD (`reclaimSold`) only
+  when every one is still free and still in its block, and every count block
+  has room; else 409, nothing taken. A seat removed from the map by a later
+  layout version is not caught (residual).
+- **Known, stated:** price-tier reminders treat a plan type as on sale (they
+  read `category_inventory`, which a plan type never has); a sale reads every
+  claim of the candidate blocks and builds their seat keys from the map, which
+  is fine for a theatre and worth measuring before a 60,000-seat stadium.
+- **Deploy:** booking-service alone. V41 is three nullable columns and a CHECK
+  on `booking_items`. Rollback is clean while no seated booking exists (the
+  old image ignores the columns and refuses a plan event `SEATED_EVENT`
+  again). After one exists, the old image's releases skip its seats (they
+  stay claimed) until the new image is back.
+- Pinned by `SeatAllocatorTest`, `StockLedgerTest` and
+  `SeatedBookingPostgresIT` (best available, by section, refusals, every
+  release, resurrect, races that never sell a place twice, tiers, add-ons,
+  promo codes, numbers).
 
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 

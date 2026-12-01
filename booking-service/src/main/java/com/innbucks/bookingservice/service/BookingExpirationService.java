@@ -103,6 +103,12 @@ public class BookingExpirationService {
         this.metrics = metrics;
     }
 
+    /** Seat sales (TIC-40): seated bookings release their seats too. Absent in hand-built tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSeatingSale(com.innbucks.bookingservice.seating.SeatingSale seatingSale) {
+        stockLedger.useSeating(seatingSale);
+    }
+
     // Deliberately NOT @Transactional: a transaction here would span every
     // booking of the run, which is exactly what this class exists to avoid.
     @Scheduled(fixedDelayString = "${app.booking.expiration-poll-interval-ms:30000}")
@@ -168,7 +174,7 @@ public class BookingExpirationService {
                     // Confirmed, cancelled or extended since the candidate scan.
                     return Outcome.SKIPPED;
                 }
-                stockLedger.release(booking);
+                stockLedger.release(booking, false);
                 if (bookingRepository.markExpired(bookingId, now) != 1) {
                     // Cannot happen under the row lock with the status checked
                     // above; if it ever does, keep the stock where it was.

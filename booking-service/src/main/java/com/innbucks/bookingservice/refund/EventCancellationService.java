@@ -95,6 +95,12 @@ public class EventCancellationService {
         this.sweepBudget = sweepBudget;
     }
 
+    /** Seat sales (TIC-40): seated bookings release their seats too. Absent in hand-built tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSeatingSale(com.innbucks.bookingservice.seating.SeatingSale seatingSale) {
+        stockLedger.useSeating(seatingSale);
+    }
+
     /** How far an event's bookings got. {@code complete}: none is left to cancel. */
     public record Progress(long bookingsCancelled, long refundsOwed, boolean complete) {}
 
@@ -196,7 +202,7 @@ public class EventCancellationService {
             Hibernate.initialize(booking.getItems());
             boolean paid = booking.getStatus() == Booking.BookingStatus.CONFIRMED;
             if (!booking.isAvailabilityReleased()) {
-                stockLedger.release(booking);
+                stockLedger.release(booking, paid);
             }
             boolean refundOwed = false;
             if (paid) {

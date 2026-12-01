@@ -39,4 +39,16 @@ public interface SeatingPlanRepository extends JpaRepository<SeatingPlan, UUID> 
     /** Taken by every booking: waits only for a plan being saved on the event. */
     @Query(value = "SELECT 1 FROM (SELECT pg_advisory_xact_lock_shared(" + LOCK_KEY + ")) l", nativeQuery = true)
     Integer lockEventShared(@Param("eventId") UUID eventId);
+
+    /**
+     * One ticket type's seating lock (TIC-40), two-integer form so it never
+     * meets the one-key seating lock above. Every sale, confirm, release and
+     * resurrect on a plan takes it for each ticket type it touches, in
+     * ascending key order, after the event's seating lock: so a ticket type's
+     * seats are picked by one booking at a time, and its price tiers, add-ons
+     * and promo codes are counted exactly, as {@code category_inventory}'s row
+     * lock does for an event with no plan.
+     */
+    @Query(value = "SELECT 1 FROM (SELECT pg_advisory_xact_lock(:namespace, :key)) l", nativeQuery = true)
+    Integer lockTicketType(@Param("namespace") int namespace, @Param("key") int key);
 }

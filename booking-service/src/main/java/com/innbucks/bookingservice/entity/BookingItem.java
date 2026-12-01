@@ -148,6 +148,56 @@ public class BookingItem {
     private String answersCiphertext;
 
     /**
+     * Where a ticket of an event sold on a seating plan sits (V41, TIC-40):
+     * the plan block it was sold from, the map section, and the seat or unit
+     * it holds ({@code N1:A:12}, {@code VIP:T4}). The seat key is null for a
+     * ticket sold by count (standing, or unreserved seating). All three are
+     * null for every category ticket. Written once, at the sale: a release
+     * and a resurrect read them, nothing changes them.
+     */
+    @Column(name = "seating_block_id", updatable = false)
+    private UUID seatingBlockId;
+
+    @Column(name = "seating_section", length = 40, updatable = false)
+    private String seatingSection;
+
+    @Column(name = "seat_key", length = 120, updatable = false)
+    private String seatKey;
+
+    /** A ticket sold on a seating plan (V41). */
+    public boolean isSeated() {
+        return seatingBlockId != null;
+    }
+
+    /**
+     * Where the ticket sits, as a ticket page or email prints it: "Section N1,
+     * Row A, Seat 12", "Section VIP, T4" (a unit), or "Section N1" (sold by
+     * count). A category ticket keeps the line it always had ("Row GA, Seat 1"),
+     * and null when it has neither. {@link #seatNumber} stays the ticket's
+     * place in the request on every ticket (numbering sorts by it); the seat's
+     * own number is in {@link #seatKey}.
+     */
+    public String placeText() {
+        if (isSeated()) {
+            if (seatKey == null) {
+                return "Section " + seatingSection;
+            }
+            String[] parts = seatKey.split(":", -1);
+            if (parts.length == 3) {
+                return "Section " + parts[0] + ", Row " + parts[1] + ", Seat " + parts[2];
+            }
+            if (parts.length == 2) {
+                return "Section " + parts[0] + ", " + parts[1];
+            }
+            return "Section " + seatingSection + ", " + seatKey;
+        }
+        if (rowLabel == null && seatNumber == null) {
+            return null;
+        }
+        return "Row " + (rowLabel == null ? "-" : rowLabel) + ", Seat " + (seatNumber == null ? "-" : seatNumber);
+    }
+
+    /**
      * The person this ticket is for, as the gate/ticket should show it: the
      * named attendee when there is one, otherwise the purchaser. Null only for
      * pre-V22 rows whose booking carries no name.
