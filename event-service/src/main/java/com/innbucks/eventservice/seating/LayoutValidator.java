@@ -127,6 +127,9 @@ public final class LayoutValidator {
                 errors.add(path + ".code", "Another section already uses this code.");
             }
             name(section.name(), path + ".name", errors);
+            if (section.group() != null) {
+                name(section.group(), path + ".group", errors);
+            }
             shape(section.shape(), path + ".shape", errors);
             boolean capacityOk = false;
             if (section.capacity() == null) {
@@ -270,6 +273,7 @@ public final class LayoutValidator {
         if (removed.size() == inRange) {
             errors.add(path + ".removedSeats", "A row needs at least one seat.");
         }
+        aisles(row.aisleAfter(), from, to, step, path, errors);
         if (row.seatFlags() != null) {
             for (Map.Entry<String, List<LayoutContent.SeatFlag>> entry : row.seatFlags().entrySet()) {
                 String flagPath = path + ".seatFlags." + entry.getKey();
@@ -286,6 +290,28 @@ public final class LayoutValidator {
             }
         }
         return (long) inRange - removed.size();
+    }
+
+    /**
+     * An aisle falls after a seat number of the row (a removed seat counts)
+     * and before its last seat, each listed once (TIC-132).
+     */
+    private static void aisles(List<Integer> aisleAfter, int from, int to, int step, String path, Errors errors) {
+        if (aisleAfter == null) {
+            return;
+        }
+        Set<Integer> seen = new HashSet<>();
+        for (int i = 0; i < aisleAfter.size(); i++) {
+            Integer seat = aisleAfter.get(i);
+            String aislePath = path + ".aisleAfter[" + i + "]";
+            if (!inRow(seat, from, to, step)) {
+                errors.add(aislePath, "Seat " + seat + " is not in this row.");
+            } else if (seat == to) {
+                errors.add(aislePath, "An aisle falls between two seats: seat " + seat + " is the last in the row.");
+            } else if (!seen.add(seat)) {
+                errors.add(aislePath, "Seat " + seat + " is listed twice.");
+            }
+        }
     }
 
     /** Returns how many people the valid units hold. */

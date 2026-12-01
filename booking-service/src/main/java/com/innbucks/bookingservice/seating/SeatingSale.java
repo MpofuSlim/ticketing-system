@@ -525,7 +525,11 @@ public class SeatingSale {
                 : SeatingMap.seatKey(section.code(), row.label(), number);
     }
 
-    /** A block's sellable places, row by row (a units block is one row), as the map spells their keys. */
+    /**
+     * A block's sellable places, run by run, as the map spells their keys: a
+     * seated row is split wherever an aisle falls (TIC-132), so a run holds
+     * only seats that are next to each other; a units block is one run.
+     */
     static List<List<String>> rows(SeatingMap map, SeatingPlanBlock block) {
         SeatingMap.Section section = map.section(block.getSectionCode());
         if (section == null) {
@@ -549,13 +553,19 @@ public class SeatingSale {
                 continue;
             }
             List<String> keys = new ArrayList<>();
+            Integer previous = null;
             for (int n : row.numbers()) {
                 if (row.isCrew(n)) {
                     continue;
                 }
                 String key = SeatingMap.seatKey(section.code(), row.label(), n);
                 if (chosenSeats == null || chosenSeats.contains(upper(key))) {
+                    if (previous != null && row.aisleBetween(previous, n) && !keys.isEmpty()) {
+                        out.add(keys);
+                        keys = new ArrayList<>();
+                    }
                     keys.add(key);
+                    previous = n;
                 }
             }
             if (!keys.isEmpty()) {

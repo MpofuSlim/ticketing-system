@@ -30,7 +30,8 @@ import java.util.UUID;
  * </ol>
  * Not enough free places at all is {@link SoldOut}. "Side by side" means
  * next to each other among the row's sellable seats, so a removed or crew
- * seat between two free ones does not separate them.
+ * seat between two free ones does not separate them, but an aisle does: a
+ * {@link Stock}'s rows come already split at every aisle (TIC-132).
  */
 final class SeatAllocator {
 
@@ -98,8 +99,8 @@ final class SeatAllocator {
 
     /**
      * One block's free places. A count block has {@code free} places; a block
-     * sold by seat has rows of place keys (every sellable place, in map order)
-     * and the set of those already taken.
+     * sold by seat has runs of place keys (every sellable place, in map order,
+     * a row split wherever an aisle falls) and the set of those already taken.
      */
     static final class Stock {
         final UUID blockId;
@@ -283,23 +284,27 @@ final class SeatAllocator {
 
     /**
      * Up to {@value #NEARBY} free seats of the type near {@code key}, in the
-     * same section: the same row first, nearest seat first, then the rows
-     * before and after it, nearest row first. Seats named in the request are
-     * left out. A unit's "row" is its section's units.
+     * same section: the same row first, on the same side of any aisle first
+     * (TIC-132), nearest seat first, then the rows before and after it,
+     * nearest row first. Seats named in the request are left out. A unit's
+     * "row" is its section's units.
      */
     static List<String> nearby(List<Stock> stocks, UUID categoryId, String key, Set<String> exclude) {
         String[] target = key.split(":", -1);
         List<String> rowOrder = new ArrayList<>();
-        record Free(String key, int row, int position) {
+        record Free(String key, int row, int run, int position) {
         }
         List<Free> free = new ArrayList<>();
         int targetRow = -1;
+        int targetRun = -1;
         int targetPosition = -1;
+        int run = -1;
         for (Stock s : stocks) {
             if (s.count || !s.categoryId.equals(categoryId) || !s.sectionCode.equalsIgnoreCase(target[0])) {
                 continue;
             }
             for (List<String> row : s.rows) {
+                run++;
                 for (int i = 0; i < row.size(); i++) {
                     String k = row.get(i);
                     String[] parts = k.split(":", -1);
@@ -312,10 +317,11 @@ final class SeatAllocator {
                     int position = parts.length == 3 ? number(parts[2], i) : i;
                     if (k.equals(key)) {
                         targetRow = rowIndex;
+                        targetRun = run;
                         targetPosition = position;
                     }
                     if (!s.taken.contains(k) && !exclude.contains(k)) {
-                        free.add(new Free(k, rowIndex, position));
+                        free.add(new Free(k, rowIndex, run, position));
                     }
                 }
             }
@@ -324,9 +330,11 @@ final class SeatAllocator {
             return free.stream().limit(NEARBY).map(Free::key).toList();
         }
         int r = targetRow;
+        int side = targetRun;
         int p = targetPosition;
         return free.stream()
                 .sorted(java.util.Comparator.<Free>comparingInt(f -> Math.abs(f.row() - r))
+                        .thenComparingInt(f -> f.run() == side ? 0 : 1)
                         .thenComparingInt(f -> Math.abs(f.position() - p))
                         .thenComparingInt(Free::position))
                 .limit(NEARBY).map(Free::key).toList();

@@ -3,6 +3,7 @@ package com.innbucks.bookingservice.seating;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -54,5 +55,47 @@ class SeatingMapTest {
             assertThat(g.getName()).isNull();
             assertThat(g.label()).isEqualTo("gate X9");
         });
+    }
+
+    /** Row 1 is seats 1-8 with an aisle after 4; row 2 is seats 1-6 with seat 4 removed and an aisle after it. */
+    private static SeatingMap aisleMap() {
+        return SeatingMap.of(SeatingMaps.VERSION, new SeatingMapContent(1, List.of(
+                new SeatingMapContent.Section("B12", "Bay 12", "SEATED", 20, List.of(
+                        new SeatingMapContent.Row("1", 1, 8, null, null, null, List.of(4)),
+                        new SeatingMapContent.Row("2", 1, 6, null, List.of(4), null, List.of(4))), null))));
+    }
+
+    @Test
+    void anAisle_separatesTheSeatsEitherSideOfIt_andNoOthers() {
+        SeatingMap.Row row = aisleMap().section("B12").row("1");
+
+        assertThat(row.aisleBetween(4, 5)).isTrue();
+        assertThat(row.aisleBetween(5, 4)).isTrue();
+        assertThat(row.aisleBetween(1, 8)).isTrue();
+        assertThat(row.aisleBetween(3, 4)).isFalse();
+        assertThat(row.aisleBetween(5, 6)).isFalse();
+        assertThat(SeatingMaps.map().section("N1").row("A").aisleBetween(1, 10))
+                .as("a row with no aisle").isFalse();
+        assertThat(aisleMap().section("B12").row("2").aisleBetween(3, 5))
+                .as("an aisle after a removed seat still falls between its neighbours").isTrue();
+    }
+
+    @Test
+    void aBlocksRows_areSplitIntoRunsAtEachAisle() {
+        SeatingPlanBlock whole = SeatingPlanBlock.builder().id(UUID.randomUUID()).categoryId(UUID.randomUUID())
+                .kind(PlanBlockKind.SECTION).sectionCode("B12").build();
+
+        assertThat(SeatingSale.rows(aisleMap(), whole)).containsExactly(
+                List.of("B12:1:1", "B12:1:2", "B12:1:3", "B12:1:4"),
+                List.of("B12:1:5", "B12:1:6", "B12:1:7", "B12:1:8"),
+                List.of("B12:2:1", "B12:2:2", "B12:2:3"),
+                List.of("B12:2:5", "B12:2:6"));
+
+        SeatingPlanBlock someSeats = SeatingPlanBlock.builder().id(UUID.randomUUID()).categoryId(UUID.randomUUID())
+                .kind(PlanBlockKind.SEATS).sectionCode("B12")
+                .places(List.of("B12:1:3", "B12:1:4", "B12:1:5", "B12:1:6")).build();
+        assertThat(SeatingSale.rows(aisleMap(), someSeats))
+                .as("a seat block splits at the aisle too")
+                .containsExactly(List.of("B12:1:3", "B12:1:4"), List.of("B12:1:5", "B12:1:6"));
     }
 }

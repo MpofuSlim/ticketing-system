@@ -181,7 +181,16 @@ public final class SeatingMap {
         }
     }
 
-    public record Row(String label, List<Integer> numbers, Set<Integer> crew) {
+    /**
+     * A seated row. {@code aisles} are the seat numbers after which an aisle
+     * falls (TIC-132): two seats are next to each other only when no aisle
+     * lies between them.
+     */
+    public record Row(String label, List<Integer> numbers, Set<Integer> crew, List<Integer> aisles) {
+
+        public Row(String label, List<Integer> numbers, Set<Integer> crew) {
+            this(label, numbers, crew, List.of());
+        }
 
         static Row of(SeatingMapContent.Row r) {
             String numbering = r.numbering() == null ? "CONSECUTIVE" : r.numbering();
@@ -205,7 +214,25 @@ public final class SeatingMap {
                     }
                 });
             }
-            return new Row(r.label(), List.copyOf(numbers), Set.copyOf(crew));
+            List<Integer> aisles = r.aisleAfter() == null ? List.of()
+                    : r.aisleAfter().stream().filter(java.util.Objects::nonNull).distinct().sorted().toList();
+            return new Row(r.label(), List.copyOf(numbers), Set.copyOf(crew), aisles);
+        }
+
+        /**
+         * True when an aisle lies between seats {@code a} and {@code b}: an
+         * aisle after seat x separates every pair with one seat at or before
+         * x and the other after it, whether or not seat x itself exists.
+         */
+        public boolean aisleBetween(int a, int b) {
+            int low = Math.min(a, b);
+            int high = Math.max(a, b);
+            for (int x : aisles) {
+                if (x >= low && x < high) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public boolean has(int number) {

@@ -250,4 +250,43 @@ class LayoutValidatorTest {
         assertThatThrownBy(() -> LayoutContentCodec.read("{\"sections\":[]} {}"))
                 .isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void aisles_fallBetweenTwoSeatsOfTheRow_onceEach() {
+        Row row = new Row("A", 1, 9, Numbering.ODD, List.of(5), null, List.of(3, 5, 4, 9, 3, 11), null, null);
+        assertThat(problemsOfRow(row))
+                .doesNotContainKey("sections[0].rows[0].aisleAfter[0]")
+                .as("an aisle after a removed seat is still an aisle")
+                .doesNotContainKey("sections[0].rows[0].aisleAfter[1]")
+                .containsEntry("sections[0].rows[0].aisleAfter[2]", "Seat 4 is not in this row.")
+                .containsEntry("sections[0].rows[0].aisleAfter[3]",
+                        "An aisle falls between two seats: seat 9 is the last in the row.")
+                .containsEntry("sections[0].rows[0].aisleAfter[4]", "Seat 3 is listed twice.")
+                .containsEntry("sections[0].rows[0].aisleAfter[5]", "Seat 11 is not in this row.");
+
+        assertThat(problemsOfRow(new Row("1", 1, 28, null, null, null, List.of(14), null, null))).isEmpty();
+    }
+
+    @Test
+    void aSectionsGroup_isOptional_butNamedLikeAName() {
+        Section east = new Section("B12", "Bay 12", "East Stand", SectionType.SEATED, square(), 30, null, null,
+                List.of(row("1", 1, 28)), null);
+        assertThat(problems(east)).isEmpty();
+
+        Section blank = new Section("B12", "Bay 12", " ", SectionType.SEATED, square(), 30, null, null,
+                List.of(row("1", 1, 28)), null);
+        assertThat(problems(blank)).containsEntry("sections[0].group", "A name is required.");
+    }
+
+    @Test
+    void codec_keepsAislesAndGroups_andTheKeysDoNotChange() {
+        Section east = new Section("B12", "Bay 12", "East Stand", SectionType.SEATED, square(), 30, null, null,
+                List.of(new Row("1", 1, 28, null, null, null, List.of(14), null, null)), null);
+        LayoutContent content = new LayoutContent(LayoutContent.SCHEMA_VERSION, GATES, List.of(east));
+
+        String stored = LayoutContentCodec.write(content);
+        assertThat(stored).contains("\"group\":\"East Stand\"").contains("\"aisleAfter\":[14]");
+        assertThat(LayoutContentCodec.read(stored)).isEqualTo(content);
+        assertThat(SeatKeys.all(content)).hasSize(28).contains("B12:1:14", "B12:1:15");
+    }
 }

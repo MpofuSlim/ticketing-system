@@ -13,7 +13,9 @@ import java.util.Map;
  * map can be drawn at any size. A seated section lists its rows compactly (a
  * label, a first and last seat, a numbering rule, the seats taken out) rather
  * than every seat: a 60,000-seat stadium is a few thousand rows, not 60,000
- * objects. Every seat still has a stable key, {@link SeatKeys}.
+ * objects. Every seat still has a stable key, {@link SeatKeys}. A row may be
+ * split by aisles ({@code aisleAfter}), and a section may name the stand it is
+ * in ({@code group}); neither changes a seat's key (TIC-132).
  *
  * <p>Records hold exactly what the client sent; {@link LayoutValidator} decides
  * whether it is a layout. Unknown properties are refused by the codec, so a
@@ -59,6 +61,8 @@ public record LayoutContent(
     public record Section(
             String code,
             String name,
+            // Optional: what the section belongs to, e.g. a stand ("East Stand"), for clients to group by (TIC-132).
+            String group,
             SectionType type,
             // The outline on the map: 3 to 200 points.
             List<Point> shape,
@@ -70,7 +74,14 @@ public record LayoutContent(
             // SEATED only.
             List<Row> rows,
             // UNITS only.
-            List<Unit> units) { }
+            List<Unit> units) {
+
+        /** A section with no group (the shape before TIC-132). */
+        public Section(String code, String name, SectionType type, List<Point> shape, Integer capacity,
+                       List<String> gates, List<SectionFlag> flags, List<Row> rows, List<Unit> units) {
+            this(code, name, null, type, shape, capacity, gates, flags, rows, units);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Row(
@@ -83,9 +94,18 @@ public record LayoutContent(
             List<Integer> removedSeats,
             // Seat number (as text, a JSON object key) to its flags.
             Map<String, List<SeatFlag>> seatFlags,
+            // Seat numbers after which an aisle falls (TIC-132): the seats either side are not next to each other.
+            List<Integer> aisleAfter,
             // Where the first and last seat are drawn; the seats between are spaced evenly.
             Point start,
-            Point end) { }
+            Point end) {
+
+        /** A row with no aisle (the shape before TIC-132). */
+        public Row(String label, Integer seatFrom, Integer seatTo, Numbering numbering, List<Integer> removedSeats,
+                   Map<String, List<SeatFlag>> seatFlags, Point start, Point end) {
+            this(label, seatFrom, seatTo, numbering, removedSeats, seatFlags, null, start, end);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Unit(
