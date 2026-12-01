@@ -651,6 +651,24 @@ spring:
                     redis-rate-limiter.requestedTokens: 1
                     key-resolver: "#{@gatewayKeyResolver}"
 
+            # The public seat map and availability (TIC-41): buyers read them with no
+            # session, so the catch-all's bearer key would put every anonymous
+            # buyer in one bucket. IP-keyed, GET only, the two exact shapes; ahead
+            # of the /seating-plans/** route. Cloudflare caches availability for
+            # a few seconds, so the origin sees little of the polling.
+            - id: booking-seating-public-route
+              uri: lb://booking-service
+              predicates:
+                - Path=/seating-plans/events/{eventId}/public,/seating-plans/events/{eventId}/availability
+                - Method=GET
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${SEATING_PUBLIC_RATE_LIMIT_REPLENISH_PER_SECOND:10}
+                    redis-rate-limiter.burstCapacity: ${SEATING_PUBLIC_RATE_LIMIT_BURST_CAPACITY:50}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@preAuthIpKeyResolver}"
+
             # Seating plans (TIC-36): booking-service owns the plan and its stock.
             # Its internal calls live under /bookings/internal/** (booking-internal-deny).
             - id: booking-seating-plans-route

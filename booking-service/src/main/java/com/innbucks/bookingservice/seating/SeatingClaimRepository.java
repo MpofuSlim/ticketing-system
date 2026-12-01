@@ -37,4 +37,9 @@ public interface SeatingClaimRepository extends JpaRepository<SeatingClaim, UUID
     @Modifying
     @Query(value = "DELETE FROM seating_claims WHERE booking_id = :bookingId", nativeQuery = true)
     int releaseBooking(@Param("bookingId") UUID bookingId);
+
+    /** Every place taken on the event, with its block and state (TIC-41: the public availability). */
+    @Query("select new com.innbucks.bookingservice.seating.ClaimState("
+            + "c.blockId, c.placeKey, c.status) from SeatingClaim c where c.eventId = :eventId")
+    List<ClaimState> statesOnEvent(@Param("eventId") UUID eventId);
 }

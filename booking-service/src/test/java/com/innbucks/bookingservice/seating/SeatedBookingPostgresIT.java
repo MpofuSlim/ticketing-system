@@ -442,6 +442,52 @@ class SeatedBookingPostgresIT extends BookingStockPostgresTestBase {
         assertThat(claims("HELD")).containsExactly("N1:A:9");
     }
 
+    // ------------------------------------------------------------ the public map and availability (TIC-41)
+
+    @Test
+    void thePublicReads_needNoSignIn_showTakenSeats_andAreCachedBriefly() throws Exception {
+        when(seatServiceClient.categoriesForEvent(eventId)).thenReturn(ApiResult.ok(List.of(
+                CategoryLookupDTO.builder().seatCategoryId(floor).name("Floor").currentPrice(new BigDecimal("25.00"))
+                        .build(),
+                CategoryLookupDTO.builder().seatCategoryId(general).name("General")
+                        .currentPrice(new BigDecimal("10.00")).build(),
+                CategoryLookupDTO.builder().seatCategoryId(vip).name("VIP").currentPrice(new BigDecimal("10.00"))
+                        .build())));
+        bookingId(book("+263771234567", tickets(general, null, 2)));
+        UUID paid = bookingId(book("+263771234568", tickets(vip, null, 2)));
+        bookingService.confirmBooking(paid, null);
+
+        MvcResult availability = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/seating-plans/events/" + eventId + "/availability")).andReturn();
+        assertThat(availability.getResponse().getStatus()).isEqualTo(200);
+        assertThat(availability.getResponse().getHeader("Cache-Control")).contains("max-age=5").contains("public");
+        JsonNode data = body(availability).path("data");
+        assertThat(data.path("pollSeconds").asInt()).isEqualTo(SeatingPublicView.POLL_SECONDS);
+        JsonNode blocks = data.path("blocks");
+        assertThat(blocks.get(0).path("level").asText()).isEqualTo("AVAILABLE");
+        assertThat(blocks.get(0).has("held")).as("a count block shows no seats").isFalse();
+        assertThat(blocks.get(1).path("held")).extracting(JsonNode::asText).containsExactly("N1:A:1", "N1:A:2");
+        assertThat(blocks.get(2).path("sold")).extracting(JsonNode::asText).containsExactly("VIP:T1", "VIP:T2");
+        assertThat(blocks.get(2).path("level").asText()).isEqualTo("SOLD_OUT");
+        assertThat(blocks.get(0).path("currentPrice").decimalValue()).isEqualByComparingTo("25.00");
+
+        MvcResult plan = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/seating-plans/events/" + eventId + "/public")).andReturn();
+        assertThat(plan.getResponse().getStatus()).isEqualTo(200);
+        assertThat(body(plan).path("data").path("mapPath").asText())
+                .isEqualTo("/seating-layouts/approved/" + SeatingMaps.VERSION);
+        assertThat(body(plan).path("data").path("blocks")).extracting(b -> b.path("ticketType").asText())
+                .containsExactly("Floor", "General", "VIP");
+
+        MvcResult noPlan = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/seating-plans/events/" + UUID.randomUUID() + "/availability")).andReturn();
+        assertThat(noPlan.getResponse().getStatus()).isEqualTo(404);
+        MvcResult organizerRead = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/seating-plans/events/" + eventId)).andReturn();
+        assertThat(organizerRead.getResponse().getStatus()).as("the organizer's read still needs a session")
+                .isEqualTo(401);
+    }
+
     // ------------------------------------------------------------ helpers
 
     private static com.innbucks.bookingservice.dto.AvailabilityResponseDTO released() {
