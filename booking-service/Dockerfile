@@ -34,9 +34,12 @@ FROM eclipse-temurin:21-jre-alpine AS runtime
 # here. Bumping a floor changes the instruction (busting the cache) AND makes
 # apk fail loudly if the fixed version is not reachable, instead of silently
 # keeping the vulnerable one. Raise the floor when Trivy reports a new CVE.
-# libssl3 / libcrypto3 / openssl >= 3.5.8-r0
+# libssl3 / libcrypto3 / openssl >= 3.5.9-r2
 #   CVE-2026-14456 (HIGH) — unbounded memory growth in QUIC server handling.
 #   CVE-2026-45447 (HIGH) — PKCS#7 / S/MIME signed-message handling.
+#   CVE-2026-124709 (HIGH) — denial of service via a memory leak in QUIC stream
+#   handling. The alpine 3.24.4 base ships 3.5.9-r1; failed the Release Trivy
+#   gate for all six images on the #892 merge.
 # p11-kit / p11-kit-trust >= 0.26.2-r0
 #   CVE-2026-2100 (HIGH) — NULL-deref via C_DeriveKey with NULL params.
 # libexpat >= 2.10.0-r0
@@ -60,7 +63,7 @@ FROM eclipse-temurin:21-jre-alpine AS runtime
 #   six images on the #729 merge.
 RUN apk update \
  && apk add --no-cache --upgrade \
-      'libssl3>=3.5.8-r0' 'libcrypto3>=3.5.8-r0' 'openssl>=3.5.8-r0' \
+      'libssl3>=3.5.9-r2' 'libcrypto3>=3.5.9-r2' 'openssl>=3.5.9-r2' \
       'p11-kit>=0.26.2-r0' 'p11-kit-trust>=0.26.2-r0' \
       'libexpat>=2.10.0-r0' \
       'brotli-libs>=1.2.1-r0' \
