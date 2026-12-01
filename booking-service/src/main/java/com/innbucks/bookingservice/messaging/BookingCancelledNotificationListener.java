@@ -238,24 +238,7 @@ public class BookingCancelledNotificationListener {
     }
 
     private static String moneyBack(com.innbucks.bookingservice.refund.BookingRefund refund) {
-        if (refund == null) {
-            return " Nothing was charged for it.";
-        }
-        StringBuilder sb = new StringBuilder();
-        boolean money = refund.getAmount() != null && refund.getAmount().signum() > 0;
-        String amount = money ? refund.getCurrency() + " " + refund.getAmount().setScale(2,
-                java.math.RoundingMode.HALF_UP).toPlainString() : null;
-        if (money && refund.getRefundedBy() == com.innbucks.bookingservice.refund.BookingRefund.RefundedBy.ORGANIZER) {
-            sb.append(" You paid cash at the box office, so please collect your ").append(amount)
-                    .append(" from the organiser.");
-        } else if (money) {
-            sb.append(" You will get ").append(amount)
-                    .append(" back. InnBucks will send it to you and let you know when it is on its way.");
-        }
-        if (refund.getPointsUsed() != null && refund.getPointsUsed().signum() > 0) {
-            sb.append(" The points you paid with will be given back too.");
-        }
-        return sb.toString();
+        return com.innbucks.bookingservice.refund.RefundWording.moneyBack(refund);
     }
 
     private static String oneLine(String text, int max) {

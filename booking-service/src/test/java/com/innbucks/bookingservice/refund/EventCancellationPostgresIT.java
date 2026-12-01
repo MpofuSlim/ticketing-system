@@ -26,6 +26,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -197,6 +198,56 @@ class EventCancellationPostgresIT extends BookingStockPostgresTestBase {
 
         assertThat(statusOf(paid.getId())).isEqualTo("CONFIRMED");
         assertThat(refundOf(paid.getId())).isNull();
+    }
+
+    /**
+     * TIC-128: the buyer's ticket link (the page the postponement message
+     * points at) offers the refund, a GET of the refund page changes nothing,
+     * and its form takes the refund once.
+     */
+    @Test
+    void theTicketPage_offersTheRefund_andItsFormTakesIt_once() throws Exception {
+        Booking paid = onEvent(Booking.BookingStatus.CONFIRMED);
+        jdbc.update("UPDATE bookings SET created_at = ? WHERE id = ?",
+                LocalDateTime.now(ZoneOffset.UTC).minusDays(3), paid.getId());
+        String token = jdbc.queryForObject("SELECT link_token FROM bookings WHERE id = ?", String.class, paid.getId());
+        int before = remaining(category);
+
+        when(eventServiceClient.salesWindow(eq(eventId), anyString())).thenReturn(ApiResult.ok(
+                EventSalesWindowDTO.builder().eventId(eventId).status(EventSalesWindowDTO.ON_SALE)
+                        .title("Jazz Night").build()));
+        mvc.perform(get("/bookings/view/" + token + "/tickets")).andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("Get a refund"))));
+        mvc.perform(get("/bookings/view/" + token + "/refund")).andExpect(status().isConflict())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("hasn&#39;t been postponed")));
+
+        postponed(LocalDateTime.now(ZoneOffset.UTC).minusHours(1), LocalDateTime.now(ZoneOffset.UTC).plusDays(5));
+        mvc.perform(get("/bookings/view/" + token + "/tickets")).andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                        "/bookings/view/" + token + "/refund\">Get a refund")));
+        mvc.perform(get("/bookings/view/" + token + "/refund")).andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                        "<form method=\"post\" action=\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("You will get USD 10.00 back")));
+        assertThat(statusOf(paid.getId())).as("a GET changes nothing").isEqualTo("CONFIRMED");
+
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post("/bookings/view/" + token + "/refund")
+                            .contentType(MediaType.APPLICATION_FORM_URLENCODED))
+                    .andExpect(status().isOk())
+                    .andExpect(content().string(org.hamcrest.Matchers.containsString(
+                            "is cancelled, as you asked")));
+        }
+        assertThat(cancelReasonOf(paid.getId())).isEqualTo("POSTPONEMENT_REFUND");
+        assertThat(refundOf(paid.getId())).containsEntry("reason", "EVENT_POSTPONED");
+        assertThat(remaining(category)).as("the seat is back on sale, once").isEqualTo(before + 1);
+
+        mvc.perform(get("/bookings/view/" + token + "/tickets")).andExpect(status().isNotFound());
+        mvc.perform(get("/bookings/view/" + token + "/refund")).andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("is cancelled, as you asked")));
+        mvc.perform(get("/bookings/view/" + "0".repeat(32) + "/refund")).andExpect(status().isNotFound());
+        mvc.perform(post("/bookings/view/" + "0".repeat(32) + "/refund")).andExpect(status().isNotFound());
     }
 
     @Test
