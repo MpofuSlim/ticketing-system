@@ -104,6 +104,15 @@ public class CreateBookingRequestDTO {
                         + "can be. Refused on an event with no seating plan (400 SECTION_NOT_ON_SALE).")
         @Size(max = 40, message = "sectionCode is at most 40 characters")
         private String sectionCode;
+
+        @Schema(nullable = true, example = "N1:A:12",
+                description = "Only for an event sold on a seating plan: the seat (section:row:seat) or unit "
+                        + "(section:unit) this ticket is for, as the map names it, in any letter case. Left out, "
+                        + "the best place is chosen. A seat this ticket type doesn't sell, or the same seat twice, "
+                        + "is 400 SEAT_NOT_ON_SALE; a seat someone else took first is 409 SEAT_TAKEN with up to "
+                        + "five free seats nearby. With a sectionCode, the seat must be in that section.")
+        @Size(max = 120, message = "seatKey is at most 120 characters")
+        private String seatKey;
     }
 
     @Data

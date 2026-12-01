@@ -589,26 +589,27 @@ public class BookingService {
     private record TicketSpec(UUID categoryId, String attendeeName, String attendeeEmail, String attendeePhone,
                               List<com.innbucks.bookingservice.dto.BookingAnswerDTO> answers,
                               List<com.innbucks.bookingservice.dto.BookingAddOnDTO> addOns,
-                              String sectionCode) {
+                              String sectionCode, String seatKey) {
         static TicketSpec of(CreateBookingRequestDTO.SeatItemRequest item,
                              List<com.innbucks.bookingservice.dto.BookingAnswerDTO> answers) {
             CreateBookingRequestDTO.AttendeeRequest a = item.getAttendee();
             String section = blankToNull(item.getSectionCode());
+            String seat = blankToNull(item.getSeatKey());
             if (a == null) {
-                return new TicketSpec(item.getCategoryId(), null, null, null, answers, List.of(), section);
+                return new TicketSpec(item.getCategoryId(), null, null, null, answers, List.of(), section, seat);
             }
             return new TicketSpec(item.getCategoryId(),
                     blankToNull(a.getFullName()), blankToNull(a.getEmail()), blankToNull(a.getPhoneNumber()),
-                    answers, List.of(), section);
+                    answers, List.of(), section, seat);
         }
 
         TicketSpec withAddOns(List<com.innbucks.bookingservice.dto.BookingAddOnDTO> chosen) {
             return new TicketSpec(categoryId, attendeeName, attendeeEmail, attendeePhone, answers,
-                    chosen == null ? List.of() : List.copyOf(chosen), sectionCode);
+                    chosen == null ? List.of() : List.copyOf(chosen), sectionCode, seatKey);
         }
 
         com.innbucks.bookingservice.seating.SeatingSale.TicketWant want() {
-            return new com.innbucks.bookingservice.seating.SeatingSale.TicketWant(categoryId, sectionCode);
+            return new com.innbucks.bookingservice.seating.SeatingSale.TicketWant(categoryId, sectionCode, seatKey);
         }
 
         private static String blankToNull(String v) {
