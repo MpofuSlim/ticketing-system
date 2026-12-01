@@ -1,0 +1,169 @@
+package com.innbucks.bookingservice.seating;
+
+import com.innbucks.bookingservice.dto.ApiResult;
+import com.innbucks.bookingservice.exception.NotFoundException;
+import com.innbucks.bookingservice.security.AuthenticatedCaller;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
+
+/**
+ * An event's seating plan (TIC-36): read it, check one, save one, and put a
+ * series template's plan on its dates. Off ({@code bookings.seating.enabled=false})
+ * every endpoint is a 404.
+ */
+@RestController
+@RequestMapping("/seating-plans")
+@Tag(name = "Seating plans", description = "Which ticket types sell where on an approved seating map")
+public class SeatingPlanController {
+
+    static final String READERS = "hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_MANAGER','PRODUCT_OFFICER')";
+    static final String WRITERS = "hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_MANAGER')";
+
+    private final SeatingPlanEndpoints endpoints;
+    private final boolean enabled;
+
+    public SeatingPlanController(SeatingPlanEndpoints endpoints,
+                                 @Value("${bookings.seating.enabled:true}") boolean enabled) {
+        this.endpoints = endpoints;
+        this.enabled = enabled;
+    }
+
+    @GetMapping("/events/{eventId}")
+    @PreAuthorize(READERS)
+    @Operation(summary = "An event's seating plan",
+            description = "The plan with its revision (send it back to change the plan) and, per block, how many "
+                    + "places are held, sold or kept off sale. The event's organizer, or InnBucks staff.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    "{\"code\":\"200 OK\",\"message\":\"Seating plan retrieved\",\"data\":"
+                            + SeatingPlanExamples.PLAN + "}"))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = {
+                    @ExampleObject(name = "No plan", value = SeatingPlanExamples.PLAN_404),
+                    @ExampleObject(name = "Not your event, or unknown", value = SeatingPlanExamples.EVENT_404)})),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatingPlanDtos.PlanView>> get(@PathVariable UUID eventId,
+                                                                   Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seating plan retrieved",
+                endpoints.get(eventId, caller(authentication))));
+    }
+
+    @PostMapping("/events/{eventId}/check")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Check a seating plan without saving it",
+            description = "The same checks as a save against the map, the event's ticket types and its capacity; "
+                    + "every problem at once, keyed by place. The rules about places already taken are checked "
+                    + "only on save.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.CHECK))),
+            @ApiResponse(responseCode = "400", content = @Content(examples = {
+                    @ExampleObject(name = "Doesn't fit", value = SeatingPlanExamples.INVALID_400),
+                    @ExampleObject(name = "Version not approved", value = SeatingPlanExamples.NOT_APPROVED_400)})),
+            @ApiResponse(responseCode = "404", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.EVENT_404))),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatingPlanDtos.CheckView>> check(
+            @PathVariable UUID eventId,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.SAVE_BODY)))
+            @RequestBody SeatingPlanDtos.PlanBody body,
+            Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("The plan fits the map",
+                endpoints.check(eventId, body, caller(authentication))));
+    }
+
+    @PutMapping("/events/{eventId}")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Save an event's seating plan",
+            description = "A first plan has no revision; a change sends the revision it loaded. A kept block is "
+                    + "sent with its id; a block left out is removed. A block with places held, sold or kept off "
+                    + "sale keeps its ticket type, sell mode, section and those places, and is never removed. An "
+                    + "event with bookings made without a seat can't get a plan.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    "{\"code\":\"200 OK\",\"message\":\"Seating plan saved\",\"data\":"
+                            + SeatingPlanExamples.PLAN + "}"))),
+            @ApiResponse(responseCode = "400", content = @Content(examples = {
+                    @ExampleObject(name = "Doesn't fit", value = SeatingPlanExamples.INVALID_400),
+                    @ExampleObject(name = "Places taken", value = SeatingPlanExamples.TAKEN_400),
+                    @ExampleObject(name = "Version not approved", value = SeatingPlanExamples.NOT_APPROVED_400)})),
+            @ApiResponse(responseCode = "404", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.EVENT_404))),
+            @ApiResponse(responseCode = "409", content = @Content(examples = {
+                    @ExampleObject(name = "Changed meanwhile", value = SeatingPlanExamples.CHANGED_409),
+                    @ExampleObject(name = "Has bookings", value = SeatingPlanExamples.HAS_BOOKINGS_409)})),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatingPlanDtos.PlanView>> save(
+            @PathVariable UUID eventId,
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.SAVE_BODY)))
+            @RequestBody SeatingPlanDtos.PlanBody body,
+            Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seating plan saved",
+                endpoints.save(eventId, body, caller(authentication))));
+    }
+
+    @PostMapping("/events/{templateEventId}/apply-to-dates")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Put a series template's plan on its dates",
+            description = "Each date gets the template's plan with its own ticket types (matched by name): "
+                    + "COPIED (it had none) or UPDATED (it had the template's, unchanged, with nothing taken). A "
+                    + "date whose plan someone changed is KEPT_OWN, one with places held or sold KEPT_SOLD, one "
+                    + "missing a ticket type TICKET_TYPES_DIFFER.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.APPLY))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = {
+                    @ExampleObject(name = "No plan", value = SeatingPlanExamples.PLAN_404),
+                    @ExampleObject(name = "Not your event", value = SeatingPlanExamples.EVENT_404)})),
+            @ApiResponse(responseCode = "409", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.NOT_TEMPLATE_409))),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatingPlanDtos.ApplyView>> applyToDates(@PathVariable UUID templateEventId,
+                                                                            Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seating plan applied to the series' dates",
+                endpoints.applyToDates(templateEventId, caller(authentication))));
+    }
+
+    private void requireEnabled() {
+        if (!enabled) {
+            throw new NotFoundException("Not found");
+        }
+    }
+
+    static SeatingPlanEndpoints.Caller caller(Authentication authentication) {
+        UUID organizer = AuthenticatedCaller.organizerUuid(authentication);
+        String actor = organizer != null ? organizer.toString() : authentication.getName();
+        return new SeatingPlanEndpoints.Caller(organizer, AuthenticatedCaller.isPlatformStaff(authentication),
+                actor);
+    }
+}

@@ -4871,22 +4871,95 @@ sale). Owner's go 2026-12-01.
   (`SeatingMapContent`, `SeatingMap`): services share no code. Enum values are
   read as text, so an event-service addition never makes a map unreadable here.
   A change to the map document is made in both services.
-- **Saving** (`SeatingPlanService.save`) locks the event's plan, then:
-  a first plan needs no revision; a change needs the revision the caller read
-  (409 `PLAN_CHANGED`, `data.revision`) and is refused once any place is held,
-  sold or kept off sale (409 `PLAN_IN_USE`). **An event with active (PENDING or
-  CONFIRMED) bookings can't get a plan** (409 `EVENT_HAS_BOOKINGS`,
-  `data.activeBookings`): those tickets were sold without a place.
-  **Residual, closed by TIC-36 before plans are switched on:** booking creation
-  doesn't take the plan's lock, so a booking made in the same instant as a
-  first save can slip past the check.
-- **Not in this change:** endpoints, the switch, refusing category bookings on
-  a plan event (TIC-36); keeping seat-service's category seat counts in step
-  with the plan (TIC-38); holding and selling places (TIC-40).
+- **Saving, editing, the switch and the endpoints are TIC-36's** (next
+  section). TIC-6's "any change refused once a place is taken" (409
+  `PLAN_IN_USE`) is gone, replaced by per-block rules, and the residual it
+  left (a booking racing a first save) is closed by the seating lock.
 - **Deploy:** booking-service alone. V38 adds four tables and touches nothing
   else; the previous image ignores them. Pinned by `SeatingPlanValidatorTest`,
   `SeatingPlanServiceTest`, `SeatingMapReaderTest`, `SeatingMapTest`,
   `CategoryNameMappingTest` and `SeatingPlanPostgresIT`.
+
+## Seating plans: the API, editing in place, and the seating lock (booking-service V39, TIC-36)
+
+**`/seating-plans/**` (booking-service, gateway `booking-seating-plans-route`)
+reads, checks and saves an event's plan, and puts a series template's plan on
+its dates.** On by default (owner decision, 2026-12-01: no event is running
+until next year); `BOOKINGS_SEATING_ENABLED=false` makes every one a 404.
+
+- **Endpoints** (`SeatingPlanController`, the work in `SeatingPlanEndpoints`):
+  - `GET /seating-plans/events/{eventId}`: the plan with its `revision` and,
+    per block, `placesTaken`.
+  - `POST /seating-plans/events/{eventId}/check`: the map, ticket-type and
+    capacity checks, nothing saved. The rules about taken places run only on
+    save.
+  - `PUT /seating-plans/events/{eventId}`: save.
+  - `POST /seating-plans/events/{templateEventId}/apply-to-dates`: per date
+    `COPIED`, `UPDATED`, `KEPT_OWN`, `KEPT_SOLD` or `TICKET_TYPES_DIFFER`.
+
+  **Who:** the event's organizer and SUPER_ADMIN / PRODUCT_MANAGER change;
+  PRODUCT_OFFICER also reads. Another organizer's event is the same 404 as an
+  unknown one. `updatedBy` is staff-only.
+- **Remote reads first, then one transaction.** `SeatingPlanEndpoints` reads
+  the event (owner, `totalCapacity`, series) from event-service's internal
+  lookup, the approved map (`SeatingMapReader`) and the ticket types
+  (seat-service `GET /seat-categories?eventId=`, or `/by-events` for apply),
+  with no transaction open. Every read FAILS CLOSED: no answer is a 503, never
+  a pass. event-service's Feign fallback makes an unknown event a 503 too.
+- **Sell mode** (`seating_plan_blocks.sell_mode`, V39): `BY_SEAT` names a place
+  on every ticket (a seat, or a unit sold whole); `BY_COUNT` sells places, none
+  named. A standing section is BY_COUNT only, a units section BY_SEAT only, a
+  seated section either (BY_COUNT = unreserved seating; its capacity is its
+  seats). CHECK `(sell_mode = 'BY_COUNT') = (capacity IS NOT NULL)`.
+- **The plan sells no more places than the event's capacity** (400
+  `SEATING_PLAN_INVALID`, `data.blocks.capacity`), and **event-service refuses
+  lowering the capacity below the plan** (409; `SeatingPlanGateway.placesIfKnown`
+  →
+  `GET /bookings/internal/seating-plans/{eventId}/places`, asked only when the
+  capacity goes down; no answer is 503).
+- **A change keeps blocks in place.** A block sent with its `id` is updated
+  where it is, so its stock and claims stay with it; a block left out is
+  removed; a block with no `id` is new. The position key is DEFERRABLE (V39),
+  so blocks can swap places in one save. **A block with places held, sold or
+  kept off sale** can't change ticket type, sell mode or section, drop a
+  taken place (`SeatingPlanValidator.covers`), sell fewer than are taken, or
+  be removed (400 `SEATING_PLAN_INVALID`, keys `blocks[i].…` and
+  `removed[<blockId>]`). Count stock follows a kept block: resized
+  (`resize`, never below sold + held), opened, or deleted when its mode changes.
+- **The seating lock** (`SeatingPlanRepository.LOCK_KEY`, a per-event advisory
+  lock): every booking takes it SHARED first in `persistBooking`
+  (`SeatingPlanService.requireNoPlanForBooking`, two statements per booking),
+  and every plan save, copy and apply takes it EXCLUSIVE before reading the
+  plan. So a first plan waits for bookings in flight and then sees them (409
+  `EVENT_HAS_BOOKINGS`), and a booking made after a plan sees it (409
+  `SEATED_EVENT`, "This event is sold by seat."; selling seats is TIC-40). Lock
+  order: seating lock, then everything a booking took before. The bookings
+  that block a plan include a CANCELLED one whose payment may still land
+  (`payment_open_until` in the future), since H2 could resurrect it.
+- **Series.**
+  - The generator copies the template's plan onto each new date right after the
+    seat layout (`SeatingPlanGateway.copy` →
+    `POST /bookings/internal/seating-plans/copy`, with seat-service's template →
+    date category map). Anything but DONE leaves the date GENERATING (hidden)
+    for the next run.
+  - A date's plan changed through the API is `own_edits` (V39).
+  - Apply-to-dates replaces only a date whose plan is the template's untouched
+    copy with nothing taken, each date in its own transaction.
+  - Dates come from `GET /events/internal/series-dates`, deleted ones included.
+- **Internal endpoints** (`SeatingPlanInternalController`) are not behind the
+  switch: an existing plan must keep answering capacity checks and the
+  generator. They ride `/bookings/internal/**` (permitAll + token +
+  `booking-internal-deny`).
+- **Not built here:** holding single seats (TIC-7, the `BLOCKED` claim is
+  ready); seat-service's category seat counts following the plan (TIC-38);
+  selling seats (TIC-40).
+- **Deploy:** booking-service, then event-service. An event-service ahead of
+  booking-service refuses every capacity cut (503) and leaves new series dates
+  hidden until booking-service answers. V39: two columns with constant
+  defaults and a re-made unique key, on new tables. Pinned by
+  `SeatingPlanServiceTest`, `SeatingPlanValidatorTest`, `SeatingPlanPostgresIT`
+  (incl. the lock race), `SeatingPlanGatewayContractTest`, and cases in
+  `SeriesDateGeneratorTest`, `EventServiceTest` and `GatewayRouteTableTest`.
 
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 

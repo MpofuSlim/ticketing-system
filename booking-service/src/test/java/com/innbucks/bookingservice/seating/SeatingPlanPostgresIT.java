@@ -1,35 +1,74 @@
 package com.innbucks.bookingservice.seating;
 
+import com.innbucks.bookingservice.dto.ApiResult;
+import com.innbucks.bookingservice.dto.ApprovedLayoutDTO;
+import com.innbucks.bookingservice.dto.CategoryLookupDTO;
+import com.innbucks.bookingservice.dto.EventLookupDTO;
 import com.innbucks.bookingservice.exception.ApiProblemException;
 import com.innbucks.bookingservice.testsupport.BookingStockPostgresTestBase;
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Seating plans and their stock (V38, TIC-6) against real Postgres: what a
- * save writes, the constraints that keep a place from being sold twice or a
- * count from going over, changing a plan, the active-bookings guard, and the
- * copy onto a series date.
+ * Seating plans and their stock (V38, V39; TIC-6, TIC-36) against real
+ * Postgres: what a save writes, the constraints that keep a place from being
+ * sold twice or a count from going over, changing a plan in place, the
+ * bookings guard and the seating lock that makes it hold, the copy onto a
+ * series date, and the endpoints through the real filter chain.
  */
 class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
 
     @Autowired private SeatingPlanService service;
+    @MockitoBean private SeatingMapClient seatingMapClient;
 
     private final UUID eventId = UUID.randomUUID();
     private final UUID dateId = UUID.randomUUID();
+    private final UUID organizer = UUID.randomUUID();
     private final UUID floor = UUID.randomUUID();
     private final UUID vip = UUID.randomUUID();
     private final UUID general = UUID.randomUUID();
+
+    @BeforeEach
+    void stubs() {
+        when(seatingMapClient.approved(SeatingMaps.VERSION)).thenReturn(ApiResult.ok("Version retrieved",
+                ApprovedLayoutDTO.builder().versionId(SeatingMaps.VERSION).status("APPROVED").schemaVersion(1)
+                        .content(SeatingMaps.content()).build()));
+        when(eventServiceClient.getEventInternal(eq(eventId), any())).thenReturn(ApiResult.ok(EventLookupDTO.builder()
+                .eventId(eventId).tenantUserUuid(organizer).title("Cup final").totalCapacity(600).build()));
+        when(seatServiceClient.categoriesForEvent(eventId)).thenReturn(ApiResult.ok(List.of(
+                CategoryLookupDTO.builder().seatCategoryId(floor).eventId(eventId).name("Floor").build(),
+                CategoryLookupDTO.builder().seatCategoryId(vip).eventId(eventId).name("VIP").build(),
+                CategoryLookupDTO.builder().seatCategoryId(general).eventId(eventId).name("General").build())));
+    }
 
     @AfterEach
     void cleanUp() {
@@ -37,8 +76,11 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
             jdbc.update("DELETE FROM seating_claims WHERE event_id = ?", event);
             jdbc.update("DELETE FROM seating_count_stock WHERE event_id = ?", event);
             jdbc.update("DELETE FROM seating_plans WHERE event_id = ?", event);
+            jdbc.update("DELETE FROM booking_items WHERE booking_id IN (SELECT id FROM bookings WHERE event_id = ?)",
+                    event);
             jdbc.update("DELETE FROM bookings WHERE event_id = ?", event);
         }
+        deleteSeeded();
     }
 
     private PlanRequest plan(int floorPlaces) {
@@ -59,24 +101,36 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
                 VALUES (?, ?, ?, ?, 'BLOCKED', now(), now())""", UUID.randomUUID(), event, place, blockId);
     }
 
+    private void booking(UUID event, String status) {
+        UUID booking = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO bookings (id, version, user_email, event_id, confirmation_number, link_token, status,
+                                      total_amount, availability_released)
+                VALUES (?, 0, 'it@example.com', ?, ?, ?, ?, 10.00, false)""", booking, event,
+                "INN-IT-" + booking.toString().substring(0, 8), booking.toString().replace("-", ""), status);
+    }
+
+    private String organizerBearer(UUID organizerUuid) {
+        return bearer("organizer@example.com", List.of("EVENT_ORGANIZER"),
+                Map.of("organizerUuid", organizerUuid.toString()));
+    }
+
+    // ------------------------------------------------------------ the model
+
     @Test
     void aSave_writesThePlan_itsBlocks_andACounterPerCountBlock() {
         SeatingPlanService.PlanView view = save(null, plan(400));
 
-        assertThat(jdbc.queryForObject("SELECT revision FROM seating_plans WHERE event_id = ?", Long.class, eventId))
-                .isZero();
         assertThat(jdbc.queryForList(
-                "SELECT kind, section_code, places, capacity, place_count FROM seating_plan_blocks "
+                "SELECT kind, sell_mode, section_code, places, capacity, place_count FROM seating_plan_blocks "
                         + "WHERE plan_id = ? ORDER BY position", view.plan().getId()))
-                .extracting(r -> r.get("kind") + "|" + r.get("section_code") + "|" + r.get("places") + "|"
-                        + r.get("capacity") + "|" + r.get("place_count"))
-                .containsExactly("SECTION|F|null|400|400", "ROWS|N1|[\"A\"]|null|9", "UNITS|VIP|[\"T1\",\"T2\"]|null|2");
+                .extracting(r -> r.get("kind") + "|" + r.get("sell_mode") + "|" + r.get("section_code") + "|"
+                        + r.get("places") + "|" + r.get("capacity") + "|" + r.get("place_count"))
+                .containsExactly("SECTION|BY_COUNT|F|null|400|400", "ROWS|BY_SEAT|N1|[\"A\"]|null|9",
+                        "UNITS|BY_SEAT|VIP|[\"T1\",\"T2\"]|null|2");
         assertThat(jdbc.queryForList("SELECT capacity, sold, held FROM seating_count_stock WHERE event_id = ?",
                 eventId)).singleElement().satisfies(r -> assertThat(r)
                 .containsEntry("capacity", 400).containsEntry("sold", 0).containsEntry("held", 0));
-        assertThat(service.find(eventId)).get().satisfies(found ->
-                assertThat(found.blocks()).extracting(SeatingPlanBlock::getPlaces)
-                        .containsExactly(null, List.of("A"), List.of("T1", "T2")));
     }
 
     @Test
@@ -93,55 +147,96 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
                 + "WHERE block_id = ?", countBlock))
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasMessageContaining("chk_seating_count_stock_fits");
-        assertThatThrownBy(() -> jdbc.update("""
-                INSERT INTO seating_claims (id, event_id, place_key, block_id, status, created_at, updated_at)
-                VALUES (?, ?, 'N1:A:2', ?, 'SOLD', now(), now())""", UUID.randomUUID(), eventId, rowsBlock))
-                .as("a sold seat names its booking")
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_plan_blocks SET capacity = NULL WHERE id = ?",
+                countBlock))
+                .as("a count block keeps its capacity")
                 .isInstanceOf(DataIntegrityViolationException.class)
-                .hasMessageContaining("chk_seating_claims_booking");
+                .hasMessageContaining("chk_seating_plan_blocks_count_capacity");
     }
 
     @Test
-    void aChange_needsTheRevision_andIsRefusedOncePlacesAreTaken() {
-        save(null, plan(400));
+    void aChange_keepsBlocksInPlace_swapsPositions_andKeepsWhatIsTaken() {
+        SeatingPlanService.PlanView first = save(null, plan(400));
+        SeatingPlanBlock floorBlock = first.blocks().get(0);
+        SeatingPlanBlock vipBlock = first.blocks().get(2);
+        claim(eventId, vipBlock.getId(), "VIP:T1");
 
-        SeatingPlanService.PlanView changed = save(0L, plan(250));
+        PlanRequest swapped = new PlanRequest(SeatingMaps.VERSION, List.of(
+                new PlanRequest.Block(vipBlock.getId(), vip, PlanBlockKind.UNITS, "VIP", null, null,
+                        List.of("T1", "T2"), null, null),
+                new PlanRequest.Block(floorBlock.getId(), floor, PlanBlockKind.SECTION, "F", null, null, null, 450,
+                        null)));
+        SeatingPlanService.PlanView changed = save(0L, swapped);
+
         assertThat(changed.plan().getRevision()).isEqualTo(1);
+        assertThat(changed.blocks()).extracting(SeatingPlanBlock::getId)
+                .containsExactly(vipBlock.getId(), floorBlock.getId());
+        assertThat(changed.takenByBlock()).containsEntry(vipBlock.getId(), 1L);
+        assertThat(jdbc.queryForObject("SELECT capacity FROM seating_count_stock WHERE block_id = ?", Integer.class,
+                floorBlock.getId())).isEqualTo(450);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM seating_plan_blocks WHERE plan_id = ?", Integer.class,
-                changed.plan().getId())).isEqualTo(3);
-        assertThat(jdbc.queryForList("SELECT capacity FROM seating_count_stock WHERE event_id = ?", Integer.class,
-                eventId)).containsExactly(250);
+                changed.plan().getId())).as("the rows block was removed").isEqualTo(2);
 
-        assertThatThrownBy(() -> save(0L, plan(100))).isInstanceOfSatisfying(ApiProblemException.class,
-                e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.PLAN_CHANGED));
-        assertThatThrownBy(() -> save(null, plan(100))).isInstanceOfSatisfying(ApiProblemException.class,
-                e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.PLAN_CHANGED));
-
-        claim(eventId, changed.blocks().get(2).getId(), "VIP:T1");
-        assertThatThrownBy(() -> save(1L, plan(100))).isInstanceOfSatisfying(ApiProblemException.class,
-                e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.PLAN_IN_USE));
+        PlanRequest dropsTheVip = new PlanRequest(SeatingMaps.VERSION, List.of(
+                new PlanRequest.Block(floorBlock.getId(), floor, PlanBlockKind.SECTION, "F", null, null, null, 450,
+                        null)));
+        Throwable refused = catchThrowable(() -> save(1L, dropsTheVip));
+        assertThat(refused).isInstanceOfSatisfying(ApiProblemException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanValidator.INVALID));
         assertThat(jdbc.queryForObject("SELECT revision FROM seating_plans WHERE event_id = ?", Long.class, eventId))
                 .isEqualTo(1);
+        assertThatThrownBy(() -> save(0L, plan(100))).isInstanceOfSatisfying(ApiProblemException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.PLAN_CHANGED));
     }
 
     @Test
-    void anEventWithBookings_cantGetAPlan() {
-        UUID booking = UUID.randomUUID();
-        jdbc.update("""
-                INSERT INTO bookings (id, version, user_email, event_id, confirmation_number, link_token, status,
-                                      total_amount, availability_released)
-                VALUES (?, 0, 'it@example.com', ?, ?, ?, 'CONFIRMED', 10.00, false)""", booking, eventId,
-                "INN-IT-" + booking.toString().substring(0, 8), booking.toString().replace("-", ""));
+    void anEventWithBookings_cantGetAPlan_evenOneWhosePaymentMayStillLand() {
+        booking(eventId, "CONFIRMED");
+        assertThatThrownBy(() -> save(null, plan(400))).isInstanceOfSatisfying(ApiProblemException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.HAS_BOOKINGS));
 
-        assertThatThrownBy(() -> save(null, plan(400))).isInstanceOfSatisfying(ApiProblemException.class, e -> {
-            assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.HAS_BOOKINGS);
-            assertThat(e.getExtra()).containsEntry("activeBookings", 1L);
-        });
-        assertThat(service.find(eventId)).isEmpty();
+        jdbc.update("UPDATE bookings SET status = 'CANCELLED', cancel_reason = 'EXPIRED', "
+                + "payment_open_until = now() AT TIME ZONE 'UTC' + interval '20 minutes' WHERE event_id = ?", eventId);
+        assertThatThrownBy(() -> save(null, plan(400))).isInstanceOfSatisfying(ApiProblemException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.HAS_BOOKINGS));
+
+        jdbc.update("UPDATE bookings SET payment_open_until = NULL WHERE event_id = ?", eventId);
+        assertThat(save(null, plan(400)).plan().getRevision()).isZero();
     }
 
     @Test
-    void aSeriesDate_getsTheTemplatesPlan_withItsOwnTicketTypes_once() {
+    void aFirstPlan_waitsForABookingBeingMade_thenSeesIt() throws Exception {
+        TransactionTemplate tx = new TransactionTemplate(txManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> booking = pool.submit(() -> tx.executeWithoutResult(status -> {
+                service.requireNoPlanForBooking(eventId);
+                booking(eventId, "PENDING");
+                locked.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+            Future<Throwable> planSave = pool.submit(() -> catchThrowable(() -> save(null, plan(400))));
+            Thread.sleep(300);
+            assertThat(planSave.isDone()).as("the save waits for the booking's transaction").isFalse();
+            release.countDown();
+            booking.get(10, TimeUnit.SECONDS);
+            assertThat(planSave.get(10, TimeUnit.SECONDS)).isInstanceOfSatisfying(ApiProblemException.class,
+                    e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.HAS_BOOKINGS));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void aSeriesDate_getsTheTemplatesPlan_andApplyReplacesOnlyAnUntouchedCopy() {
         save(null, plan(400));
         UUID dateFloor = UUID.randomUUID();
         UUID dateGeneral = UUID.randomUUID();
@@ -154,13 +249,99 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
                 .isEqualTo(SeatingPlanService.CopyOutcome.COPIED);
         assertThat(service.copyFromTemplate(eventId, dateId, mapping, "series-generator"))
                 .isEqualTo(SeatingPlanService.CopyOutcome.ALREADY_HAS_PLAN);
-
         SeatingPlanService.PlanView copy = service.find(dateId).orElseThrow();
-        assertThat(copy.plan().getCopiedFromEventId()).isEqualTo(eventId);
-        assertThat(copy.plan().getLayoutVersionId()).isEqualTo(SeatingMaps.VERSION);
         assertThat(copy.blocks()).extracting(SeatingPlanBlock::getCategoryId)
                 .containsExactly(dateFloor, dateGeneral, dateVip);
+
+        save(0L, plan(300));
+        assertThat(service.applyTemplate(eventId, dateId, mapping, "staff"))
+                .isEqualTo(SeatingPlanService.CopyOutcome.UPDATED);
         assertThat(jdbc.queryForList("SELECT capacity FROM seating_count_stock WHERE event_id = ?", Integer.class,
-                dateId)).containsExactly(400);
+                dateId)).containsExactly(300);
+
+        claim(dateId, service.find(dateId).orElseThrow().blocks().get(2).getId(), "VIP:T1");
+        assertThat(service.applyTemplate(eventId, dateId, mapping, "staff"))
+                .isEqualTo(SeatingPlanService.CopyOutcome.KEPT_SOLD);
+    }
+
+    // ------------------------------------------------------------ the endpoints
+
+    @Test
+    void theOrganizer_savesAndReadsThePlan_andAnotherOrganizerSeesNothing() throws Exception {
+        String body = """
+                {"layoutVersionId":"%s","blocks":[
+                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":400},
+                  {"categoryId":"%s","kind":"ROWS","sectionCode":"N1","rows":["A"],"sellMode":"BY_COUNT"}]}
+                """.formatted(SeatingMaps.VERSION, floor, general);
+
+        String saved = mvc.perform(put("/seating-plans/events/" + eventId)
+                        .header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revision").value(0))
+                .andExpect(jsonPath("$.data.totalPlaces").value(409))
+                .andExpect(jsonPath("$.data.blocks[1].sellMode").value("BY_COUNT"))
+                .andExpect(jsonPath("$.data.blocks[1].capacity").value(9))
+                .andExpect(jsonPath("$.data.updatedBy").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(JsonPath.<String>read(saved, "$.data.planId")).isNotBlank();
+
+        mvc.perform(get("/seating-plans/events/" + eventId).header("Authorization", organizerBearer(organizer)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.blocks.length()").value(2));
+        mvc.perform(get("/seating-plans/events/" + eventId)
+                        .header("Authorization", organizerBearer(UUID.randomUUID())))
+                .andExpect(status().isNotFound());
+        mvc.perform(put("/seating-plans/events/" + eventId).header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("PLAN_CHANGED"))
+                .andExpect(jsonPath("$.data.revision").value(0));
+        mvc.perform(post("/seating-plans/events/" + eventId + "/check")
+                        .header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"layoutVersionId":"%s","blocks":[
+                                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","sellMode":"BY_SEAT"}]}
+                                """.formatted(SeatingMaps.VERSION, floor)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.errorCode").value("SEATING_PLAN_INVALID"))
+                .andExpect(jsonPath("$.data.blocks['blocks[0].sellMode']").exists());
+    }
+
+    @Test
+    void aCategoryBookingOnAPlanEvent_isRefused() throws Exception {
+        category(eventId, general, "General", 100);
+        save(null, plan(400));
+
+        mvc.perform(post("/bookings").contentType(MediaType.APPLICATION_JSON).content("""
+                        {"eventId":"%s","customerName":"Rufaro Moyo","phoneNumber":"+263771234567",
+                         "seats":[{"categoryId":"%s"}]}""".formatted(eventId, general)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("SEATED_EVENT"));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM bookings WHERE event_id = ?", Integer.class, eventId))
+                .isZero();
+    }
+
+    @Test
+    void theInternalCalls_needTheToken_andAnswerPlacesAndCopy() throws Exception {
+        mvc.perform(get("/bookings/internal/seating-plans/" + eventId + "/places"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/bookings/internal/seating-plans/" + eventId + "/places")
+                        .header("X-Internal-Token", internalToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasPlan").value(false));
+
+        save(null, plan(400));
+        mvc.perform(get("/bookings/internal/seating-plans/" + eventId + "/places")
+                        .header("X-Internal-Token", internalToken))
+                .andExpect(jsonPath("$.data.hasPlan").value(true))
+                .andExpect(jsonPath("$.data.places").value(411));
+        mvc.perform(post("/bookings/internal/seating-plans/copy").header("X-Internal-Token", internalToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"templateEventId":"%s","dateEventId":"%s",
+                                 "categoryIds":{"%s":"%s","%s":"%s","%s":"%s"}}""".formatted(eventId, dateId,
+                                floor, UUID.randomUUID(), general, UUID.randomUUID(), vip, UUID.randomUUID())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outcome").value("COPIED"));
     }
 }

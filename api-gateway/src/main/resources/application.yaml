@@ -651,6 +651,20 @@ spring:
                     redis-rate-limiter.requestedTokens: 1
                     key-resolver: "#{@gatewayKeyResolver}"
 
+            # Seating plans (TIC-36): booking-service owns the plan and its stock.
+            # Its internal calls live under /bookings/internal/** (booking-internal-deny).
+            - id: booking-seating-plans-route
+              uri: lb://booking-service
+              predicates:
+                - Path=/seating-plans/**
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH_PER_SECOND:50}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST_CAPACITY:100}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@gatewayKeyResolver}"
+
             - id: scans-route
               uri: lb://booking-service
               predicates:

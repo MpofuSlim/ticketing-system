@@ -4,8 +4,10 @@ import com.innbucks.bookingservice.exception.ApiProblemException;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -17,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,6 +37,8 @@ class SeatingPlanServiceTest {
     private final UUID eventId = UUID.randomUUID();
     private final UUID floor = UUID.randomUUID();
     private final UUID vip = UUID.randomUUID();
+    private final UUID general = UUID.randomUUID();
+    private final Set<UUID> categories = Set.of(floor, vip, general);
 
     {
         when(plans.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -46,36 +51,75 @@ class SeatingPlanServiceTest {
     }
 
     private SeatingPlan existing(long revision) {
-        LocalDateTime now = LocalDateTime.now(java.time.ZoneOffset.UTC);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         return SeatingPlan.builder().id(UUID.randomUUID()).eventId(eventId).layoutVersionId(SeatingMaps.VERSION)
                 .revision(revision).createdAt(now).updatedAt(now).build();
     }
 
+    private static SeatingPlanBlock countBlock(UUID planId, int position, UUID category, String section, int capacity) {
+        return SeatingPlanBlock.builder().id(UUID.randomUUID()).planId(planId).position(position).categoryId(category)
+                .kind(PlanBlockKind.SECTION).sellMode(SellMode.BY_COUNT).sectionCode(section).capacity(capacity)
+                .placeCount(capacity).build();
+    }
+
+    private static SeatingPlanBlock unitsBlock(UUID planId, int position, UUID category, List<String> units) {
+        return SeatingPlanBlock.builder().id(UUID.randomUUID()).planId(planId).position(position).categoryId(category)
+                .kind(PlanBlockKind.UNITS).sellMode(SellMode.BY_SEAT).sectionCode("VIP").places(units)
+                .placeCount(units.size()).build();
+    }
+
+    private static PlanRequest.Block keep(SeatingPlanBlock b, UUID category, PlanBlockKind kind, String section,
+                                          List<String> units, Integer capacity) {
+        return new PlanRequest.Block(b.getId(), category, kind, section, null, null, units, capacity, null);
+    }
+
+    private PlanView existingPlan(long revision, SeatingPlanBlock... current) {
+        SeatingPlan plan = existing(revision);
+        when(plans.lockByEventId(eventId)).thenReturn(Optional.of(plan));
+        when(plans.findByEventId(eventId)).thenReturn(Optional.of(plan));
+        when(blocks.findByPlanIdOrderByPosition(plan.getId())).thenReturn(List.of(current));
+        return new PlanView(plan);
+    }
+
+    private record PlanView(SeatingPlan plan) { }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> problems(Throwable e) {
+        assertThat(e).isInstanceOf(ApiProblemException.class);
+        ApiProblemException problem = (ApiProblemException) e;
+        assertThat(problem.getErrorCode()).isEqualTo(SeatingPlanValidator.INVALID);
+        return (Map<String, String>) problem.getExtra().get("blocks");
+    }
+
+    // ------------------------------------------------------------ first plan
+
     @Test
     @SuppressWarnings("unchecked")
-    void aFirstPlan_writesItsBlocks_andOpensACounterForEachCountBlockOnly() {
+    void aFirstPlan_takesTheEventLock_writesItsBlocks_andOpensACounterForEachCountBlockOnly() {
         when(plans.lockByEventId(eventId)).thenReturn(Optional.empty());
 
-        SeatingPlanService.PlanView view = service.save(eventId, null, request(), SeatingMaps.map(),
-                Set.of(floor, vip), "organizer@example.com");
+        SeatingPlanService.PlanView view = service.save(eventId, null, request(), SeatingMaps.map(), categories,
+                500, true, "organizer@example.com");
 
         assertThat(view.plan().getRevision()).isZero();
-        assertThat(view.plan().getCreatedBy()).isEqualTo("organizer@example.com");
+        assertThat(view.plan().isOwnEdits()).isTrue();
+        InOrder order = inOrder(plans);
+        order.verify(plans).lockEventExclusive(eventId);
+        order.verify(plans).lockByEventId(eventId);
         ArgumentCaptor<List<SeatingPlanBlock>> written = ArgumentCaptor.forClass(List.class);
         verify(blocks).saveAllAndFlush(written.capture());
-        assertThat(written.getValue()).extracting(SeatingPlanBlock::getKind)
-                .containsExactly(PlanBlockKind.SECTION, PlanBlockKind.UNITS);
-        assertThat(written.getValue().get(1).getPlaces()).containsExactly("T1");
+        assertThat(written.getValue()).extracting(SeatingPlanBlock::getSellMode)
+                .containsExactly(SellMode.BY_COUNT, SellMode.BY_SEAT);
         verify(countStock).open(written.getValue().get(0).getId(), eventId, 400);
         verify(countStock, never()).open(eq(written.getValue().get(1).getId()), any(), anyInt());
     }
 
     @Test
-    void anEventWithActiveBookings_cantGetAPlan() {
+    void anEventWithBookings_cantGetAPlan() {
         when(plans.lockByEventId(eventId)).thenReturn(Optional.empty());
-        when(bookings.countActiveByEvent(eventId)).thenReturn(3L);
+        when(bookings.countActiveByEvent(eq(eventId), any())).thenReturn(3L);
 
-        assertThatThrownBy(() -> service.save(eventId, null, request(), SeatingMaps.map(), Set.of(floor, vip), "a"))
+        assertThatThrownBy(() -> service.save(eventId, null, request(), SeatingMaps.map(), categories, "a"))
                 .isInstanceOfSatisfying(ApiProblemException.class, e -> {
                     assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.HAS_BOOKINGS);
                     assertThat(e.getExtra()).containsEntry("activeBookings", 3L);
@@ -84,40 +128,125 @@ class SeatingPlanServiceTest {
     }
 
     @Test
-    void aChange_needsTheRevisionTheCallerRead() {
-        when(plans.lockByEventId(eventId)).thenReturn(Optional.of(existing(4)));
+    void aFirstPlan_cantKeepABlock_andMustFitTheEventsCapacity() {
+        when(plans.lockByEventId(eventId)).thenReturn(Optional.empty());
+        PlanRequest withId = new PlanRequest(SeatingMaps.VERSION, List.of(new PlanRequest.Block(UUID.randomUUID(),
+                floor, PlanBlockKind.SECTION, "F", null, null, null, 400, null)));
+        assertThat(problems(org.assertj.core.api.Assertions.catchThrowable(() ->
+                service.save(eventId, null, withId, SeatingMaps.map(), categories, "a"))))
+                .containsKey("blocks[0].id");
 
-        assertThatThrownBy(() -> service.save(eventId, 3L, request(), SeatingMaps.map(), Set.of(floor, vip), "a"))
+        assertThat(problems(org.assertj.core.api.Assertions.catchThrowable(() ->
+                service.save(eventId, null, request(), SeatingMaps.map(), categories, 300, true, "a"))))
+                .containsEntry("capacity", "The plan sells 401 places, more than the event's capacity of 300. "
+                        + "Raise the event's capacity or sell fewer places.");
+        verify(plans, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void aChange_needsTheRevisionTheCallerRead() {
+        existingPlan(4);
+
+        assertThatThrownBy(() -> service.save(eventId, 3L, request(), SeatingMaps.map(), categories, "a"))
                 .isInstanceOfSatisfying(ApiProblemException.class, e -> {
                     assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.PLAN_CHANGED);
                     assertThat(e.getExtra()).containsEntry("revision", 4L);
                 });
-        assertThatThrownBy(() -> service.save(eventId, null, request(), SeatingMaps.map(), Set.of(floor, vip), "a"))
+        assertThatThrownBy(() -> service.save(eventId, null, request(), SeatingMaps.map(), categories, "a"))
                 .isInstanceOf(ApiProblemException.class);
 
         when(plans.lockByEventId(eventId)).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service.save(eventId, 0L, request(), SeatingMaps.map(), Set.of(floor, vip), "a"))
+        assertThatThrownBy(() -> service.save(eventId, 0L, request(), SeatingMaps.map(), categories, "a"))
                 .isInstanceOfSatisfying(ApiProblemException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.PLAN_CHANGED));
     }
 
-    @Test
-    void aChange_replacesTheBlocks_andBumpsTheRevision_onlyWhileNothingIsTaken() {
-        SeatingPlan plan = existing(4);
-        when(plans.lockByEventId(eventId)).thenReturn(Optional.of(plan));
+    // ------------------------------------------------------------ changing a plan
 
-        SeatingPlanService.PlanView view = service.save(eventId, 4L, request(), SeatingMaps.map(),
-                Set.of(floor, vip), "staff@innbucks.co.zw");
+    @Test
+    @SuppressWarnings("unchecked")
+    void aChange_keepsNamedBlocksInPlace_removesTheRest_andAddsNewOnes() {
+        SeatingPlan plan = existing(4);
+        SeatingPlanBlock floorBlock = countBlock(plan.getId(), 0, floor, "F", 400);
+        SeatingPlanBlock vipBlock = unitsBlock(plan.getId(), 1, vip, List.of("T1"));
+        when(plans.lockByEventId(eventId)).thenReturn(Optional.of(plan));
+        when(plans.findByEventId(eventId)).thenReturn(Optional.of(plan));
+        when(blocks.findByPlanIdOrderByPosition(plan.getId())).thenReturn(List.of(floorBlock, vipBlock));
+        PlanRequest change = new PlanRequest(SeatingMaps.VERSION, List.of(
+                new PlanRequest.Block(general, PlanBlockKind.ROWS, "N1", List.of("A"), null, null, null),
+                keep(floorBlock, floor, PlanBlockKind.SECTION, "F", null, 250)));
+
+        SeatingPlanService.PlanView view = service.save(eventId, 4L, change, SeatingMaps.map(), categories, 500,
+                true, "staff@innbucks.co.zw");
 
         assertThat(view.plan().getRevision()).isEqualTo(5);
-        assertThat(view.plan().getUpdatedBy()).isEqualTo("staff@innbucks.co.zw");
-        verify(countStock).deleteUntakenForEvent(eventId);
-        verify(blocks).deleteByPlanId(plan.getId());
+        assertThat(view.plan().isOwnEdits()).isTrue();
+        assertThat(floorBlock.getPosition()).as("kept, moved to the end").isEqualTo(1);
+        assertThat(floorBlock.getCapacity()).isEqualTo(250);
+        verify(countStock).resize(floorBlock.getId(), 250);
+        ArgumentCaptor<List<SeatingPlanBlock>> deleted = ArgumentCaptor.forClass(List.class);
+        verify(blocks).deleteAll(deleted.capture());
+        assertThat(deleted.getValue()).containsExactly(vipBlock);
+        ArgumentCaptor<List<SeatingPlanBlock>> saved = ArgumentCaptor.forClass(List.class);
+        verify(blocks, org.mockito.Mockito.times(2)).saveAllAndFlush(saved.capture());
+        assertThat(saved.getAllValues().get(1)).singleElement().satisfies(added -> {
+            assertThat(added.getCategoryId()).isEqualTo(general);
+            assertThat(added.getPosition()).isZero();
+            assertThat(added.getPlaces()).containsExactly("A");
+        });
+    }
 
-        when(claims.countByEventId(eventId)).thenReturn(1L);
-        assertThatThrownBy(() -> service.save(eventId, 5L, request(), SeatingMaps.map(), Set.of(floor, vip), "a"))
-                .isInstanceOfSatisfying(ApiProblemException.class,
-                        e -> assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.PLAN_IN_USE));
+    @Test
+    void aBlockWithTakenPlaces_keepsItsTicketTypeSectionAndPlaces_andCantShrinkOrGo() {
+        SeatingPlan plan = existing(1);
+        SeatingPlanBlock floorBlock = countBlock(plan.getId(), 0, floor, "F", 400);
+        SeatingPlanBlock vipBlock = unitsBlock(plan.getId(), 1, vip, List.of("T1", "T2"));
+        when(plans.lockByEventId(eventId)).thenReturn(Optional.of(plan));
+        when(blocks.findByPlanIdOrderByPosition(plan.getId())).thenReturn(List.of(floorBlock, vipBlock));
+        when(countStock.findByEventId(eventId)).thenReturn(List.of(SeatingCountStock.builder()
+                .blockId(floorBlock.getId()).eventId(eventId).capacity(400).sold(120).held(0).build()));
+        when(claims.takenPlaces(eventId)).thenReturn(List.of(new TakenPlace(vipBlock.getId(), "VIP:T1")));
+
+        PlanRequest shrink = new PlanRequest(SeatingMaps.VERSION, List.of(
+                keep(floorBlock, floor, PlanBlockKind.SECTION, "F", null, 100),
+                keep(vipBlock, vip, PlanBlockKind.UNITS, "VIP", List.of("T2"), null)));
+        assertThat(problems(org.assertj.core.api.Assertions.catchThrowable(() ->
+                service.save(eventId, 1L, shrink, SeatingMaps.map(), categories, "a"))))
+                .containsEntry("blocks[0].capacity", "120 places are held, sold or kept off sale in this block, so "
+                        + "it can't sell fewer than 120.")
+                .containsEntry("blocks[1]", "1 place is held, sold or kept off sale in this block, so it must keep "
+                        + "them. VIP:T1 is no longer in it.");
+
+        PlanRequest retype = new PlanRequest(SeatingMaps.VERSION, List.of(
+                keep(floorBlock, general, PlanBlockKind.SECTION, "F", null, 400)));
+        assertThat(problems(org.assertj.core.api.Assertions.catchThrowable(() ->
+                service.save(eventId, 1L, retype, SeatingMaps.map(), categories, "a"))))
+                .containsEntry("blocks[0].categoryId", "120 places are held, sold or kept off sale in this block, "
+                        + "so its ticket type can't change.")
+                .containsEntry("removed[" + vipBlock.getId() + "]", "The block on section VIP has 1 place held, "
+                        + "sold or kept off sale, so it can't be removed.");
+        verify(blocks, never()).deleteAll(any());
+        verify(plans, never()).saveAndFlush(any());
+
+        PlanRequest grow = new PlanRequest(SeatingMaps.VERSION, List.of(
+                keep(floorBlock, floor, PlanBlockKind.SECTION, "F", null, 450),
+                keep(vipBlock, vip, PlanBlockKind.SECTION, "VIP", null, null)));
+        assertThat(service.save(eventId, 1L, grow, SeatingMaps.map(), categories, "a").plan().getRevision())
+                .isEqualTo(2);
+        verify(countStock).resize(floorBlock.getId(), 450);
+    }
+
+    @Test
+    void anUnknownBlockId_isRefused() {
+        SeatingPlan plan = existing(0);
+        when(plans.lockByEventId(eventId)).thenReturn(Optional.of(plan));
+        when(blocks.findByPlanIdOrderByPosition(plan.getId())).thenReturn(List.of());
+        PlanRequest stale = new PlanRequest(SeatingMaps.VERSION, List.of(new PlanRequest.Block(UUID.randomUUID(),
+                floor, PlanBlockKind.SECTION, "F", null, null, null, 400, null)));
+
+        assertThat(problems(org.assertj.core.api.Assertions.catchThrowable(() ->
+                service.save(eventId, 0L, stale, SeatingMaps.map(), categories, "a"))))
+                .containsEntry("blocks[0].id", "This plan has no block with this id. Leave the id out for a new block.");
     }
 
     @Test
@@ -131,60 +260,110 @@ class SeatingPlanServiceTest {
         verify(plans, never()).lockByEventId(any());
     }
 
+    // ------------------------------------------------------------ bookings
+
+    @Test
+    void aCategoryBookingOnAPlanEvent_isRefused_underTheSharedLock() {
+        when(plans.existsByEventId(eventId)).thenReturn(true);
+
+        assertThatThrownBy(() -> service.requireNoPlanForBooking(eventId))
+                .isInstanceOfSatisfying(ApiProblemException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.SEATED_EVENT);
+                    assertThat(e.getStatus().value()).isEqualTo(409);
+                });
+        InOrder order = inOrder(plans);
+        order.verify(plans).lockEventShared(eventId);
+        order.verify(plans).existsByEventId(eventId);
+
+        UUID other = UUID.randomUUID();
+        service.requireNoPlanForBooking(other);
+        verify(plans).lockEventShared(other);
+    }
+
+    // ------------------------------------------------------------ series
+
+    private SeatingPlan template(UUID templateId) {
+        SeatingPlan templatePlan = existing(2);
+        templatePlan.setLayoutVersionId(SeatingMaps.VERSION);
+        when(plans.findByEventId(templateId)).thenReturn(Optional.of(templatePlan));
+        when(blocks.findByPlanIdOrderByPosition(templatePlan.getId())).thenReturn(List.of(
+                countBlock(templatePlan.getId(), 0, floor, "F", 400),
+                unitsBlock(templatePlan.getId(), 1, vip, List.of("T1"))));
+        return templatePlan;
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void copy_mapsTheTicketTypes_andIsSafeToRepeat() {
-        UUID template = UUID.randomUUID();
+        UUID templateId = UUID.randomUUID();
         UUID date = UUID.randomUUID();
-        SeatingPlan templatePlan = existing(2);
+        template(templateId);
+        when(plans.lockByEventId(date)).thenReturn(Optional.empty());
         UUID dateFloor = UUID.randomUUID();
         UUID dateVip = UUID.randomUUID();
-        when(plans.findByEventId(template)).thenReturn(Optional.of(templatePlan));
-        when(plans.lockByEventId(date)).thenReturn(Optional.empty());
-        when(blocks.findByPlanIdOrderByPosition(templatePlan.getId())).thenReturn(List.of(
-                SeatingPlanBlock.builder().id(UUID.randomUUID()).planId(templatePlan.getId()).position(0)
-                        .categoryId(floor).kind(PlanBlockKind.SECTION).sectionCode("F").capacity(400)
-                        .placeCount(400).build(),
-                SeatingPlanBlock.builder().id(UUID.randomUUID()).planId(templatePlan.getId()).position(1)
-                        .categoryId(vip).kind(PlanBlockKind.UNITS).sectionCode("VIP").places(List.of("T1"))
-                        .placeCount(1).build()));
 
-        assertThat(service.copyFromTemplate(template, date, Map.of(floor, dateFloor, vip, dateVip), "series"))
+        assertThat(service.copyFromTemplate(templateId, date, Map.of(floor, dateFloor, vip, dateVip), "series"))
                 .isEqualTo(SeatingPlanService.CopyOutcome.COPIED);
 
+        verify(plans).lockEventExclusive(date);
         ArgumentCaptor<SeatingPlan> plan = ArgumentCaptor.forClass(SeatingPlan.class);
         verify(plans).saveAndFlush(plan.capture());
-        assertThat(plan.getValue().getEventId()).isEqualTo(date);
-        assertThat(plan.getValue().getCopiedFromEventId()).isEqualTo(template);
-        assertThat(plan.getValue().getLayoutVersionId()).isEqualTo(SeatingMaps.VERSION);
+        assertThat(plan.getValue().getCopiedFromEventId()).isEqualTo(templateId);
+        assertThat(plan.getValue().isOwnEdits()).isFalse();
         ArgumentCaptor<List<SeatingPlanBlock>> written = ArgumentCaptor.forClass(List.class);
         verify(blocks).saveAllAndFlush(written.capture());
         assertThat(written.getValue()).extracting(SeatingPlanBlock::getCategoryId).containsExactly(dateFloor, dateVip);
+        assertThat(written.getValue()).extracting(SeatingPlanBlock::getSellMode)
+                .containsExactly(SellMode.BY_COUNT, SellMode.BY_SEAT);
         verify(countStock).open(written.getValue().get(0).getId(), date, 400);
 
         when(plans.lockByEventId(date)).thenReturn(Optional.of(existing(0)));
-        assertThat(service.copyFromTemplate(template, date, Map.of(), "series"))
+        assertThat(service.copyFromTemplate(templateId, date, Map.of(), "series"))
                 .isEqualTo(SeatingPlanService.CopyOutcome.ALREADY_HAS_PLAN);
         assertThat(service.copyFromTemplate(UUID.randomUUID(), date, Map.of(), "series"))
                 .isEqualTo(SeatingPlanService.CopyOutcome.NO_TEMPLATE_PLAN);
     }
 
     @Test
-    void copy_isRefused_whenTheDateLacksATicketType() {
-        UUID template = UUID.randomUUID();
+    void copy_writesNothing_whenTheDateLacksATicketType() {
+        UUID templateId = UUID.randomUUID();
         UUID date = UUID.randomUUID();
-        SeatingPlan templatePlan = existing(0);
-        when(plans.findByEventId(template)).thenReturn(Optional.of(templatePlan));
+        template(templateId);
         when(plans.lockByEventId(date)).thenReturn(Optional.empty());
-        when(blocks.findByPlanIdOrderByPosition(templatePlan.getId())).thenReturn(List.of(
-                SeatingPlanBlock.builder().id(UUID.randomUUID()).position(0).categoryId(vip)
-                        .kind(PlanBlockKind.SECTION).sectionCode("VIP").placeCount(2).build()));
 
-        assertThatThrownBy(() -> service.copyFromTemplate(template, date, Map.of(), "series"))
-                .isInstanceOfSatisfying(ApiProblemException.class, e -> {
-                    assertThat(e.getErrorCode()).isEqualTo(SeatingPlanService.TICKET_TYPES_DIFFER);
-                    assertThat(e.getExtra()).containsEntry("missingCategoryIds", List.of(vip));
-                });
+        assertThat(service.copyFromTemplate(templateId, date, Map.of(floor, UUID.randomUUID()), "series"))
+                .isEqualTo(SeatingPlanService.CopyOutcome.TICKET_TYPES_DIFFER);
         verify(plans, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void apply_replacesAnUneditedCopy_andKeepsADateWithItsOwnChangesOrSales() {
+        UUID templateId = UUID.randomUUID();
+        template(templateId);
+        Map<UUID, UUID> mapping = Map.of(floor, UUID.randomUUID(), vip, UUID.randomUUID());
+
+        UUID edited = UUID.randomUUID();
+        SeatingPlan own = existing(3);
+        own.setOwnEdits(true);
+        when(plans.lockByEventId(edited)).thenReturn(Optional.of(own));
+        assertThat(service.applyTemplate(templateId, edited, mapping, "staff"))
+                .isEqualTo(SeatingPlanService.CopyOutcome.KEPT_OWN);
+
+        UUID sold = UUID.randomUUID();
+        when(plans.lockByEventId(sold)).thenReturn(Optional.of(existing(0)));
+        when(claims.takenPlaces(sold)).thenReturn(List.of(new TakenPlace(UUID.randomUUID(), "VIP:T1")));
+        assertThat(service.applyTemplate(templateId, sold, mapping, "staff"))
+                .isEqualTo(SeatingPlanService.CopyOutcome.KEPT_SOLD);
+
+        UUID untouched = UUID.randomUUID();
+        SeatingPlan copy = existing(0);
+        when(plans.lockByEventId(untouched)).thenReturn(Optional.of(copy));
+        SeatingPlanBlock oldCount = countBlock(copy.getId(), 0, UUID.randomUUID(), "F", 300);
+        when(blocks.findByPlanIdOrderByPosition(copy.getId())).thenReturn(List.of(oldCount));
+        assertThat(service.applyTemplate(templateId, untouched, mapping, "staff"))
+                .isEqualTo(SeatingPlanService.CopyOutcome.UPDATED);
+        assertThat(copy.getRevision()).isEqualTo(1);
+        assertThat(copy.isOwnEdits()).isFalse();
+        verify(countStock).deleteUntaken(oldCount.getId());
     }
 }

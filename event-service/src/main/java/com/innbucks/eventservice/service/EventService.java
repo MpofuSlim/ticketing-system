@@ -926,6 +926,38 @@ public class EventService {
         }
     }
 
+    /**
+     * A seating plan (booking-service, TIC-36) sells no more places than the
+     * event's capacity, so lowering the capacity below the plan is refused
+     * (409). Asked only when the capacity goes down. FAILS CLOSED: no answer
+     * from booking-service is a 503, never "no plan".
+     */
+    private void requireCapacityCoversSeatingPlan(UUID eventId, int newCapacity) {
+        if (seatingPlans == null) {
+            return;
+        }
+        int places = seatingPlans.placesIfKnown(eventId).orElseThrow(() -> {
+            log.warn("Capacity update refused, booking-service unreachable for the seating plan eventId={}", eventId);
+            return new ServiceUnavailableException("Cannot check this event's seating plan right now. "
+                    + "Please try again shortly.");
+        });
+        if (newCapacity < places) {
+            log.warn("Capacity update refused, below the seating plan eventId={} requested={} plan={}",
+                    eventId, newCapacity, places);
+            throw new ConflictException("This event's seating plan sells " + places
+                    + " places, so its capacity cannot be set to " + newCapacity
+                    + ". Sell fewer places in the plan first.");
+        }
+    }
+
+    private com.innbucks.eventservice.client.SeatingPlanGateway seatingPlans;
+
+    /** booking-service's seating plans (TIC-36); absent in hand-built tests, where no event has one. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSeatingPlans(com.innbucks.eventservice.client.SeatingPlanGateway seatingPlans) {
+        this.seatingPlans = seatingPlans;
+    }
+
     private Event requireOwnedEvent(UUID tenantUserUuid, String role, UUID eventId, String action) {
         Event event = eventRepository.findByEventIdAndDeletedFalse(eventId)
                 .orElseThrow(() -> {
@@ -1169,6 +1201,9 @@ public class EventService {
         }
         if (request.getTotalCapacity() != null) {
             requireCapacityCoversAllocation(eventId, request.getTotalCapacity());
+            if (request.getTotalCapacity() < event.getTotalCapacity()) {
+                requireCapacityCoversSeatingPlan(eventId, request.getTotalCapacity());
+            }
             int diff = request.getTotalCapacity() - event.getTotalCapacity();
             event.setTotalCapacity(request.getTotalCapacity());
             event.setAvailableTickets(event.getAvailableTickets() + diff);

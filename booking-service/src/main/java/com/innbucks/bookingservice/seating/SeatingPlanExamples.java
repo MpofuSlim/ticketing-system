@@ -1,0 +1,82 @@
+package com.innbucks.bookingservice.seating;
+
+/** Swagger bodies for the seating plan endpoints (TIC-36); the ids line up across them. */
+final class SeatingPlanExamples {
+
+    private SeatingPlanExamples() {
+    }
+
+    static final String SAVE_BODY = """
+            {"revision":null,"layoutVersionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+             "blocks":[
+              {"categoryId":"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f","kind":"SECTION","sectionCode":"F","capacity":300},
+              {"categoryId":"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11","kind":"ROWS","sectionCode":"N1","rows":["A","B"]},
+              {"categoryId":"2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091","kind":"UNITS","sectionCode":"VIP","units":["T1","T2"]}]}""";
+
+    static final String PLAN = """
+            {"eventId":"3fa85f64-5717-4562-b3fc-2c963f66afa6","planId":"0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
+             "layoutVersionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","revision":0,"ownEdits":false,
+             "totalPlaces":315,"updatedAt":"2026-12-01T10:15:00+02:00",
+             "blocks":[
+              {"id":"c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f","position":0,
+               "categoryId":"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f","kind":"SECTION","sellMode":"BY_COUNT",
+               "sectionCode":"F","capacity":300,"placeCount":300,"placesTaken":0},
+              {"id":"d2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f60","position":1,
+               "categoryId":"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11","kind":"ROWS","sellMode":"BY_SEAT",
+               "sectionCode":"N1","rows":["A","B"],"placeCount":13,"placesTaken":0},
+              {"id":"e3f4a5b6-c7d8-4e9f-8a1b-2c3d4e5f6071","position":2,
+               "categoryId":"2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091","kind":"UNITS","sellMode":"BY_SEAT",
+               "sectionCode":"VIP","units":["T1","T2"],"placeCount":2,"placesTaken":0}]}""";
+
+    static final String CHECK = """
+            {"code":"200 OK","message":"The plan fits the map",
+             "data":{"totalPlaces":315,"eventCapacity":500,
+                     "placesByCategory":{"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f":300,
+                                         "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11":13,
+                                         "2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091":2}}}""";
+
+    static final String INVALID_400 = """
+            {"code":"400 BAD_REQUEST","message":"The seating plan doesn't fit the map.",
+             "data":{"errorCode":"SEATING_PLAN_INVALID","blocks":{
+               "blocks[1].rows[1]":"Section N1 has no row \\"Z\\".",
+               "blocks[2].units[0]":"Unit VIP:T3 is for crew and is never sold.",
+               "capacity":"The plan sells 615 places, more than the event's capacity of 500. Raise the event's capacity or sell fewer places."}}}""";
+
+    static final String TAKEN_400 = """
+            {"code":"400 BAD_REQUEST","message":"The seating plan doesn't fit the map.",
+             "data":{"errorCode":"SEATING_PLAN_INVALID","blocks":{
+               "blocks[0].capacity":"120 places are held, sold or kept off sale in this block, so it can't sell fewer than 120."}}}""";
+
+    static final String NOT_APPROVED_400 = """
+            {"code":"400 BAD_REQUEST","message":"That seating layout version doesn't exist or isn't approved.",
+             "data":{"errorCode":"LAYOUT_NOT_APPROVED"}}""";
+
+    static final String CHANGED_409 = """
+            {"code":"409 CONFLICT","message":"This seating plan was changed by someone else just now. Reload it and try again.",
+             "data":{"errorCode":"PLAN_CHANGED","revision":4}}""";
+
+    static final String HAS_BOOKINGS_409 = """
+            {"code":"409 CONFLICT","message":"This event already has bookings without a place on the map, so it can't get a seating plan.",
+             "data":{"errorCode":"EVENT_HAS_BOOKINGS","activeBookings":3}}""";
+
+    static final String NOT_TEMPLATE_409 = """
+            {"code":"409 CONFLICT","message":"This event isn't a series template. Save a plan on it directly.",
+             "data":{"errorCode":"NOT_A_SERIES_TEMPLATE"}}""";
+
+    static final String PLAN_404 = """
+            {"code":"404 NOT_FOUND","message":"Seating plan not found","data":null}""";
+
+    static final String EVENT_404 = """
+            {"code":"404 NOT_FOUND","message":"Event not found","data":null}""";
+
+    static final String UNAVAILABLE_503 = """
+            {"code":"503 SERVICE_UNAVAILABLE","message":"We couldn't check this event just now. Try again.","data":null}""";
+
+    static final String APPLY = """
+            {"code":"200 OK","message":"Seating plan applied to the series' dates",
+             "data":{"templateEventId":"3fa85f64-5717-4562-b3fc-2c963f66afa6","dates":[
+               {"eventId":"7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f","outcome":"UPDATED"},
+               {"eventId":"8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a","outcome":"COPIED"},
+               {"eventId":"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b","outcome":"KEPT_OWN"},
+               {"eventId":"0f1a2b3c-4d5e-4f6a-9b7c-8d9e0f1a2b3c","outcome":"KEPT_SOLD"}]}}""";
+}

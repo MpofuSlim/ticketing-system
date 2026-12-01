@@ -176,6 +176,63 @@ class SeatingPlanValidatorTest {
     }
 
     @Test
+    void aSeatedBlock_maySellByCount_butStandingAndUnitsSellOnlyTheirOwnWay() {
+        CheckedPlan plan = SeatingPlanValidator.check(new PlanRequest(SeatingMaps.VERSION, List.of(
+                new PlanRequest.Block(null, VIP, PlanBlockKind.ROWS, "N1", List.of("A"), null, null, null,
+                        SellMode.BY_COUNT),
+                new PlanRequest.Block(null, GENERAL, PlanBlockKind.SEATS, "N1", null, List.of("N1:B:1"), null,
+                        null, null),
+                section(FLOOR, "F", 100))), SeatingMaps.map(), EVENT_CATEGORIES);
+
+        assertThat(plan.blocks()).extracting(CheckedPlan.Block::sellMode)
+                .containsExactly(SellMode.BY_COUNT, SellMode.BY_SEAT, SellMode.BY_COUNT);
+        assertThat(plan.blocks().get(0).capacity()).as("unreserved seating sells its seats").isEqualTo(9);
+        assertThat(plan.blocks().get(0).countBlock()).isTrue();
+
+        assertThat(problems(new PlanRequest.Block(null, FLOOR, PlanBlockKind.SECTION, "F", null, null, null, null,
+                SellMode.BY_SEAT))).containsEntry("blocks[0].sellMode",
+                "Section F is standing and has no seats, so it is sold BY_COUNT.");
+        assertThat(problems(new PlanRequest.Block(null, VIP, PlanBlockKind.SECTION, "VIP", null, null, null, null,
+                SellMode.BY_COUNT))).containsEntry("blocks[0].sellMode",
+                "Section VIP is sold by unit, each unit whole, so it is sold BY_SEAT.");
+    }
+
+    @Test
+    void theSameBlockTwice_andAPlanBiggerThanTheEvent_areRefused() {
+        UUID kept = UUID.randomUUID();
+        assertThat(problems(
+                new PlanRequest.Block(kept, FLOOR, PlanBlockKind.SECTION, "F", null, null, null, 100, null),
+                new PlanRequest.Block(kept, GENERAL, PlanBlockKind.SECTION, "F", null, null, null, 100, null)))
+                .containsEntry("blocks[1].id", "This block is already in the plan as blocks[0].");
+
+        ApiProblemException tooBig = catchThrowableOfType(ApiProblemException.class, () -> SeatingPlanValidator.check(
+                new PlanRequest(SeatingMaps.VERSION, List.of(section(FLOOR, "F", 450), units(VIP, "VIP", "T1"))),
+                SeatingMaps.map(), EVENT_CATEGORIES, 450));
+        assertThat(tooBig.getExtra().get("blocks")).isEqualTo(Map.of("capacity", "The plan sells 451 places, "
+                + "more than the event's capacity of 450. Raise the event's capacity or sell fewer places."));
+        assertThat(SeatingPlanValidator.check(new PlanRequest(SeatingMaps.VERSION, List.of(section(FLOOR, "F", 449),
+                units(VIP, "VIP", "T1"))), SeatingMaps.map(), EVENT_CATEGORIES, 450).totalPlaces()).isEqualTo(450);
+    }
+
+    @Test
+    void covers_tellsWhetherAChangedBlockStillHoldsATakenPlace() {
+        CheckedPlan plan = check(rows(VIP, "N1", "A"), seats(GENERAL, "N1", "N1:B:1"), units(FLOOR, "VIP", "T1"),
+                section(FLOOR, "F", 10));
+        CheckedPlan.Block rowsBlock = plan.blocks().get(0);
+        CheckedPlan.Block seatsBlock = plan.blocks().get(1);
+        CheckedPlan.Block unitsBlock = plan.blocks().get(2);
+
+        assertThat(SeatingPlanValidator.covers(SeatingMaps.map(), rowsBlock, "N1:A:3")).isTrue();
+        assertThat(SeatingPlanValidator.covers(SeatingMaps.map(), rowsBlock, "N1:B:3")).isFalse();
+        assertThat(SeatingPlanValidator.covers(SeatingMaps.map(), rowsBlock, "N1:A:5")).as("crew").isFalse();
+        assertThat(SeatingPlanValidator.covers(SeatingMaps.map(), seatsBlock, "N1:B:1")).isTrue();
+        assertThat(SeatingPlanValidator.covers(SeatingMaps.map(), seatsBlock, "N1:B:3")).isFalse();
+        assertThat(SeatingPlanValidator.covers(SeatingMaps.map(), unitsBlock, "VIP:T1")).isTrue();
+        assertThat(SeatingPlanValidator.covers(SeatingMaps.map(), unitsBlock, "VIP:T2")).isFalse();
+        assertThat(SeatingPlanValidator.covers(SeatingMaps.map(), plan.blocks().get(3), "F")).isFalse();
+    }
+
+    @Test
     void problemsAreCapped() {
         List<String> seatsList = new ArrayList<>();
         for (int i = 0; i < 150; i++) {

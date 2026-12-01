@@ -40,6 +40,14 @@ public interface SeatServiceClient {
             @RequestParam("to") String to,
             @org.springframework.web.bind.annotation.RequestHeader("X-Internal-Token") String internalToken);
 
+    /** An event's live ticket types (TIC-36: what a seating plan may sell). Public read. */
+    @GetMapping("/seat-categories")
+    ApiResult<List<CategoryLookupDTO>> categoriesForEvent(@RequestParam("eventId") UUID eventId);
+
+    /** Up to 100 events' ticket types in one call, each carrying its eventId (TIC-36: apply to series dates). */
+    @GetMapping("/seat-categories/by-events")
+    ApiResult<List<CategoryLookupDTO>> categoriesForEvents(@RequestParam("eventIds") List<UUID> eventIds);
+
     @GetMapping("/seats/available")
     ApiResult<List<AvailableSeatDTO>> getAvailableSeats(@RequestParam("categoryId") UUID categoryId,
                                                         @RequestParam("limit") int limit);

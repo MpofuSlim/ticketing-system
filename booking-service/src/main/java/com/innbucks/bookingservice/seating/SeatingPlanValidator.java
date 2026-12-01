@@ -27,6 +27,10 @@ import java.util.UUID;
  *   <li>A crew seat or unit is never sold: a block naming one is refused, and a
  *       whole section or row leaves it out. A seat in no block is never on
  *       sale either.</li>
+ *   <li>A block sells BY_SEAT or BY_COUNT (TIC-36): a standing section only by
+ *       count, a units section only by unit (BY_SEAT), a seated section either
+ *       way (BY_COUNT is unreserved seating: its seats, none named).</li>
+ *   <li>The plan sells no more places than the event's capacity, when known.</li>
  * </ul>
  *
  * <p>Every problem comes back at once, keyed by its place
@@ -50,6 +54,16 @@ public final class SeatingPlanValidator {
      * @param eventCategories the event's ticket types (seat-service category ids)
      */
     public static CheckedPlan check(PlanRequest request, SeatingMap map, Set<UUID> eventCategories) {
+        return check(request, map, eventCategories, null);
+    }
+
+    /**
+     * As {@link #check(PlanRequest, SeatingMap, Set)}, and the plan's places
+     * must fit {@code eventCapacity} (the event's total capacity; null = not
+     * checked).
+     */
+    public static CheckedPlan check(PlanRequest request, SeatingMap map, Set<UUID> eventCategories,
+                                    Integer eventCapacity) {
         Errors errors = new Errors();
         List<PlanRequest.Block> blocks = request == null || request.blocks() == null ? List.of() : request.blocks();
         UUID versionId = request == null ? null : request.layoutVersionId();
@@ -67,20 +81,36 @@ public final class SeatingPlanValidator {
 
         Map<String, Integer> placeOwner = new HashMap<>();
         Map<String, Integer> countBySection = new LinkedHashMap<>();
+        Map<UUID, Integer> idOwner = new HashMap<>();
         List<CheckedPlan.Block> checked = new ArrayList<>();
         for (int i = 0; i < blocks.size(); i++) {
-            CheckedPlan.Block block = checkBlock(i, blocks.get(i), map, eventCategories, placeOwner, errors);
+            PlanRequest.Block requested = blocks.get(i);
+            if (requested != null && requested.id() != null) {
+                Integer first = idOwner.putIfAbsent(requested.id(), i);
+                if (first != null) {
+                    errors.add("blocks[" + i + "].id", "This block is already in the plan as blocks[" + first + "].");
+                    continue;
+                }
+            }
+            CheckedPlan.Block block = checkBlock(i, requested, map, eventCategories, placeOwner, errors);
             if (block == null) {
                 continue;
             }
             checked.add(block);
-            if (block.countBlock()) {
+            if (block.countBlock() && map.section(block.sectionCode()).type() == SeatingMap.SectionType.STANDING) {
                 SeatingMap.Section section = map.section(block.sectionCode());
                 int total = countBySection.merge(section.code(), block.capacity(), Integer::sum);
                 if (total > section.capacity()) {
                     errors.add("blocks[" + i + "].capacity", "The blocks on section " + section.code()
                             + " add up to " + total + " places, more than its " + section.capacity() + ".");
                 }
+            }
+        }
+        if (errors.isEmpty() && eventCapacity != null) {
+            int total = checked.stream().mapToInt(CheckedPlan.Block::placeCount).sum();
+            if (total > eventCapacity) {
+                errors.add("capacity", "The plan sells " + total + " places, more than the event's capacity of "
+                        + eventCapacity + ". Raise the event's capacity or sell fewer places.");
             }
         }
         if (!errors.isEmpty()) {
@@ -150,6 +180,11 @@ public final class SeatingPlanValidator {
     private static CheckedPlan.Block standing(int i, PlanRequest.Block block, SeatingMap.Section section,
                                               boolean ok, Errors errors) {
         String path = "blocks[" + i + "]";
+        if (block.sellMode() == SellMode.BY_SEAT) {
+            errors.add(path + ".sellMode", "Section " + section.code() + " is standing and has no seats, so it is "
+                    + "sold BY_COUNT.");
+            return null;
+        }
         if (block.kind() != PlanBlockKind.SECTION) {
             errors.add(path + ".kind", "Section " + section.code() + " is standing, so it is sold by count: use a "
                     + "SECTION block.");
@@ -165,8 +200,8 @@ public final class SeatingPlanValidator {
                     + " places, so a block on it can't sell " + capacity + ".");
             return null;
         }
-        return ok ? new CheckedPlan.Block(i, block.categoryId(), PlanBlockKind.SECTION, section.code(), null,
-                capacity, capacity, true) : null;
+        return ok ? new CheckedPlan.Block(i, block.id(), block.categoryId(), PlanBlockKind.SECTION,
+                SellMode.BY_COUNT, section.code(), null, capacity, capacity) : null;
     }
 
     private static CheckedPlan.Block seated(int i, PlanRequest.Block block, SeatingMap.Section section, boolean ok,
@@ -222,8 +257,8 @@ public final class SeatingPlanValidator {
                 if (ok && places.isEmpty()) {
                     errors.add(path, "This block has no seat to sell.");
                 }
-                return ok && !places.isEmpty() ? new CheckedPlan.Block(i, block.categoryId(), PlanBlockKind.SEATS,
-                        section.code(), List.copyOf(places), null, places.size(), false) : null;
+                return ok && !places.isEmpty() ? seatedBlock(i, block, section, List.copyOf(places), places.size())
+                        : null;
             }
             case UNITS -> {
                 errors.add(path + ".kind", "Section " + section.code() + " is seated, so it is sold by seat: use a "
@@ -238,13 +273,25 @@ public final class SeatingPlanValidator {
         if (claimedElsewhere(keys, i, placeOwner, path, errors)) {
             ok = false;
         }
-        return ok ? new CheckedPlan.Block(i, block.categoryId(), block.kind(), section.code(),
-                places == null ? null : List.copyOf(places), null, keys.size(), false) : null;
+        return ok ? seatedBlock(i, block, section, places == null ? null : List.copyOf(places), keys.size()) : null;
+    }
+
+    /** A seated block sells BY_SEAT unless asked BY_COUNT (unreserved seating: its seats, none named). */
+    private static CheckedPlan.Block seatedBlock(int i, PlanRequest.Block block, SeatingMap.Section section,
+                                                 List<String> places, int seats) {
+        SellMode mode = block.sellMode() == null ? SellMode.BY_SEAT : block.sellMode();
+        return new CheckedPlan.Block(i, block.id(), block.categoryId(), block.kind(), mode, section.code(), places,
+                mode == SellMode.BY_COUNT ? seats : null, seats);
     }
 
     private static CheckedPlan.Block units(int i, PlanRequest.Block block, SeatingMap.Section section, boolean ok,
                                            Map<String, Integer> placeOwner, Errors errors) {
         String path = "blocks[" + i + "]";
+        if (block.sellMode() == SellMode.BY_COUNT) {
+            errors.add(path + ".sellMode", "Section " + section.code() + " is sold by unit, each unit whole, so it is "
+                    + "sold BY_SEAT.");
+            return null;
+        }
         if (block.kind() == PlanBlockKind.SECTION) {
             List<String> keys = section.sellableUnitKeys();
             if (keys.isEmpty()) {
@@ -254,8 +301,8 @@ public final class SeatingPlanValidator {
             if (claimedElsewhere(keys, i, placeOwner, path, errors)) {
                 return null;
             }
-            return ok ? new CheckedPlan.Block(i, block.categoryId(), PlanBlockKind.SECTION, section.code(), null,
-                    null, keys.size(), false) : null;
+            return ok ? new CheckedPlan.Block(i, block.id(), block.categoryId(), PlanBlockKind.SECTION,
+                    SellMode.BY_SEAT, section.code(), null, null, keys.size()) : null;
         }
         if (block.kind() != PlanBlockKind.UNITS) {
             errors.add(path + ".kind", "Section " + section.code() + " is sold by unit (each sold whole): use a "
@@ -288,8 +335,51 @@ public final class SeatingPlanValidator {
                 places.add(unit.code());
             }
         }
-        return ok ? new CheckedPlan.Block(i, block.categoryId(), PlanBlockKind.UNITS, section.code(),
-                List.copyOf(places), null, places.size(), false) : null;
+        return ok ? new CheckedPlan.Block(i, block.id(), block.categoryId(), PlanBlockKind.UNITS,
+                SellMode.BY_SEAT, section.code(), List.copyOf(places), null, places.size()) : null;
+    }
+
+    /**
+     * Whether a checked BY_SEAT block still sells this place (a seat key or a
+     * unit key, as stored on a claim): it is on the map, not for crew, and in
+     * the block. Used to keep a block's taken places when a plan changes.
+     */
+    public static boolean covers(SeatingMap map, CheckedPlan.Block block, String placeKey) {
+        if (placeKey == null || block.countBlock()) {
+            return false;
+        }
+        String[] parts = placeKey.split(":", -1);
+        SeatingMap.Section section = map.section(parts[0]);
+        if (section == null || !section.code().equals(block.sectionCode())) {
+            return false;
+        }
+        if (section.type() == SeatingMap.SectionType.UNITS) {
+            if (parts.length != 2) {
+                return false;
+            }
+            SeatingMap.Unit unit = section.unit(parts[1]);
+            return unit != null && !unit.crew()
+                    && (block.kind() == PlanBlockKind.SECTION || block.places().contains(unit.code()));
+        }
+        if (parts.length != 3) {
+            return false;
+        }
+        SeatingMap.Row row = section.row(parts[1]);
+        int number;
+        try {
+            number = Integer.parseInt(parts[2]);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        if (row == null || !row.has(number) || row.isCrew(number)) {
+            return false;
+        }
+        return switch (block.kind()) {
+            case SECTION -> true;
+            case ROWS -> block.places().contains(row.label());
+            case SEATS -> block.places().contains(SeatingMap.seatKey(section.code(), row.label(), number));
+            case UNITS -> false;
+        };
     }
 
     /** A typed seat key as the map spells it, or null (with the reason recorded). */

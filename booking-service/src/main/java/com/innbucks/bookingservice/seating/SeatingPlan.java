@@ -45,6 +45,10 @@ public class SeatingPlan {
     @Column(name = "copied_from_event_id")
     private UUID copiedFromEventId;
 
+    /** A series date's plan someone changed since it was copied: "apply to dates" keeps it. */
+    @Column(name = "own_edits", nullable = false)
+    private boolean ownEdits;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

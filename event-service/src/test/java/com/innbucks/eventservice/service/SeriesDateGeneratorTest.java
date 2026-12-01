@@ -295,6 +295,28 @@ class SeriesDateGeneratorTest {
     }
 
     @Test
+    void aDateWhoseSeatingPlanCannotBeCopied_waitsHidden_andTheCopyGetsTheTicketTypeMap() {
+        UUID dateId = generator.createDate(series.getSeriesId(), utc(12, 4, 17));
+        Map<UUID, UUID> types = Map.of(UUID.randomUUID(), UUID.randomUUID());
+        when(layouts.copyLayout(any(), any(), anyInt())).thenReturn(
+                new SeatLayoutGateway.LayoutCopy(SeatLayoutGateway.Outcome.DONE, types));
+        com.innbucks.eventservice.client.SeatingPlanGateway plans =
+                mock(com.innbucks.eventservice.client.SeatingPlanGateway.class);
+        generator.setSeatingPlans(plans);
+        when(plans.copy(template.getEventId(), dateId, types))
+                .thenReturn(com.innbucks.eventservice.client.SeatingPlanGateway.Copy.UNAVAILABLE);
+
+        assertThat(generator.finishDate(template.getEventId(), dateId)).isEqualTo(SeriesDateGenerator.Finish.WAITING);
+        assertThat(stored.get(dateId).getSeriesState()).isEqualTo(SeriesState.GENERATING);
+        assertThat(stored.get(dateId).isActive()).isFalse();
+
+        when(plans.copy(template.getEventId(), dateId, types))
+                .thenReturn(com.innbucks.eventservice.client.SeatingPlanGateway.Copy.DONE);
+        assertThat(generator.finishDate(template.getEventId(), dateId)).isEqualTo(SeriesDateGenerator.Finish.READY);
+        assertThat(stored.get(dateId).getSeriesState()).isEqualTo(SeriesState.READY);
+    }
+
+    @Test
     void aDateFinishedAfterItsSeriesWasUnpublished_isReadyButNotLive() {
         UUID dateId = generator.createDate(series.getSeriesId(), utc(12, 4, 17));
         series.setStatus(EventSeries.Status.DRAFT);

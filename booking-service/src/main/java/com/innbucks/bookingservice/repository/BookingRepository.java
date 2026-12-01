@@ -40,13 +40,14 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
     List<UUID> findActiveIdsByEvent(@Param("eventId") UUID eventId, @Param("limit") int limit);
 
     /**
-     * Active (PENDING or CONFIRMED) bookings of an event: an event with any
-     * cannot be given a seating plan (TIC-6), since those tickets were sold
-     * without a place on the map.
+     * Bookings of an event that hold or may still hold tickets: PENDING or
+     * CONFIRMED, or CANCELLED with a payment that may still land and
+     * resurrect it (H2). An event with any cannot be given a seating plan
+     * (TIC-6, TIC-36): those tickets were sold without a place on the map.
      */
-    @Query(value = "SELECT COUNT(*) FROM bookings WHERE event_id = :eventId AND status IN ('PENDING', 'CONFIRMED')",
-            nativeQuery = true)
-    long countActiveByEvent(@Param("eventId") UUID eventId);
+    @Query(value = "SELECT COUNT(*) FROM bookings WHERE event_id = :eventId AND (status IN ('PENDING', 'CONFIRMED') "
+            + "OR (status = 'CANCELLED' AND payment_open_until > :now))", nativeQuery = true)
+    long countActiveByEvent(@Param("eventId") UUID eventId, @Param("now") java.time.LocalDateTime now);
 
     // Phone-number lookup (most-recent first). One phone may have many
     // bookings across events / over time, so this returns a list rather than

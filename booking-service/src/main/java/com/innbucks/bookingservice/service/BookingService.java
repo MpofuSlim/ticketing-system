@@ -608,8 +608,10 @@ public class BookingService {
      * attempt. {@code qtyByCategory} is in the canonical lock order, so the
      * counter rows are claimed in it.
      *
-     * <p>Lock order inside the claim: a sales agent's (agent, event) advisory
-     * lock first (V36, only for an agent with a ticket cap), then the
+     * <p>Lock order inside the claim: the event's seating lock, SHARED
+     * (TIC-36; a plan save takes it exclusive and nothing else), then a sales
+     * agent's (agent, event) advisory
+     * lock (V36, only for an agent with a ticket cap), then the
      * category_inventory rows in {@link StockLedger} order, then the promo
      * code row. The agent lock is taken by nothing else, and a booking never
      * takes it with a booking row held, so it closes no cycle.
@@ -621,6 +623,13 @@ public class BookingService {
                                               String userEmail,
                                               String promoCode,
                                               BoxOfficeSeller seller) {
+        // An event sold by seating plan (TIC-36) sells no category tickets.
+        // The shared seating lock taken here holds until this booking commits,
+        // so a plan saved at the same moment waits for it and then sees it.
+        if (seatingPlans != null) {
+            seatingPlans.requireNoPlanForBooking(booking.getEventId());
+        }
+
         // A sales agent's ticket cap (V36), counted under the agent's lock
         // before anything is claimed. A refusal rolls the claim back: nothing
         // is held.
@@ -2308,6 +2317,17 @@ public class BookingService {
 
     private com.innbucks.bookingservice.refund.RefundRecorder refundRecorder;
     private com.innbucks.bookingservice.refund.EventCancellationRepository eventCancellations;
+    private com.innbucks.bookingservice.seating.SeatingPlanService seatingPlans;
+
+    /**
+     * Seating plans (TIC-36): a category booking on an event that sells by
+     * seat is refused, under the event's seating lock. Absent in hand-built
+     * tests, where no event has a plan.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSeatingPlans(com.innbucks.bookingservice.seating.SeatingPlanService seatingPlans) {
+        this.seatingPlans = seatingPlans;
+    }
 
     /** Refunds owed (V37, TIC-58); absent in hand-built tests, where no event is ever cancelled. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
