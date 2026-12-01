@@ -184,6 +184,20 @@ public class Event {
     private LocalDateTime seriesPausedSalesEndAt;
 
     /**
+     * When its organizer (or InnBucks) paused ticket sales (V30, TIC-37); null
+     * when they did not. While set, the event reads SALES_PAUSED: listed, its
+     * tickets valid, no new booking. Resume clears all three.
+     */
+    @Column(name = "sales_paused_at")
+    private LocalDateTime salesPausedAt;
+
+    @Column(name = "sales_pause_reason", length = 500)
+    private String salesPauseReason;
+
+    @Column(name = "sales_paused_by", length = 254)
+    private String salesPausedBy;
+
+    /**
      * When the event was cancelled (V26, TIC-58); null = not cancelled. A
      * cancelled event is never active again (chk_events_cancelled_inactive):
      * it sells nothing, and booking-service cancels and refunds its bookings.
@@ -231,6 +245,14 @@ public class Event {
     /** True once the event has been cancelled. */
     public boolean isCancelled() {
         return cancelledAt != null;
+    }
+
+    /**
+     * Sales paused right now (TIC-37): by the event's own pause, or by its
+     * series' pause (V25). The one test {@code SalesStatus.of} is given.
+     */
+    public boolean isSalesPaused() {
+        return salesPausedAt != null || seriesPausedAt != null;
     }
 
     @Column(updatable = false)

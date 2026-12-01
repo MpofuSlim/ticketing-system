@@ -363,6 +363,11 @@ public class PriceTierReminderService {
         if (event.getSalesEndDateTime() != null && !event.getSalesEndDateTime().isAfter(now)) {
             return null;
         }
+        if ("SALES_PAUSED".equals(event.getSalesStatus())) {
+            // Paused (TIC-37): "book before the price goes up" is not true right
+            // now. Nothing is claimed, so a later run reminds once sales resume.
+            return null;
+        }
         return event;
     }
 

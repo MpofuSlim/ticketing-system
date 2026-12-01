@@ -10,6 +10,7 @@ import com.innbucks.eventservice.dto.OrganizerDTO;
 import com.innbucks.eventservice.dto.lifecycle.CancelEventRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.CancelledEventDTO;
 import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
+import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventSalesWindowChange;
@@ -71,6 +72,8 @@ public class EventLifecycleService {
     public static final String EVENT_ENDED = "EVENT_ENDED";
     public static final String SERIES_EVENT = "SERIES_EVENT";
     public static final String SERIES_SLOT_TAKEN = "SERIES_SLOT_TAKEN";
+    /** A date paused with its whole series: resume the series (TIC-37). */
+    public static final String SERIES_PAUSED = "SERIES_PAUSED";
 
     static final String CANCELLED_MESSAGE = "This event has been cancelled. It can't be changed.";
     static final String ENDED_CANCEL_MESSAGE = "This event has already ended. It can't be cancelled.";
@@ -84,6 +87,12 @@ public class EventLifecycleService {
     static final String START_NOT_FUTURE_MESSAGE = "The new start must be in the future.";
     static final String END_NOT_AFTER_START_MESSAGE = "The event end time must be after the start time.";
     static final String SAME_TIME_MESSAGE = "That is already the event's date and time.";
+    static final String ENDED_PAUSE_MESSAGE = "This event has already ended. Its sales can't be paused.";
+    static final String SERIES_TEMPLATE_PAUSE_MESSAGE =
+            "This is the series itself. Pause one of its dates, or pause the whole series.";
+    static final String SERIES_PAUSED_MESSAGE =
+            "This date is paused with its whole series. Resume the series to sell it again.";
+    static final int MAX_PAUSE_REASON = 500;
 
     static final int MAX_REASON = 1000;
 
@@ -288,6 +297,88 @@ public class EventLifecycleService {
         return eventMapper.toDTO(event);
     }
 
+    // ------------------------------------------------------- pause and resume sales (TIC-37)
+
+    /**
+     * Pauses ticket sales for one event (a one-off or a series date): from the
+     * commit it reads SALES_PAUSED and booking-service refuses every NEW
+     * booking, on every channel, with 409 SALES_PAUSED. The event stays listed,
+     * every ticket stays valid, and a hold made before the pause can still be
+     * paid. Already paused = no change (200, the event as it is). Nobody is
+     * messaged: the event page says it.
+     */
+    public com.innbucks.eventservice.dto.EventResponseDTO pauseSales(UUID eventId, PauseSalesRequestDTO request) {
+        String reason = clip(clean(request == null ? null : request.getReason()), MAX_PAUSE_REASON);
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        Written written = inWritePhase(() -> {
+            Event event = lockedEvent(eventId);
+            requireMayChange(event, "pause sales for");
+            requireNotSeriesItself(event);
+            if (event.isCancelled()) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_CANCELLED, CANCELLED_MESSAGE);
+            }
+            if (!now.isBefore(event.getEndDateTime())) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_ENDED, ENDED_PAUSE_MESSAGE);
+            }
+            if (event.getSalesPausedAt() != null) {
+                return new Written(event, false);
+            }
+            event.setSalesPausedAt(now);
+            event.setSalesPauseReason(reason);
+            event.setSalesPausedBy(actorName());
+            Event saved = eventRepository.save(event);
+            publicEventCatalog.invalidateAll();
+            log.info("Event sales paused eventId={}", eventId);
+            return new Written(saved, true);
+        });
+        return eventMapper.toDTO(written.event());
+    }
+
+    /**
+     * Resumes sales the event's own pause stopped. A date paused with its
+     * whole series is 409 SERIES_PAUSED (resume the series); a date paused
+     * both ways has its own pause lifted and stays paused with its series.
+     * Not paused = no change.
+     */
+    public com.innbucks.eventservice.dto.EventResponseDTO resumeSales(UUID eventId) {
+        Written written = inWritePhase(() -> {
+            Event event = lockedEvent(eventId);
+            requireMayChange(event, "resume sales for");
+            requireNotSeriesItself(event);
+            if (event.isCancelled()) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_CANCELLED, CANCELLED_MESSAGE);
+            }
+            if (event.getSalesPausedAt() == null) {
+                if (event.getSeriesPausedAt() != null) {
+                    throw new ApiProblemException(HttpStatus.CONFLICT, SERIES_PAUSED, SERIES_PAUSED_MESSAGE);
+                }
+                return new Written(event, false);
+            }
+            event.setSalesPausedAt(null);
+            event.setSalesPauseReason(null);
+            event.setSalesPausedBy(null);
+            Event saved = eventRepository.save(event);
+            publicEventCatalog.invalidateAll();
+            log.info("Event sales resumed eventId={}", eventId);
+            return new Written(saved, true);
+        });
+        return eventMapper.toDTO(written.event());
+    }
+
+    /** The series' template and a date still being set up are not paused one at a time. */
+    private static void requireNotSeriesItself(Event event) {
+        if (SeriesState.isTemplate(event)) {
+            throw new ApiProblemException(HttpStatus.CONFLICT, SERIES_EVENT, SERIES_TEMPLATE_PAUSE_MESSAGE);
+        }
+        if (SeriesState.GENERATING.equals(event.getSeriesState())) {
+            throw new ApiProblemException(HttpStatus.CONFLICT, SERIES_EVENT, SERIES_GENERATING_MESSAGE);
+        }
+    }
+
+    private static String clip(String text, int max) {
+        return text == null || text.length() <= max ? text : text.substring(0, max);
+    }
+
     /**
      * The refund deadline: {@code days} from now, never past the new start
      * (a refund after the show has happened is not a postponement refund).
@@ -472,6 +563,10 @@ public class EventLifecycleService {
             event.setSeriesPausedAt(null);
             event.setSeriesPausedSalesEndAt(null);
         }
+        // Its own sales pause (TIC-37) too: a cancelled event sells nothing anyway.
+        event.setSalesPausedAt(null);
+        event.setSalesPauseReason(null);
+        event.setSalesPausedBy(null);
     }
 
     private Written inWritePhase(Supplier<Written> write) {

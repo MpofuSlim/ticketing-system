@@ -155,6 +155,24 @@ public class EventResponseDTO {
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private String cancelledBy;
 
+    @Schema(example = "2026-12-01T10:00:00+02:00", nullable = true,
+            description = "When ticket sales were paused (TIC-37); absent when they are not. salesStatus is then "
+                    + "SALES_PAUSED: the event stays listed, tickets already sold stay valid, nothing new can be "
+                    + "booked until sales resume.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private LocalDateTime salesPausedAt;
+
+    @Schema(example = "We are adding more seats. Back on sale soon.", nullable = true,
+            description = "What the organizer said when pausing sales; absent when none was given or not paused.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String salesPauseReason;
+
+    @Schema(example = "true", nullable = true,
+            description = "True when sales are paused because the whole series is paused; resume the series, not "
+                    + "the date. Absent otherwise.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Boolean salesPausedWithSeries;
+
     @Schema(example = "2026-11-30T09:15:00+02:00", nullable = true,
             description = "When the event was last postponed (TIC-58); absent when it never was. The event moved "
                     + "in place: startDateTime and endDateTime are the new times, and every ticket stays valid.")

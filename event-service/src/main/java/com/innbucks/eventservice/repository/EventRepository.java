@@ -217,8 +217,9 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
     // findByTenantUserUuid narrowed to one SalesStatus (GET /events/my
     // ?salesStatus=), so a paged list filters across every page, not just the
     // one the portal holds. This is SalesStatus.of written in SQL and must stay
-    // so: CANCELLED (V26; a cancelled event is never active), NOT_PUBLISHED, then ENDED (now >= end), then SALES_CLOSED (now >=
-    // sales end), then NOT_YET_ON_SALE (now < sales start), else ON_SALE.
+    // so: CANCELLED (V26; a cancelled event is never active), NOT_PUBLISHED, then ENDED (now >= end), then
+    // SALES_PAUSED (V30: its own pause or its series'), then SALES_CLOSED (now >= sales end), then
+    // NOT_YET_ON_SALE (now < sales start), else ON_SALE.
     // EventSalesWindowPostgresIT checks every status against the Java rule.
     // :status is the enum's name; :now is UTC, like every column.
     //
@@ -242,12 +243,17 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
              (:status = 'CANCELLED' AND e.cancelledAt IS NOT NULL)
           OR (:status = 'NOT_PUBLISHED' AND e.cancelledAt IS NULL AND (e.active = false OR e.rejected = true))
           OR (:status = 'ENDED' AND e.active = true AND e.rejected = false AND e.endDateTime <= :now)
+          OR (:status = 'SALES_PAUSED' AND e.active = true AND e.rejected = false AND e.endDateTime > :now
+              AND (e.salesPausedAt IS NOT NULL OR e.seriesPausedAt IS NOT NULL))
           OR (:status = 'SALES_CLOSED' AND e.active = true AND e.rejected = false AND e.endDateTime > :now
+              AND e.salesPausedAt IS NULL AND e.seriesPausedAt IS NULL
               AND e.salesEndAt IS NOT NULL AND e.salesEndAt <= :now)
           OR (:status = 'NOT_YET_ON_SALE' AND e.active = true AND e.rejected = false AND e.endDateTime > :now
+              AND e.salesPausedAt IS NULL AND e.seriesPausedAt IS NULL
               AND (e.salesEndAt IS NULL OR e.salesEndAt > :now)
               AND e.salesStartAt IS NOT NULL AND e.salesStartAt > :now)
           OR (:status = 'ON_SALE' AND e.active = true AND e.rejected = false AND e.endDateTime > :now
+              AND e.salesPausedAt IS NULL AND e.seriesPausedAt IS NULL
               AND (e.salesEndAt IS NULL OR e.salesEndAt > :now)
               AND (e.salesStartAt IS NULL OR e.salesStartAt <= :now))
         )

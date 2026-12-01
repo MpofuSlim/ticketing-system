@@ -180,6 +180,36 @@ class EventCancelPostponePostgresIT extends PostgresIntegrationTestBase {
         assertThat(eventRepository.findById(event.getEventId()).orElseThrow().isCancelled()).isFalse();
     }
 
+    /** TIC-37: a pause keeps the event listed, reads SALES_PAUSED everywhere, and resumes to ON_SALE. */
+    @Test
+    void pauseAndResumeSales_throughTheRealChain() throws Exception {
+        Event event = live("Jazz Night");
+
+        mvc.perform(post("/events/" + event.getEventId() + "/pause-sales")
+                        .with(as("officer@innbucks.co.zw", null, "PRODUCT_OFFICER")))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/events/" + event.getEventId() + "/pause-sales").with(theOrganizer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"Adding seats.\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.salesStatus").value("SALES_PAUSED"))
+                .andExpect(jsonPath("$.data.salesPauseReason").value("Adding seats."));
+
+        mvc.perform(get("/events/" + event.getEventId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.salesStatus").value("SALES_PAUSED"))
+                .andExpect(jsonPath("$.data.salesPausedAt").exists());
+        mvc.perform(get("/events/internal/sales-window").param("eventId", event.getEventId().toString())
+                        .header("X-Internal-Token", internalToken))
+                .andExpect(jsonPath("$.data.status").value("SALES_PAUSED"));
+        assertThat(jdbc.queryForObject("SELECT sales_paused_by FROM events WHERE event_id = ?", String.class,
+                event.getEventId())).isEqualTo("organizer@example.com");
+
+        mvc.perform(post("/events/" + event.getEventId() + "/resume-sales").with(theOrganizer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.salesStatus").value("ON_SALE"))
+                .andExpect(jsonPath("$.data.salesPausedAt").doesNotExist());
+    }
+
     @Test
     void postpone_movesTheEventInPlace_andTellsTheBuyers() throws Exception {
         Event event = live("Jazz Night");

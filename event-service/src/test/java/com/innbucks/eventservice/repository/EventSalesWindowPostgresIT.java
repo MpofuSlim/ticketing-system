@@ -71,12 +71,24 @@ class EventSalesWindowPostgresIT extends PostgresIntegrationTestBase {
         cancelledAfterItEnded.setCancelledAt(past.minusDays(1));
         eventRepository.saveAndFlush(cancelledAfterItEnded);
         events.add(cancelledAfterItEnded);
+        // Paused (V30, TIC-37): SALES_PAUSED unless cancelled, unpublished or over.
+        for (Event paused : List.of(
+                save(organizer, true, false, null, null, later),            // paused while on sale
+                save(organizer, true, false, soon, null, later),            // paused before its sales open
+                save(organizer, true, false, null, past, later),            // paused after its sales closed
+                save(organizer, true, false, null, null, past),             // paused, then the event ended
+                save(organizer, false, false, null, null, later))) {        // paused draft
+            paused.setSalesPausedAt(past);
+            eventRepository.saveAndFlush(paused);
+            events.add(paused);
+        }
         // Another organizer's on-sale event never appears.
         save(UUID.randomUUID(), true, false, null, null, later);
 
         for (SalesStatus status : SalesStatus.values()) {
             Set<UUID> expected = events.stream()
-                    .filter(e -> SalesStatus.of(e.isActive(), e.isRejected(), e.isCancelled(), e.getSalesStartAt(),
+                    .filter(e -> SalesStatus.of(e.isActive(), e.isRejected(), e.isCancelled(), e.isSalesPaused(),
+                            e.getSalesStartAt(),
                             e.getSalesEndAt(), e.getEndDateTime(), now) == status)
                     .map(Event::getEventId)
                     .collect(Collectors.toSet());

@@ -5,6 +5,7 @@ import com.innbucks.eventservice.dto.EventResponseDTO;
 import com.innbucks.eventservice.dto.lifecycle.CancelEventRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.CancelledEventDTO;
 import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
+import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
 import com.innbucks.eventservice.service.EventLifecycleService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -197,6 +198,108 @@ public class EventLifecycleController {
             @Valid @RequestBody PostponeEventRequestDTO request) {
         log.info("POST /events/{}/postpone", id);
         return ResponseEntity.ok(ApiResult.ok("Event postponed", lifecycle.postpone(id, request)));
+    }
+
+    @PostMapping("/{id}/pause-sales")
+    @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_MANAGER')")
+    @Operation(summary = "Pause ticket sales for an event",
+            description = """
+                    Stops NEW bookings for the event, on every channel (app, website, box office, sales agents),
+                    until sales are resumed. The event stays listed with salesStatus SALES_PAUSED, every ticket
+                    already sold stays valid, and a buyer who was already paying for a hold may still finish.
+                    Booking-service answers a new booking 409 SALES_PAUSED.
+
+                    `reason` is optional and shown to buyers on the event page. Nobody is messaged.
+
+                    Who: the event's organizer, SUPER_ADMIN, PRODUCT_MANAGER. Works on a one-off event or one
+                    date of a series; to pause a whole series use POST /events/series/{seriesId}/pause. Calling
+                    it on an event already paused changes nothing.
+                    """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Paused", content = @Content(examples =
+            @ExampleObject(name = "Paused", value = """
+                    {"code":"200 OK","message":"Ticket sales paused","data":{
+                      "eventId":"0b9a8f3e-7c1d-4e2f-9a3b-5c6d7e8f9a0b","title":"Jazz Night",
+                      "startDateTime":"2026-12-05T19:00:00+02:00","endDateTime":"2026-12-05T23:00:00+02:00",
+                      "salesStatus":"SALES_PAUSED","active":true,
+                      "salesPausedAt":"2026-12-01T10:00:00+02:00",
+                      "salesPauseReason":"We are adding more seats. Back on sale soon."}}
+                    """))),
+            @ApiResponse(responseCode = "400", description = "Reason too long", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"400 BAD_REQUEST","message":"Validation failed",
+                     "data":{"reason":"Keep the reason under 500 characters."}}
+                    """))),
+            @ApiResponse(responseCode = "403", description = "Not the event's organizer", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"403 FORBIDDEN","message":"You are not authorized to pause sales for this event","data":null}
+                    """))),
+            @ApiResponse(responseCode = "404", description = "No such event", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"404 NOT_FOUND","message":"Event not found","data":null}
+                    """))),
+            @ApiResponse(responseCode = "409", description = "Cancelled, ended, or the series itself",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Cancelled", value = """
+                                    {"code":"409 CONFLICT","message":"This event has been cancelled. It can't be changed.",
+                                     "data":{"errorCode":"EVENT_CANCELLED"}}
+                                    """),
+                            @ExampleObject(name = "Ended", value = """
+                                    {"code":"409 CONFLICT","message":"This event has already ended. Its sales can't be paused.",
+                                     "data":{"errorCode":"EVENT_ENDED"}}
+                                    """),
+                            @ExampleObject(name = "Series itself", value = """
+                                    {"code":"409 CONFLICT","message":"This is the series itself. Pause one of its dates, or pause the whole series.",
+                                     "data":{"errorCode":"SERIES_EVENT"}}
+                                    """)}))
+    })
+    public ResponseEntity<ApiResult<EventResponseDTO>> pauseSales(
+            @Parameter(description = "Event UUID") @PathVariable UUID id,
+            @Valid @RequestBody(required = false) PauseSalesRequestDTO request) {
+        log.info("POST /events/{}/pause-sales", id);
+        return ResponseEntity.ok(ApiResult.ok("Ticket sales paused", lifecycle.pauseSales(id, request)));
+    }
+
+    @PostMapping("/{id}/resume-sales")
+    @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_MANAGER')")
+    @Operation(summary = "Resume ticket sales for an event",
+            description = """
+                    Lifts the event's own sales pause: it sells again under its normal sales times (it may then
+                    read ON_SALE, NOT_YET_ON_SALE or SALES_CLOSED). A date paused with its whole series is 409
+                    SERIES_PAUSED: resume the series with POST /events/series/{seriesId}/resume. Calling it on an
+                    event that isn't paused changes nothing. No body.
+                    """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Resumed", content = @Content(examples =
+            @ExampleObject(name = "Resumed", value = """
+                    {"code":"200 OK","message":"Ticket sales resumed","data":{
+                      "eventId":"0b9a8f3e-7c1d-4e2f-9a3b-5c6d7e8f9a0b","title":"Jazz Night",
+                      "startDateTime":"2026-12-05T19:00:00+02:00","endDateTime":"2026-12-05T23:00:00+02:00",
+                      "salesStatus":"ON_SALE","active":true}}
+                    """))),
+            @ApiResponse(responseCode = "403", description = "Not the event's organizer", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"403 FORBIDDEN","message":"You are not authorized to resume sales for this event","data":null}
+                    """))),
+            @ApiResponse(responseCode = "404", description = "No such event", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"404 NOT_FOUND","message":"Event not found","data":null}
+                    """))),
+            @ApiResponse(responseCode = "409", description = "Paused with its series, cancelled, or the series itself",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Paused with its series", value = """
+                                    {"code":"409 CONFLICT","message":"This date is paused with its whole series. Resume the series to sell it again.",
+                                     "data":{"errorCode":"SERIES_PAUSED"}}
+                                    """),
+                            @ExampleObject(name = "Cancelled", value = """
+                                    {"code":"409 CONFLICT","message":"This event has been cancelled. It can't be changed.",
+                                     "data":{"errorCode":"EVENT_CANCELLED"}}
+                                    """)}))
+    })
+    public ResponseEntity<ApiResult<EventResponseDTO>> resumeSales(
+            @Parameter(description = "Event UUID") @PathVariable UUID id) {
+        log.info("POST /events/{}/resume-sales", id);
+        return ResponseEntity.ok(ApiResult.ok("Ticket sales resumed", lifecycle.resumeSales(id)));
     }
 
     @GetMapping("/internal/cancellations")

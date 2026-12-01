@@ -4412,7 +4412,9 @@ touched with its `outcome`. Owner's go (2026-11-26).
   Public event pages show the new price within the 30s `seat-categories`
   cache.
 - **`POST .../pause` / `resume`** (V25). A pause makes no new dates and
-  CLOSES SALES on every date that has not ended; it never unpublishes, so
+  CLOSES SALES on every date that has not ended (each date reads
+  `SALES_PAUSED` since TIC-37, so a hold made before can still be paid); it
+  never unpublishes, so
   dates stay listed, tickets stay valid and scans work. Each date's sales end
   moves to now, its own end is kept in `events.series_paused_sales_end_at`,
   and `series_paused_at` marks that the series did it (`SeriesPauses`).
@@ -4966,7 +4968,7 @@ until next year); `BOOKINGS_SEATING_ENABLED=false` makes every one a 404.
   `booking-internal-deny`).
 - **Not built here:** holding single seats (TIC-7, the `BLOCKED` claim is
   ready); seat-service's category seat counts following the plan (TIC-38);
-  selling seats (TIC-40).
+  selling seats (TIC-40). Publishing is the next section.
 - **Deploy:** booking-service, then event-service. An event-service ahead of
   booking-service refuses every capacity cut (503) and leaves new series dates
   hidden until booking-service answers. V39: two columns with constant
@@ -4974,6 +4976,64 @@ until next year); `BOOKINGS_SEATING_ENABLED=false` makes every one a 404.
   `SeatingPlanServiceTest`, `SeatingPlanValidatorTest`, `SeatingPlanPostgresIT`
   (incl. the lock race), `SeatingPlanGatewayContractTest`, and cases in
   `SeriesDateGeneratorTest`, `EventServiceTest` and `GatewayRouteTableTest`.
+
+## Publishing a seating plan, and pausing an event's sales (booking-service V40, event-service V30, TIC-37)
+
+**A seating plan is a DRAFT until its organizer (or SUPER_ADMIN /
+PRODUCT_MANAGER) publishes it; buyers see (TIC-41) and book on (TIC-40) only a
+PUBLISHED plan. Pausing is not a plan state: any event's ticket sales are
+paused and resumed on the EVENT, so the event page and booking always agree.**
+Owner's go (2026-12-01): "your recommended approach".
+
+- **Plan status** (`seating_plans.status` DRAFT | PUBLISHED, `published_at`,
+  `published_by`; CHECK: published ⇔ a time). `POST /seating-plans/events/{id}/publish`
+  re-checks the plan against the event as it is now (`readinessProblems`):
+  every block's ticket type still exists, EVERY ticket type has places (a
+  type with none would be on the event page and unbuyable), and the total
+  fits the event's capacity; 400 `SEATING_PLAN_INVALID`, keys `blocks[i].categoryId`,
+  `categories[<id>]`, `capacity`. Already published = no change; publishing
+  never bumps the revision. A save on a PUBLISHED plan must keep every ticket
+  type placed. `POST .../unpublish` only while nothing is held, sold or kept
+  off sale (409 `PLAN_IN_USE`, `data.placesTaken`). Both take the event's
+  seating lock exclusive. A plan of either status still refuses category
+  bookings (`SEATED_EVENT`).
+- **Series:** `{"dates":true}` on a template's publish also publishes each
+  date's plan, one transaction each, answering `PUBLISHED` / `ALREADY_PUBLISHED` /
+  `NOT_READY` / `NO_PLAN` (no capacity check per date: it was checked at save
+  or copy). The generator's copy of a PUBLISHED template comes out published;
+  apply-to-dates publishes a date it updates from a published template.
+- **Sales pause** (`events.sales_paused_at` / `_reason` / `_by`, V30):
+  `POST /events/{id}/pause-sales` (optional `reason` ≤ 500, shown to buyers)
+  and `/resume-sales`, the organizer, SUPER_ADMIN or PRODUCT_MANAGER
+  (`EventLifecycleService`, never PRODUCT_OFFICER). Refused on a cancelled or
+  ended event and on a series template or GENERATING date. Pausing twice or
+  resuming an unpaused event changes nothing. Resuming a date paused by its
+  SERIES is 409 `SERIES_PAUSED` (resume the series). `sales_paused_by` is
+  never in a response.
+- **`SALES_PAUSED` is a sale status**: `SalesStatus.of` gained `paused`
+  (`Event.isSalesPaused()`: its own pause OR `series_paused_at`), checked
+  after ENDED and before SALES_CLOSED (a series pause also moves the sales
+  end). The organizer list's JPQL has the same branch, flat, and the other
+  live branches say "not paused"; `EventSalesWindowPostgresIT` compares them.
+  The DTO adds `salesPausedAt` (its own pause, else the series'),
+  `salesPauseReason` and `salesPausedWithSeries`, all NON_NULL, carried by
+  the page cache (`EventSnapshot`). **A series-paused date reads SALES_PAUSED
+  now, not SALES_CLOSED.**
+- **booking-service:** `POST /bookings` (every channel) is 409 `SALES_PAUSED`
+  ("Ticket sales for this event are paused. Please check back soon."),
+  counted `booking.create.event_refused{reason=sales_paused}`. **Extend-hold
+  allows it**: a pause stops NEW bookings, and a buyer already holding tickets
+  may pay (this also changes a series pause, whose dates used to refuse it
+  as SALES_CLOSED). Price-tier reminders skip a paused event and claim
+  nothing, so they go out after resume. An older booking-service refuses a
+  paused event as `EVENT_NOT_ON_SALE`.
+- **Deploy order:** event-service, then booking-service. Both migrations are
+  additive (V40 adds a column with a constant default and two CHECKs on the
+  small `seating_plans` table). Pinned by `EventLifecycleServiceTest`,
+  `EventSalesEndTest`, `EventSalesWindowPostgresIT`, `EventCancelPostponePostgresIT`,
+  `SeatingPlanServiceTest`, `SeatingPlanPostgresIT`, `BookingServiceTest`,
+  `BookingServiceExtendHoldTest`, `PriceTierReminderServiceTest` and
+  `BookingErrorExamplesPostgresIT`.
 
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 
@@ -5030,7 +5090,8 @@ enforced in the backend; the customer apps need no change beyond showing the
 new status and the 409.
 
 - **The rule is `SalesStatus.of`**, one step added: NOT_PUBLISHED, then ENDED
-  (the event's end still wins), then SALES_CLOSED (now ≥ the sales end), then
+  (the event's end still wins), then SALES_PAUSED (TIC-37, section above),
+  then SALES_CLOSED (now ≥ the sales end), then
   NOT_YET_ON_SALE, else ON_SALE. Market-local in (`MarketTimeZone.toUtc`), UTC
   stored (`events.sales_end_at`), null = sell until the event ends.
   `EventService.requireSalesWindow` refuses (400) a sales start at or after the

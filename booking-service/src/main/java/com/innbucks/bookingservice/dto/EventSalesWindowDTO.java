@@ -25,6 +25,8 @@ public class EventSalesWindowDTO {
     public static final String NOT_YET_ON_SALE = "NOT_YET_ON_SALE";
     /** Published and not over, but past its sales end (event-service V22). */
     public static final String SALES_CLOSED = "SALES_CLOSED";
+    /** The organizer (or InnBucks) paused sales, or the event's series is paused (TIC-37). */
+    public static final String SALES_PAUSED = "SALES_PAUSED";
     public static final String ENDED = "ENDED";
     public static final String NOT_PUBLISHED = "NOT_PUBLISHED";
     public static final String NOT_FOUND = "NOT_FOUND";

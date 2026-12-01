@@ -16,6 +16,9 @@ import java.time.LocalDateTime;
  *   <li>cancelled (V26, TIC-58): {@link #CANCELLED}, whatever else holds;</li>
  *   <li>not active, or rejected: {@link #NOT_PUBLISHED};</li>
  *   <li>at or after the event's end: {@link #ENDED};</li>
+ *   <li>sales paused, by the event's own pause or its series' (V30, TIC-37):
+ *       {@link #SALES_PAUSED}; checked before the sales end because a series
+ *       pause also moves the sales end to the moment it paused;</li>
  *   <li>at or after the sales end (when one is set): {@link #SALES_CLOSED};</li>
  *   <li>before the sales start (when one is set): {@link #NOT_YET_ON_SALE};</li>
  *   <li>otherwise {@link #ON_SALE}.</li>
@@ -29,6 +32,8 @@ import java.time.LocalDateTime;
         Whether tickets can be bought right now, worked out when the response was built.
         ON_SALE: buyable. NOT_YET_ON_SALE: published, sales open at salesStartDateTime.
         SALES_CLOSED: published and not over, but sales closed at salesEndDateTime.
+        SALES_PAUSED: published and not over, but its organizer or InnBucks paused sales for now (salesPausedAt);
+        tickets already sold stay valid, and they may resume.
         ENDED: the event's end has passed. NOT_PUBLISHED: a draft or a rejected event (only its owner and staff see it).
         CANCELLED: the organizer cancelled the event; it sells nothing and its bookings are refunded.
         """)
@@ -36,12 +41,14 @@ public enum SalesStatus {
     ON_SALE,
     NOT_YET_ON_SALE,
     SALES_CLOSED,
+    SALES_PAUSED,
     ENDED,
     NOT_PUBLISHED,
     CANCELLED;
 
-    public static SalesStatus of(boolean active, boolean rejected, boolean cancelled, LocalDateTime salesStartAt,
-                                 LocalDateTime salesEndAt, LocalDateTime endAt, LocalDateTime nowUtc) {
+    public static SalesStatus of(boolean active, boolean rejected, boolean cancelled, boolean paused,
+                                 LocalDateTime salesStartAt, LocalDateTime salesEndAt, LocalDateTime endAt,
+                                 LocalDateTime nowUtc) {
         if (cancelled) {
             return CANCELLED;
         }
@@ -50,6 +57,9 @@ public enum SalesStatus {
         }
         if (endAt != null && !nowUtc.isBefore(endAt)) {
             return ENDED;
+        }
+        if (paused) {
+            return SALES_PAUSED;
         }
         if (salesEndAt != null && !nowUtc.isBefore(salesEndAt)) {
             return SALES_CLOSED;

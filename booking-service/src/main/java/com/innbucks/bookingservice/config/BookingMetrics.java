@@ -154,7 +154,7 @@ public class BookingMetrics {
      * outage costing sales, not buyers doing anything wrong.
      */
     public enum EventRefusal {
-        NOT_FOUND, NOT_STARTED, SALES_CLOSED, ENDED, NOT_ON_SALE, UNAVAILABLE;
+        NOT_FOUND, NOT_STARTED, SALES_CLOSED, SALES_PAUSED, ENDED, NOT_ON_SALE, UNAVAILABLE;
 
         String tag() {
             return name().toLowerCase(Locale.ROOT);

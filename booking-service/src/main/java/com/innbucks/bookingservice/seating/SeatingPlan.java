@@ -49,6 +49,18 @@ public class SeatingPlan {
     @Column(name = "own_edits", nullable = false)
     private boolean ownEdits;
 
+    /** DRAFT until published (TIC-37, V40): buyers see and book only a PUBLISHED plan. */
+    @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    @Builder.Default
+    private SeatingPlanStatus status = SeatingPlanStatus.DRAFT;
+
+    @Column(name = "published_at")
+    private LocalDateTime publishedAt;
+
+    @Column(name = "published_by", length = 254)
+    private String publishedBy;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

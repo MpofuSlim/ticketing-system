@@ -264,6 +264,80 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
                 .isEqualTo(SeatingPlanService.CopyOutcome.KEPT_SOLD);
     }
 
+    // ------------------------------------------------------------ publish (TIC-37)
+
+    @Test
+    void publishing_throughTheEndpoint_checksEveryTicketType_andADraftGoesBackOnlyWhileNothingIsTaken()
+            throws Exception {
+        save(null, new PlanRequest(SeatingMaps.VERSION, List.of(
+                new PlanRequest.Block(floor, PlanBlockKind.SECTION, "F", null, null, null, 400),
+                new PlanRequest.Block(vip, PlanBlockKind.UNITS, "VIP", null, null, List.of("T1"), null))));
+
+        mvc.perform(post("/seating-plans/events/" + eventId + "/publish")
+                        .header("Authorization", organizerBearer(organizer)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.errorCode").value("SEATING_PLAN_INVALID"))
+                .andExpect(jsonPath("$.data.blocks['categories[" + general + "]']")
+                        .value("General has no places on the map. Give it a block, or remove the ticket type."));
+        assertThat(jdbc.queryForObject("SELECT status FROM seating_plans WHERE event_id = ?", String.class, eventId))
+                .isEqualTo("DRAFT");
+
+        save(0L, plan(400));
+        mvc.perform(post("/seating-plans/events/" + eventId + "/publish")
+                        .header("Authorization", organizerBearer(UUID.randomUUID())))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/seating-plans/events/" + eventId + "/publish")
+                        .header("Authorization", organizerBearer(organizer)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.plan.status").value("PUBLISHED"))
+                .andExpect(jsonPath("$.data.plan.publishedAt").exists())
+                .andExpect(jsonPath("$.data.plan.publishedBy").doesNotExist())
+                .andExpect(jsonPath("$.data.dates").doesNotExist());
+        mvc.perform(post("/seating-plans/events/" + eventId + "/publish")
+                        .header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"dates\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("NOT_A_SERIES_TEMPLATE"));
+
+        // A published plan can't lose a ticket type through a save.
+        mvc.perform(put("/seating-plans/events/" + eventId).header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"revision":1,"layoutVersionId":"%s","blocks":[
+                                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":400}]}
+                                """.formatted(SeatingMaps.VERSION, floor)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.blocks['categories[" + vip + "]']").exists());
+
+        claim(eventId, service.find(eventId).orElseThrow().blocks().get(2).getId(), "VIP:T1");
+        mvc.perform(post("/seating-plans/events/" + eventId + "/unpublish")
+                        .header("Authorization", organizerBearer(organizer)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("PLAN_IN_USE"))
+                .andExpect(jsonPath("$.data.placesTaken").value(1));
+        jdbc.update("DELETE FROM seating_claims WHERE event_id = ?", eventId);
+        mvc.perform(post("/seating-plans/events/" + eventId + "/unpublish")
+                        .header("Authorization", organizerBearer(organizer)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DRAFT"))
+                .andExpect(jsonPath("$.data.publishedAt").doesNotExist());
+    }
+
+    @Test
+    void aDateMadeFromAPublishedTemplate_comesOutPublished_andTheDatabaseKeepsStatusAndTimeTogether() {
+        save(null, plan(400));
+        service.publish(eventId, Map.of(floor, "Floor", general, "General", vip, "VIP"), 600, "staff");
+        Map<UUID, UUID> mapping = Map.of(floor, UUID.randomUUID(), general, UUID.randomUUID(), vip, UUID.randomUUID());
+
+        assertThat(service.copyFromTemplate(eventId, dateId, mapping, "series-generator"))
+                .isEqualTo(SeatingPlanService.CopyOutcome.COPIED);
+        assertThat(service.find(dateId).orElseThrow().plan().getStatus()).isEqualTo(SeatingPlanStatus.PUBLISHED);
+
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_plans SET published_at = NULL WHERE event_id = ?",
+                dateId)).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_plans SET status = 'LIVE' WHERE event_id = ?",
+                dateId)).isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
+
     // ------------------------------------------------------------ the endpoints
 
     @Test

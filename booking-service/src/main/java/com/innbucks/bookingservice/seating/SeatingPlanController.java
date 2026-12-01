@@ -154,6 +154,62 @@ public class SeatingPlanController {
                 endpoints.applyToDates(templateEventId, caller(authentication))));
     }
 
+    @PostMapping("/events/{eventId}/publish")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Publish an event's seating plan",
+            description = "Buyers see and book only a published plan (TIC-37). Publishing checks the plan again "
+                    + "against the event as it is now: every block's ticket type still exists, every ticket type "
+                    + "has places on the map, and the plan sells no more than the event's capacity. Already "
+                    + "published = no change. Body optional: on a series template, {\"dates\":true} also "
+                    + "publishes each date's plan, answering per date (PUBLISHED, ALREADY_PUBLISHED, NOT_READY, "
+                    + "NO_PLAN); dates made later from a published template come out published. To stop selling "
+                    + "for a while, pause the EVENT's sales (POST /events/{id}/pause-sales).")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.PUBLISHED))),
+            @ApiResponse(responseCode = "400", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.NOT_READY_400))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = {
+                    @ExampleObject(name = "No plan", value = SeatingPlanExamples.PLAN_404),
+                    @ExampleObject(name = "Not your event", value = SeatingPlanExamples.EVENT_404)})),
+            @ApiResponse(responseCode = "409", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.NOT_TEMPLATE_409))),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatingPlanDtos.PublishView>> publish(
+            @PathVariable UUID eventId,
+            @RequestBody(required = false) SeatingPlanDtos.PublishBody body,
+            Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seating plan published",
+                endpoints.publish(eventId, body, caller(authentication))));
+    }
+
+    @PostMapping("/events/{eventId}/unpublish")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Take an event's seating plan back to a draft",
+            description = "Only while nothing is held, sold or kept off sale on it (409 PLAN_IN_USE): buyers who "
+                    + "hold places keep seeing them. A draft = no change. No body.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    "{\"code\":\"200 OK\",\"message\":\"Seating plan back to draft\",\"data\":"
+                            + SeatingPlanExamples.PLAN + "}"))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = {
+                    @ExampleObject(name = "No plan", value = SeatingPlanExamples.PLAN_404),
+                    @ExampleObject(name = "Not your event", value = SeatingPlanExamples.EVENT_404)})),
+            @ApiResponse(responseCode = "409", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.IN_USE_409))),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatingPlanDtos.PlanView>> unpublish(@PathVariable UUID eventId,
+                                                                        Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seating plan back to draft",
+                endpoints.unpublish(eventId, caller(authentication))));
+    }
+
     private void requireEnabled() {
         if (!enabled) {
             throw new NotFoundException("Not found");

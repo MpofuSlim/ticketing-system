@@ -135,6 +135,9 @@ public class BookingController {
             { "code": "409 CONFLICT", "message": "This event has ended, so tickets are no longer on sale.", "data": { "errorCode": "EVENT_ENDED" } }
             """;
     // POST /bookings after the event's sales end (event-service V22): the time at the market offset.
+    static final String EXAMPLE_SALES_PAUSED = """
+            { "code": "409 CONFLICT", "message": "Ticket sales for this event are paused. Please check back soon.", "data": { "errorCode": "SALES_PAUSED" } }
+            """;
     static final String EXAMPLE_SALES_CLOSED = """
             { "code": "409 CONFLICT", "message": "Ticket sales for this event have closed.", "data": { "errorCode": "SALES_CLOSED", "salesEndDateTime": "2026-12-05T18:00:00+02:00" } }
             """;
@@ -277,13 +280,14 @@ public class BookingController {
                             + "promo code is used up (overall, or by this buyer); or the event is not on sale right "
                             + "now: SALES_NOT_STARTED (data.salesStartDateTime, at the market offset, is when sales "
                             + "open; the message says it in words), SALES_CLOSED (data.salesEndDateTime is when "
-                            + "sales closed) or EVENT_ENDED; or the event's terms changed after checkout opened: "
+                            + "sales closed), SALES_PAUSED (the organizer or InnBucks paused sales for now) or EVENT_ENDED; or the event's terms changed after checkout opened: "
                             + "TERMS_CHANGED (data.termsVersion is the new version; show the terms again); or an add-on "
                             + "has reached its limit: ADD_ON_SOLD_OUT (data.addOnId, data.remaining).",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Sales have not opened yet (SALES_NOT_STARTED)",
                                     value = EXAMPLE_SALES_NOT_STARTED),
                             @ExampleObject(name = "Ticket sales have closed (SALES_CLOSED)", value = EXAMPLE_SALES_CLOSED),
+                            @ExampleObject(name = "Ticket sales are paused (SALES_PAUSED)", value = EXAMPLE_SALES_PAUSED),
                             @ExampleObject(name = "The event has ended (EVENT_ENDED)", value = EXAMPLE_EVENT_ENDED),
                             @ExampleObject(name = "The terms changed after checkout opened (TERMS_CHANGED)",
                                     value = EXAMPLE_TERMS_CHANGED),

@@ -17,8 +17,9 @@ import java.util.UUID;
  * the caller's transaction, beside the series' own status change.
  *
  * <p><b>A pause closes sales; it does not unpublish.</b> Each date's sales end
- * moves to the moment of the pause, so the date reads {@code SALES_CLOSED}
- * everywhere (booking-service refuses a new booking or payment for it), stays
+ * moves to the moment of the pause, and {@code series_paused_at} makes the date
+ * read {@code SALES_PAUSED} everywhere (TIC-37; booking-service refuses a new
+ * booking, and a hold made before the pause may still be paid), stays
  * listed, and its ticket holders and gate scans are unaffected. Unpublishing
  * would take the date off every list and off its holders' screens. The date's
  * own sales end is kept and put back on resume. Both moves are recorded in the

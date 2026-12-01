@@ -9,6 +9,7 @@ import com.innbucks.eventservice.dto.EventResponseDTO;
 import com.innbucks.eventservice.dto.SalesStatus;
 import com.innbucks.eventservice.dto.lifecycle.CancelEventRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
+import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventCategory;
@@ -381,7 +382,106 @@ class EventLifecycleServiceTest {
     @Test
     void cancelledStatus_beatsEveryOtherStatus() {
         LocalDateTime now = LocalDateTime.of(2026, 11, 30, 8, 0);
-        assertEquals(SalesStatus.CANCELLED, SalesStatus.of(false, false, true, null, null, now.plusDays(1), now));
-        assertEquals(SalesStatus.CANCELLED, SalesStatus.of(false, true, true, null, null, now.minusDays(1), now));
+        assertEquals(SalesStatus.CANCELLED, SalesStatus.of(false, false, true, false, null, null, now.plusDays(1), now));
+        assertEquals(SalesStatus.CANCELLED, SalesStatus.of(false, true, true, false, null, null, now.minusDays(1), now));
+    }
+
+    // ------------------------------------------------------- pause and resume sales (TIC-37)
+
+    @Test
+    void pauseSales_readsSalesPaused_withTheReason_andKeepsTheEventListed() {
+        Event event = liveEvent(5);
+
+        EventResponseDTO dto = service.pauseSales(event.getEventId(),
+                new PauseSalesRequestDTO("  Adding <b>seats</b>.  "));
+
+        assertTrue(event.isActive(), "still listed");
+        assertNotNull(event.getSalesPausedAt());
+        assertEquals("Adding seats.", event.getSalesPauseReason());
+        assertEquals("organizer@example.com", event.getSalesPausedBy());
+        assertEquals(SalesStatus.SALES_PAUSED, dto.getSalesStatus());
+        assertEquals(event.getSalesPausedAt(), dto.getSalesPausedAt());
+        assertEquals("Adding seats.", dto.getSalesPauseReason());
+        assertNull(dto.getSalesPausedWithSeries());
+    }
+
+    @Test
+    void pauseSales_again_changesNothing_andNeedsNoBody() {
+        Event event = liveEvent(5);
+        LocalDateTime first = LocalDateTime.now(ZoneOffset.UTC).minusHours(1);
+        event.setSalesPausedAt(first);
+
+        EventResponseDTO dto = service.pauseSales(event.getEventId(), null);
+
+        assertEquals(first, event.getSalesPausedAt());
+        assertEquals(SalesStatus.SALES_PAUSED, dto.getSalesStatus());
+        verify(repo, never()).save(any());
+    }
+
+    @Test
+    void resumeSales_sellsAgain_underItsNormalTimes() {
+        Event event = liveEvent(5);
+        event.setSalesPausedAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        event.setSalesPauseReason("Adding seats.");
+        event.setSalesPausedBy("organizer@example.com");
+
+        EventResponseDTO dto = service.resumeSales(event.getEventId());
+
+        assertNull(event.getSalesPausedAt());
+        assertNull(event.getSalesPauseReason());
+        assertNull(event.getSalesPausedBy());
+        assertEquals(SalesStatus.ON_SALE, dto.getSalesStatus());
+    }
+
+    @Test
+    void resumeSales_ofADatePausedWithItsSeries_isRefused_resumeTheSeries() {
+        Event event = liveEvent(5);
+        event.setSeriesId(UUID.randomUUID());
+        event.setSeriesState("READY");
+        event.setSeriesPausedAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+
+        ApiProblemException ex = assertThrows(ApiProblemException.class,
+                () -> service.resumeSales(event.getEventId()));
+        assertEquals(EventLifecycleService.SERIES_PAUSED, ex.getErrorCode());
+        assertEquals(SalesStatus.SALES_PAUSED, new EventMapper().toDTO(event).getSalesStatus());
+        assertEquals(Boolean.TRUE, new EventMapper().toDTO(event).getSalesPausedWithSeries());
+    }
+
+    @Test
+    void pauseSales_refusesACancelledOrEndedEvent_theSeriesItself_andAnotherOrganizer() {
+        Event cancelled = liveEvent(5);
+        cancelled.setActive(false);
+        cancelled.setCancelledAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        assertEquals(EventLifecycleService.EVENT_CANCELLED, assertThrows(ApiProblemException.class,
+                () -> service.pauseSales(cancelled.getEventId(), null)).getErrorCode());
+
+        Event ended = liveEvent(-1);
+        assertEquals(EventLifecycleService.EVENT_ENDED, assertThrows(ApiProblemException.class,
+                () -> service.pauseSales(ended.getEventId(), null)).getErrorCode());
+
+        Event template = liveEvent(5);
+        template.setActive(false);
+        template.setSeriesId(UUID.randomUUID());
+        template.setSeriesState("TEMPLATE");
+        assertEquals(EventLifecycleService.SERIES_EVENT, assertThrows(ApiProblemException.class,
+                () -> service.pauseSales(template.getEventId(), null)).getErrorCode());
+
+        Event someoneElses = liveEvent(5);
+        signedInAs(UUID.randomUUID(), "ROLE_EVENT_ORGANIZER");
+        assertThrows(ForbiddenException.class, () -> service.pauseSales(someoneElses.getEventId(), null));
+        signedInAs(UUID.randomUUID(), "ROLE_PRODUCT_MANAGER");
+        assertEquals(SalesStatus.SALES_PAUSED, service.pauseSales(someoneElses.getEventId(), null).getSalesStatus());
+    }
+
+    @Test
+    void cancelling_clearsAPause() {
+        Event event = liveEvent(5);
+        event.setSalesPausedAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        event.setSalesPauseReason("x");
+
+        EventLifecycleService.markCancelled(event, LocalDateTime.now(ZoneOffset.UTC), "Storm", "a@b.c");
+
+        assertNull(event.getSalesPausedAt());
+        assertNull(event.getSalesPauseReason());
     }
 }

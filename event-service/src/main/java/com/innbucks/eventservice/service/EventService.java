@@ -1390,7 +1390,8 @@ public class EventService {
         return eventRepository.findByEventIdAndDeletedFalse(eventId)
                 .map(event -> SalesWindowDTO.builder()
                         .eventId(event.getEventId())
-                        .status(SalesStatus.of(event.isActive(), event.isRejected(), event.isCancelled(), event.getSalesStartAt(),
+                        .status(SalesStatus.of(event.isActive(), event.isRejected(), event.isCancelled(), event.isSalesPaused(),
+                                event.getSalesStartAt(),
                                 event.getSalesEndAt(), event.getEndDateTime(),
                                 LocalDateTime.now(ZoneOffset.UTC)).name())
                         .salesStartDateTime(event.getSalesStartAt())

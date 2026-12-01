@@ -2046,7 +2046,9 @@ public class BookingService {
             default -> {
                 // ON_SALE, and everything else: a booking made while on sale
                 // keeps its chance to pay unless sales have closed or the event
-                // is over (an unpublished event's holds simply lapse).
+                // is over (an unpublished event's holds simply lapse). That
+                // includes SALES_PAUSED (TIC-37): a pause stops NEW bookings,
+                // and a buyer already holding tickets may still pay for them.
             }
         }
     }
@@ -2781,6 +2783,9 @@ public class BookingService {
     public static final String SALES_CLOSED = "SALES_CLOSED";
     public static final String EVENT_ENDED = "EVENT_ENDED";
     public static final String EVENT_NOT_ON_SALE = "EVENT_NOT_ON_SALE";
+    /** Sales are paused for now (event-service V30, TIC-37): no new booking; holds made before still pay. */
+    public static final String SALES_PAUSED = "SALES_PAUSED";
+    static final String SALES_PAUSED_MESSAGE = "Ticket sales for this event are paused. Please check back soon.";
     /** The organizer cancelled the event (event-service V26, TIC-58). */
     public static final String EVENT_CANCELLED = "EVENT_CANCELLED";
     static final String EVENT_CANCELLED_MESSAGE = "This event has been cancelled, so tickets are no longer on sale.";
@@ -2811,6 +2816,8 @@ public class BookingService {
      *       time in the message and as {@code data.salesStartDateTime};</li>
      *   <li>at or after its sales end (event-service V22): 409
      *       {@code SALES_CLOSED}, with the time as {@code data.salesEndDateTime};</li>
+     *   <li>paused by its organizer, InnBucks or its series (event-service
+     *       V30, TIC-37): 409 {@code SALES_PAUSED};</li>
      *   <li>at or after its end: 409 {@code EVENT_ENDED};</li>
      *   <li>a status this build does not know: 409 {@code EVENT_NOT_ON_SALE}
      *       (fail closed against a newer event-service);</li>
@@ -2847,6 +2854,11 @@ public class BookingService {
                 log.info("Booking refused, ticket sales have closed eventId={} salesEndUtc={}",
                         eventId, window.getSalesEndDateTime());
                 throw salesClosed(window);
+            }
+            case EventSalesWindowDTO.SALES_PAUSED -> {
+                countEventRefusal(BookingMetrics.EventRefusal.SALES_PAUSED);
+                log.info("Booking refused, ticket sales are paused eventId={}", eventId);
+                throw new ApiProblemException(HttpStatus.CONFLICT, SALES_PAUSED, SALES_PAUSED_MESSAGE, Map.of());
             }
             case EventSalesWindowDTO.ENDED -> {
                 countEventRefusal(BookingMetrics.EventRefusal.ENDED);

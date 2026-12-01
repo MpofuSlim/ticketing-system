@@ -328,7 +328,7 @@ public class EventSeriesService {
                 .eventId(date.getEventId())
                 .startDateTime(date.getStartDateTime())
                 .endDateTime(date.getEndDateTime())
-                .salesStatus(SalesStatus.of(date.isActive(), date.isRejected(), date.isCancelled(), date.getSalesStartAt(),
+                .salesStatus(SalesStatus.of(date.isActive(), date.isRejected(), date.isCancelled(), date.isSalesPaused(), date.getSalesStartAt(),
                         date.getSalesEndAt(), date.getEndDateTime(), nowUtc))
                 .active(date.isActive())
                 .salesPaused(date.getSeriesPausedAt() != null)
