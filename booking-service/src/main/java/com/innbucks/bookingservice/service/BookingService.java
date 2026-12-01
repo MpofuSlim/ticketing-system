@@ -666,8 +666,9 @@ public class BookingService {
         // category_inventory is never used. Everything after this (tiers,
         // promo codes, add-ons) counts under those locks exactly as it counts
         // under the category rows below.
-        List<com.innbucks.bookingservice.seating.SeatingSale.Seat> seats = salePlan == null ? null
-                : seatingSale.hold(salePlan, ticketSpecs.stream().map(TicketSpec::want).toList(),
+        com.innbucks.bookingservice.seating.SeatingSale sale = seatingSale;
+        List<com.innbucks.bookingservice.seating.SeatingSale.Seat> seats = salePlan == null || sale == null ? null
+                : sale.hold(salePlan, ticketSpecs.stream().map(TicketSpec::want).toList(),
                         categoryNames(categoryById));
 
         // Claim capacity atomically, per category, in THIS transaction. The
@@ -812,7 +813,7 @@ public class BookingService {
         booking.setItems(items);
         bookingRepository.save(booking);
         if (seats != null) {
-            seatingSale.recordClaims(booking, items);
+            sale.recordClaims(booking, items);
         }
 
         List<UUID> ticketIds = items.stream().map(BookingItem::getSeatId).toList();
