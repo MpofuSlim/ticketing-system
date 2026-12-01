@@ -2,6 +2,7 @@ package com.innbucks.eventservice.service;
 
 import com.innbucks.eventservice.cache.PublicEventCatalog;
 import com.innbucks.eventservice.client.SeatLayoutGateway;
+import com.innbucks.eventservice.client.SeatingPlanGateway;
 import com.innbucks.eventservice.config.MarketTimeZone;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventBookingQuestion;
@@ -135,6 +136,13 @@ public class SeriesDateGenerator {
     }
 
     private SeriesPauses pauses;
+    private SeatingPlanGateway seatingPlans;
+
+    /** Optional so tests that never sell by seat can build the generator without it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setSeatingPlans(SeatingPlanGateway seatingPlans) {
+        this.seatingPlans = seatingPlans;
+    }
 
     /** Optional so tests that never pause can build the generator without it. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -465,6 +473,16 @@ public class SeriesDateGenerator {
         if (copy.outcome() != SeatLayoutGateway.Outcome.DONE) {
             log.warn("Series date waits for its seat layout dateId={} outcome={}", dateId, copy.outcome());
             return Finish.WAITING;
+        }
+        // The template's seating plan (booking-service, TIC-36), with its
+        // ticket types mapped to the date's. Safe to repeat; a template with no
+        // plan is DONE. Until it is copied the date stays hidden.
+        if (seatingPlans != null) {
+            SeatingPlanGateway.Copy plan = seatingPlans.copy(templateId, dateId, copy.categoryIds());
+            if (plan != SeatingPlanGateway.Copy.DONE) {
+                log.warn("Series date waits for its seating plan dateId={} outcome={}", dateId, plan);
+                return Finish.WAITING;
+            }
         }
         Boolean live = write(() -> {
             Event locked = eventRepository.lockById(dateId).orElse(null);

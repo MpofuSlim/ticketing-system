@@ -45,4 +45,10 @@ public class EventLookupDTO {
     // Venue name, shown on the customer's ticket list. Display only — never
     // used for a decision.
     private String venue;
+    // The event's total capacity: a seating plan (TIC-36) sells no more places.
+    private Integer totalCapacity;
+    // A series date or template (event-service V24): the series it belongs to,
+    // and READY / GENERATING / TEMPLATE. Null for a one-off event.
+    private UUID seriesId;
+    private String seriesState;
 }

@@ -557,6 +557,40 @@ class EventServiceTest {
     }
 
     @Test
+    void updateEvent_refusesCapacityBelowTheSeatingPlan_andAnUnansweredCheck() {
+        EventRepository repo = mock(EventRepository.class);
+        SeatCategoryGateway gateway = mock(SeatCategoryGateway.class);
+        EventService service = serviceWithGateway(repo, gateway);
+        com.innbucks.eventservice.client.SeatingPlanGateway plans =
+                mock(com.innbucks.eventservice.client.SeatingPlanGateway.class);
+        service.setSeatingPlans(plans);
+        UUID eventId = UUID.randomUUID();
+        when(repo.findByEventIdAndDeletedFalse(eventId)).thenReturn(Optional.of(baseEvent(eventId, TENANT_1)));
+        when(repo.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(gateway.fetchAllocatedSeats(eventId)).thenReturn(Optional.of(0L));
+        UpdateEventRequestDTO req = new UpdateEventRequestDTO();
+        req.setTotalCapacity(80);
+
+        when(plans.placesIfKnown(eventId)).thenReturn(Optional.of(90));
+        ConflictException ex = assertThrows(ConflictException.class,
+                () -> service.updateEvent(TENANT_1, eventId, req));
+        assertTrue(ex.getMessage().contains("seating plan sells 90"), "actual: " + ex.getMessage());
+
+        when(plans.placesIfKnown(eventId)).thenReturn(Optional.empty());
+        assertThrows(ServiceUnavailableException.class, () -> service.updateEvent(TENANT_1, eventId, req));
+        verify(repo, never()).save(any());
+
+        when(plans.placesIfKnown(eventId)).thenReturn(Optional.of(80));
+        assertDoesNotThrow(() -> service.updateEvent(TENANT_1, eventId, req));
+
+        UpdateEventRequestDTO raise = new UpdateEventRequestDTO();
+        raise.setTotalCapacity(150);
+        org.mockito.Mockito.clearInvocations(plans);
+        assertDoesNotThrow(() -> service.updateEvent(TENANT_1, eventId, raise));
+        verify(plans, never()).placesIfKnown(any());
+    }
+
+    @Test
     void updateEvent_withoutCapacityChange_doesNotConsultSeatService() {
         // The guard is scoped to capacity edits. A title-only update must not
         // acquire a hard dependency on seat-service being up.

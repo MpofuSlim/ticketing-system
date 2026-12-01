@@ -281,6 +281,11 @@ bookings:
     seating-maps:
       ttl: 24h
       max-size: 50
+  # Seating plans (TIC-36): on by default (owner decision, 2026-12-01). false =
+  # every /seating-plans endpoint answers 404; existing plans still refuse
+  # category bookings and still answer event-service's internal calls.
+  seating:
+    enabled: ${BOOKINGS_SEATING_ENABLED:true}
 
 jwt:
   secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}

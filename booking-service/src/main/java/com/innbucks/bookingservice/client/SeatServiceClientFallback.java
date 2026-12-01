@@ -36,6 +36,20 @@ public class SeatServiceClientFallback implements SeatServiceClient {
     }
 
     @Override
+    public ApiResult<List<CategoryLookupDTO>> categoriesForEvent(UUID eventId) {
+        log.warn("seat-service categoriesForEvent fallback engaged (circuit breaker / call failure) eventId={}",
+                eventId);
+        throw new SeatServiceUnavailableException("seat-service is currently unavailable.");
+    }
+
+    @Override
+    public ApiResult<List<CategoryLookupDTO>> categoriesForEvents(List<UUID> eventIds) {
+        log.warn("seat-service categoriesForEvents fallback engaged (circuit breaker / call failure) events={}",
+                eventIds == null ? 0 : eventIds.size());
+        throw new SeatServiceUnavailableException("seat-service is currently unavailable.");
+    }
+
+    @Override
     public ApiResult<List<CategoryLookupDTO>> getCategoriesWithTiersEnding(String from, String to,
                                                                           String internalToken) {
         log.warn("seat-service getCategoriesWithTiersEnding fallback engaged (circuit breaker / call failure)");
