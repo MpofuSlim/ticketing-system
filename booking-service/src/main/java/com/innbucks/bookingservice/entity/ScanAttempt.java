@@ -154,6 +154,8 @@ public class ScanAttempt implements Persistable<UUID> {
         BOOKING_NOT_CONFIRMED,
         WRONG_EVENT_DAY,
         /** A ticket for another event than the one the scanner said they scan for (V30). */
-        WRONG_EVENT
+        WRONG_EVENT,
+        /** A seated ticket scanned at a gate that doesn't serve its section (V43, TIC-44). */
+        WRONG_GATE
     }
 }

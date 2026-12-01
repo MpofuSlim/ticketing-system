@@ -227,6 +227,16 @@ public class TicketScanService {
      *                is {@code WRONG_EVENT} and is not redeemed.
      */
     public ScanTicketResponseDTO scan(String ticketNumber, UUID eventId, String scannerDisplayName) {
+        return scan(ticketNumber, eventId, null, scannerDisplayName);
+    }
+
+    /**
+     * @param gateCode the gate the scanner stands at (TIC-44), or null. A seated
+     *                 ticket whose section that gate doesn't serve is
+     *                 {@code WRONG_GATE} and is not redeemed ({@link #wrongGate}).
+     */
+    public ScanTicketResponseDTO scan(String ticketNumber, UUID eventId, String gateCode,
+                                      String scannerDisplayName) {
         long start = System.currentTimeMillis();
 
         if (ticketNumber == null || ticketNumber.isBlank()) {
@@ -235,7 +245,7 @@ public class TicketScanService {
 
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (isSuperAppScanner(auth)) {
-            return scanForSuperApp(ticketNumber, eventId, auth, start);
+            return scanForSuperApp(ticketNumber, eventId, gateCode, auth, start);
         }
         UUID scannerOrganizerUuid = AuthenticatedCaller.organizerUuid(auth);
         UUID scannerUserUuid = AuthenticatedCaller.userUuid(auth);
@@ -319,6 +329,13 @@ public class TicketScanService {
         if (offDay != null) {
             return offDay;
         }
+        if (wrongGate(item, gateCode)) {
+            log.info("Ticket scan rejected, wrong gate ticketNumber={} gate={} by={}",
+                    TicketNumbers.forLog(ticketNumber), gateCode, scannerEmail);
+            recordRefusal(ticketNumber, item, ScanAttempt.Outcome.WRONG_GATE,
+                    scannerOrganizerUuid, scannerUserUuid, scannerEmail, scannerDisplayName, start, eventId);
+            return wrongGateAnswer(ticketNumber, item);
+        }
 
         // Phase 3: the claim and its audit row, in ONE transaction, opened only
         // now that every remote question has been answered.
@@ -341,7 +358,7 @@ public class TicketScanService {
      * email (a super-app session has none to trust). A caller who is not on the
      * team writes no row at all.
      */
-    private ScanTicketResponseDTO scanForSuperApp(String ticketNumber, UUID eventId,
+    private ScanTicketResponseDTO scanForSuperApp(String ticketNumber, UUID eventId, String gateCode,
                                                   Authentication auth, long start) {
         if (eventId == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "eventId is required");
@@ -411,6 +428,13 @@ public class TicketScanService {
                 null, displayName, start, eventId);
         if (offDay != null) {
             return offDay;
+        }
+        if (wrongGate(item, gateCode)) {
+            log.info("Super-app scan rejected, wrong gate ticketNumber={} gate={} userUuid={}",
+                    TicketNumbers.forLog(ticketNumber), gateCode, scannerUserUuid);
+            recordRefusal(ticketNumber, item, ScanAttempt.Outcome.WRONG_GATE,
+                    organizerUuid, scannerUserUuid, null, displayName, start, eventId);
+            return wrongGateAnswer(ticketNumber, item);
         }
 
         return TransactionPhases.inTransaction(writeTx, () -> claimAndAudit(item, ticketNumber,
@@ -513,6 +537,44 @@ public class TicketScanService {
                     .build();
         }
         return null;
+    }
+
+    /**
+     * TIC-44: true when the scanner named its gate and this ticket's section is
+     * served by other gates only. Checked after every authorization and
+     * event-day gate (so it reveals nothing to a scanner who may not act on the
+     * ticket) and BEFORE the claim, which is irreversible.
+     *
+     * <p>False, so the scan goes on exactly as before, when no gate is sent, the
+     * ticket has no seating plan, the map gave its section no gate (the gates
+     * copied onto the ticket at the sale, V42), or the ticket was already
+     * scanned: that holder is answered ALREADY_REDEEMED by the claim, not sent
+     * to another gate to hear it there. Codes compare in any letter case.
+     */
+    static boolean wrongGate(BookingItem item, String gateCode) {
+        if (gateCode == null || gateCode.isBlank() || !item.isSeated() || item.getRedeemedAt() != null
+                || item.getSeatingGates() == null || item.getSeatingGates().isEmpty()) {
+            return false;
+        }
+        String asked = gateCode.trim();
+        return item.getSeatingGates().stream()
+                .noneMatch(g -> g.getCode() != null && g.getCode().trim().equalsIgnoreCase(asked));
+    }
+
+    /** The WRONG_GATE answer: the seat and the gates that serve it, the ticket not redeemed. */
+    private static ScanTicketResponseDTO wrongGateAnswer(String ticketNumber, BookingItem item) {
+        return ScanTicketResponseDTO.builder()
+                .status(ScanTicketResponseDTO.Status.WRONG_GATE)
+                .ticketNumber(ticketNumber)
+                .bookingItemId(item.getId())
+                .holderName(item.holderName())
+                .categoryName(item.getCategoryName())
+                .seatLabel(item.placeText())
+                .seatKey(item.getSeatKey())
+                .seatSection(item.getSeatingSection())
+                .seatGates(item.getSeatingGates())
+                .gateLabel(item.gateText())
+                .build();
     }
 
     private static ScanTicketResponseDTO wrongEvent(String ticketNumber, BookingItem item) {

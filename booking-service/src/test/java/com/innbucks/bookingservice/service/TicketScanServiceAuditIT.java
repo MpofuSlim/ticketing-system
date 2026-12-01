@@ -231,6 +231,27 @@ class TicketScanServiceAuditIT extends PostgresIntegrationTestBase {
         assertThat(rows.get(0).getOutcome()).isEqualTo(ScanAttempt.Outcome.WRONG_EVENT_DAY);
     }
 
+    /**
+     * Every outcome the scan can write must pass {@code chk_outcome}: a value
+     * added to the enum without widening the CHECK (V23, V30, V43 for
+     * WRONG_GATE) fails the INSERT, and the refusal it records turns into a 500.
+     */
+    @Test
+    void everyOutcome_persists_soTheCheckConstraintAdmitsIt() {
+        for (ScanAttempt.Outcome outcome : ScanAttempt.Outcome.values()) {
+            ScanAttempt attempt = ScanAttempt.builder()
+                    .id(UUID.randomUUID())
+                    .ticketNumber("20260619-48291X")
+                    .outcome(outcome)
+                    .attemptedAt(java.time.Instant.now())
+                    .scannerDisplayName("Tariro Chikomo")
+                    .build();
+            tx.executeWithoutResult(st -> scanAttemptRepository.saveAndFlush(attempt));
+        }
+        assertThat(scanAttemptRepository.findAll()).extracting(ScanAttempt::getOutcome)
+                .containsExactlyInAnyOrder(ScanAttempt.Outcome.values());
+    }
+
     @SuppressWarnings("unused")
     private static LocalDateTime now() {
         return LocalDateTime.now(ZoneOffset.UTC);

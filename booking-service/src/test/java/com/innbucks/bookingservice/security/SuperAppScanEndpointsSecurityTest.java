@@ -128,7 +128,7 @@ class SuperAppScanEndpointsSecurityTest {
 
     @Test
     void scan_withASuperAppToken_reachesTheServiceWithTheEvent() throws Exception {
-        when(scanService.scan(eq("20261030-7KQ4M-9XZ2B"), eq(eventId), any()))
+        when(scanService.scan(eq("20261030-7KQ4M-9XZ2B"), eq(eventId), any(), any()))
                 .thenReturn(ScanTicketResponseDTO.builder().status(ScanTicketResponseDTO.Status.ALLOWED).build());
 
         mvc.perform(post("/tickets/scan")
@@ -203,7 +203,7 @@ class SuperAppScanEndpointsSecurityTest {
         mvc.perform(get("/scans/me/stats").param("eventId", eventId.toString())
                         .header("Authorization", "Bearer " + teamMember))
                 .andExpect(status().isForbidden());
-        verify(scanService, never()).scan(anyString(), any(), any());
+        verify(scanService, never()).scan(anyString(), any(), any(), any());
         verify(lookupService, never()).lookup(anyString(), any());
         verify(reportService, never()).listMyScansAtEvent(any(), any(), any(), any(), any(Integer.class), any(Integer.class));
         verify(reportService, never()).myStatsAtEvent(any(), any(), any(), any(), any(), any());
@@ -211,7 +211,7 @@ class SuperAppScanEndpointsSecurityTest {
 
     @Test
     void anOrganizerToken_stillReachesTheScan() throws Exception {
-        when(scanService.scan(eq("20261030-7KQ4M-9XZ2B"), eq(eventId), any()))
+        when(scanService.scan(eq("20261030-7KQ4M-9XZ2B"), eq(eventId), any(), any()))
                 .thenReturn(ScanTicketResponseDTO.builder().status(ScanTicketResponseDTO.Status.ALLOWED).build());
 
         mvc.perform(post("/tickets/scan")
@@ -232,7 +232,7 @@ class SuperAppScanEndpointsSecurityTest {
         mvc.perform(get("/scans/me/stats").param("eventId", eventId.toString())
                         .header("Authorization", "Bearer " + token("SHOP_USER")))
                 .andExpect(status().isForbidden());
-        verify(scanService, never()).scan(anyString(), any(), any());
+        verify(scanService, never()).scan(anyString(), any(), any(), any());
     }
 
     // --------------------------------- gate-only session (Organizer app phone sign-in)
@@ -240,7 +240,7 @@ class SuperAppScanEndpointsSecurityTest {
     @Test
     void aGateOnlySession_reachesTheScanTheLookupAndItsOwnReports() throws Exception {
         String gate = token("GATE_SCANNER");
-        when(scanService.scan(eq("20261030-7KQ4M-9XZ2B"), eq(eventId), any()))
+        when(scanService.scan(eq("20261030-7KQ4M-9XZ2B"), eq(eventId), any(), any()))
                 .thenReturn(ScanTicketResponseDTO.builder().status(ScanTicketResponseDTO.Status.ALLOWED).build());
         when(lookupService.lookup("INN-20261030-3C8849", eventId))
                 .thenReturn(GateLookupResponseDTO.builder().status(GateLookupResponseDTO.Status.WRONG_EVENT).build());

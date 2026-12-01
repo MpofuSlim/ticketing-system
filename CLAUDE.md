@@ -157,7 +157,10 @@ file. Don't re-send a file because one line in it changed; say what changed.
   code, not memory.
 - **Name the client app at the top of every guide (owner rule, 2026-10-20).**
   Right under the title, say which frontend it is for:
-  - the **Super app**, the InnBucks 2.0 customer app;
+  - the **Super app**, the InnBucks 2.0 customer app. Its organizer and
+    gate-scanning screens are part of it (the separate Organizer app is
+    merged in, owner, 2026-12-01), so anything for organizers at the gate or
+    scanners goes in the Super app guide, never an "Organizer app" one;
   - the **Foundry portal**, the admin and merchant console;
   - the **Till / POS integration**, e.g. GAAP's cloud, server to server;
   - **Ticketize web**, or a partner backend.
@@ -5250,6 +5253,39 @@ Trip details (departure, boarding and drop-off points) wait for the bus epic
   emails read as before.
 - **Deploy:** booking-service alone. V42 adds one nullable column and a CHECK.
   Rollback is clean: the previous image ignores the column.
+
+## Gate check at scan (booking-service V43, TIC-44)
+
+**A scanner may send the gate it stands at (`gateCode` on `POST
+/tickets/scan`). A seated ticket whose section that gate doesn't serve is
+`WRONG_GATE`, NOT redeemed, and the answer names the seat and the right gates
+(`seatLabel`, `seatGates`, `gateLabel`).** Owner's go, 2026-12-01.
+
+- **Checked against the gates copied onto the ticket at the sale** (V42,
+  TIC-43), never the live map, so no map is read at the gate.
+- **`TicketScanService.wrongGate` is the one rule**, used by both scan paths
+  (organizer, and Super app scanner). It runs after every authorization and
+  event-day check, so it reveals nothing to a scanner who may not act on the
+  ticket. It runs before the claim, which is irreversible.
+- **It stays out**, so the scan goes on exactly as before, when:
+  - no gate is sent, or the gate is blank;
+  - the ticket has no seating plan;
+  - the map gave its section no gate;
+  - the ticket was already scanned. That holder hears `ALREADY_REDEEMED`
+    from the claim, rather than being sent to another gate to hear it there.
+- Codes compare in any letter case.
+- **Audited** as `scan_attempts.outcome = WRONG_GATE`. V43 rewrites
+  `chk_outcome`, as V23 and V30 did. `TicketScanServiceAuditIT` now writes
+  every `Outcome` value, so a new one without a migration fails the build.
+- **Not built, deliberately:** "a ticket in a closed section is let in and
+  flagged". Nothing can close a section that has sold places: TIC-36's plan
+  rules refuse it. The gate code is also not stored on each attempt; per-gate
+  entry counts belong to live entry (TIC-57).
+- **Rollback caveat:** once a `WRONG_GATE` row exists, an image without the
+  enum value cannot read it, and any scan report covering it is a 500 (as for
+  `WRONG_EVENT`).
+- **Deploy:** booking-service alone. V43 is a CHECK rewrite on
+  `scan_attempts` (`lock_timeout` 10s).
 
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 

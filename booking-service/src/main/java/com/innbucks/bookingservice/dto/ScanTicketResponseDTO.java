@@ -29,6 +29,8 @@ import java.util.UUID;
  *   <li>{@code WRONG_EVENT} — a ticket for another event than the one the
  *       scanner is scanning for.</li>
  *   <li>{@code WRONG_EVENT_DAY} — today is not one of the event's days.</li>
+ *   <li>{@code WRONG_GATE} — the scanner named its gate and the ticket's
+ *       section is served by other gates (TIC-44).</li>
  * </ul>
  */
 @Data
@@ -141,6 +143,12 @@ public class ScanTicketResponseDTO {
          * for ({@code eventId}). NOT redeemed. Sent whenever the request names
          * an event; a super-app scanner always does.
          */
-        WRONG_EVENT
+        WRONG_EVENT,
+        /**
+         * TIC-44: the scanner named its gate ({@code gateCode}) and the ticket's
+         * section is served by other gates. NOT redeemed: the answer carries
+         * the seat and the right gates ({@code seatGates}, {@code gateLabel}).
+         */
+        WRONG_GATE
     }
 }
