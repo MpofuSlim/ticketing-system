@@ -126,6 +126,94 @@ Done, and the owner moves it.**
   trace on the board of what broke. TIC-117 (Paynow's TLS reset) is the
   example.
 
+## From idea to done: the workflow (owner rule, 2026-12-01)
+
+**Every piece of work goes through the same stages, in this order.** This
+section is the map. Stages with their own section here point to it; the rest of
+the rules are below.
+
+1. **Intake.** Work comes from four places: Tawanda, a frontend requirement doc,
+   a bug found in a session, or a red pipeline on `master`.
+2. **Triage.** Sort the request into build / build differently / don't build /
+   not ours ("Be critical", above). Get Tawanda's go on the build list before any
+   code.
+3. **Ticket.**
+   - **A Task or Story** has:
+     - a summary: the plan code and a plain title, e.g. `BE-A8: Aisles in a row
+       and a stand name on a section`;
+     - **Done when**: the result anyone can check;
+     - **Why**: who needs it, what breaks without it, and which request asked
+       for it, with its date;
+     - the service(s), size (S = up to 3 days), epic and phase;
+     - the deploy order, when there are several services;
+     - labels, the parent epic, and **Blocks** links.
+   - **A Bug** records:
+     - what breaks and who sees it;
+     - where it was found;
+     - the cause, and how it was proved;
+     - the fix's PR;
+     - the deploy.
+4. **In Progress** as the work starts ("Jira status follows the PR").
+5. **Build** on `feature/<short-kebab-description>`, cut from the latest
+   `master`.
+   - **Commits are authored by `Tawanda Mpofu <tmpofu@innbucks.co.zw>`**, with
+     no attribution trailers.
+   - Set `GIT_AUTHOR_NAME` / `GIT_AUTHOR_EMAIL`: a `git -c user.name=…` flag
+     loses to them when the environment already sets them. Check
+     `git log -1 --format='%an <%ae>'` before you push.
+   - Migrations are additive, and an applied one is never edited.
+   - The tests ship with the change. A fix comes with a test that fails without
+     it.
+   - **Add or update this file's section for the feature:**
+     - what was built and why, with Tawanda's decisions and their dates;
+     - the rules that must not be broken;
+     - the deploy order and the rollback;
+     - the tests that pin it.
+6. **PR.**
+   - Open it ready for review, through the REST API
+     (`gh api repos/MpofuSlim/ticketing-system/pulls --method POST`), never as a draft.
+   - **Body sections:** What, Why, **What it does to production**, Deploy order,
+     Rollback.
+   - **Title:** the ticket key in it. Word a Bug's title as a fix:
+     `Fix … (TIC-NNN)`.
+   - **When several PRs are open,** trial-merge them to find an order without
+     conflicts.
+   - Move the ticket to **Testing**.
+7. **Watch the PR until it is merged.**
+   - **CI red:** find the root cause and fix it. One re-run at most. Never skip,
+     disable or quarantine a test.
+   - **Review comments:** do the small asks; take design asks to Tawanda as a
+     proposal.
+   - **Merge:** squash only, on Tawanda's go.
+8. **After the merge.**
+   - **Check every run on the merge commit:**
+     `gh api "repos/MpofuSlim/ticketing-system/actions/runs?head_sha=<merge sha>"`.
+   - **Green:** move a Task or Story to Done. A Bug waits for Tawanda's staging
+     test.
+   - **Red:** fix forward in a new PR.
+     - A red image scan on a new OS CVE is fixed by raising that package's
+       minimum version in the Dockerfile, with the CVE named in the comment above
+       it.
+     - A library CVE is fixed by the pom override.
+9. **Frontend guides.** Any merged change that alters what a client calls gets
+   one Markdown guide per client app:
+   - name the app at the top;
+   - one file per app; several tickets for the same app may share one;
+   - mark every request field Required, Optional or Conditional (give the
+     condition), and give its default;
+   - use the real hosts, never a placeholder;
+   - **deliver the guides to the frontend lead, Sedrick Nyanyiwa, in his Slack
+     DM**: upload the files with a short note signed as Tawanda, then give
+     Tawanda the message link.
+
+   A change with no client surface needs no guide; say so. A Markdown file
+   Tawanda asks for directly (a process doc, a summary) is sent as asked.
+10. **Deploy:** the k3s cell runs pinned images; note the pins, `set image` each changed service to `sha-<full merge sha>` in the documented order, `rollout status`, and check Flyway where there is a migration ("Deploying to the EC2 k3s cell after a merge").
+    - Staging first, with the functional checks the PR lists.
+    - Production at a quiet time, never during a live event or a big on-sale.
+    - New features stay switched off in production until staging has proved
+      them.
+
 ## Files for the owner: Markdown only for the frontend (owner rule, 2026-10-29)
 
 **Send a Markdown file (`SendUserFile`) only when it is a frontend integration
