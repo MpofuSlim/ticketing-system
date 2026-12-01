@@ -138,8 +138,9 @@ public class SeatingPlanService {
         }
         requireNoActiveBookings(dateEventId);
         List<SeatingPlanBlock> source = blocks.findByPlanIdOrderByPosition(template.get().getId());
+        Map<UUID, UUID> mapping = categoryMap == null ? Map.of() : categoryMap;
         List<UUID> missing = source.stream().map(SeatingPlanBlock::getCategoryId)
-                .filter(id -> categoryMap == null || categoryMap.get(id) == null).distinct().toList();
+                .filter(id -> mapping.get(id) == null).distinct().toList();
         if (!missing.isEmpty()) {
             throw new ApiProblemException(HttpStatus.CONFLICT, TICKET_TYPES_DIFFER,
                     "This date doesn't have every ticket type the series' seating plan sells.",
@@ -159,7 +160,7 @@ public class SeatingPlanService {
         for (SeatingPlanBlock b : source) {
             copies.add(SeatingPlanBlock.builder()
                     .position(b.getPosition())
-                    .categoryId(categoryMap.get(b.getCategoryId()))
+                    .categoryId(mapping.get(b.getCategoryId()))
                     .kind(b.getKind())
                     .sectionCode(b.getSectionCode())
                     .places(b.getPlaces())

@@ -52,9 +52,10 @@ public final class SeatingPlanValidator {
     public static CheckedPlan check(PlanRequest request, SeatingMap map, Set<UUID> eventCategories) {
         Errors errors = new Errors();
         List<PlanRequest.Block> blocks = request == null || request.blocks() == null ? List.of() : request.blocks();
-        if (request == null || request.layoutVersionId() == null) {
+        UUID versionId = request == null ? null : request.layoutVersionId();
+        if (versionId == null) {
             errors.add("layoutVersionId", "Choose the seating layout version to sell on.");
-        } else if (!request.layoutVersionId().equals(map.versionId())) {
+        } else if (!versionId.equals(map.versionId())) {
             errors.add("layoutVersionId", "This plan was checked against another layout version.");
         }
         if (blocks.isEmpty()) {
@@ -85,7 +86,7 @@ public final class SeatingPlanValidator {
         if (!errors.isEmpty()) {
             throw errors.failure();
         }
-        return new CheckedPlan(request.layoutVersionId(), List.copyOf(checked));
+        return new CheckedPlan(versionId, List.copyOf(checked));
     }
 
     private static CheckedPlan.Block checkBlock(int i, PlanRequest.Block block, SeatingMap map,
