@@ -579,6 +579,11 @@ public class TicketScanService {
                     .addOns(reloaded.addOnNames())
                     .assignedNumber(reloaded.getAssignedNumber())
                     .numberLabel(reloaded.getNumberLabel())
+                    .seatLabel(reloaded.isSeated() ? reloaded.placeText() : null)
+                    .seatKey(reloaded.getSeatKey())
+                    .seatSection(reloaded.getSeatingSection())
+                    .seatGates(reloaded.isSeated() ? reloaded.getSeatingGates() : null)
+                    .gateLabel(reloaded.isSeated() ? reloaded.gateText() : null)
                     .build();
             recordAttempt(ticketNumber, reloaded, ScanAttempt.Outcome.ALREADY_REDEEMED,
                     scannerOrganizerUuid, scannerUserUuid, scannerEmail, scannerDisplayName, start, scanEventId);
@@ -600,6 +605,11 @@ public class TicketScanService {
                 .addOns(item.addOnNames())
                 .assignedNumber(item.getAssignedNumber())
                 .numberLabel(item.getNumberLabel())
+                .seatLabel(item.isSeated() ? item.placeText() : null)
+                .seatKey(item.getSeatKey())
+                .seatSection(item.getSeatingSection())
+                .seatGates(item.isSeated() ? item.getSeatingGates() : null)
+                .gateLabel(item.isSeated() ? item.gateText() : null)
                 .build();
         recordAttempt(ticketNumber, item, ScanAttempt.Outcome.ALLOWED,
                 scannerOrganizerUuid, scannerUserUuid, scannerEmail, scannerDisplayName, start, scanEventId);

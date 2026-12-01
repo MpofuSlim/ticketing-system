@@ -5212,6 +5212,45 @@ Owner's go 2026-12-01.
   exact count (an existing field, unchanged).
 - Pinned by `SeatingPublicViewTest` and `SeatedBookingPostgresIT`.
 
+## Seat and gate on every ticket (booking-service V42, TIC-43)
+
+**A ticket sold on a seating plan says where it sits and which gates serve
+its section, on every surface that shows the ticket.** Owner's go, 2026-12-01.
+Trip details (departure, boarding and drop-off points) wait for the bus epic
+(U).
+
+- **The gates are copied onto the ticket at the sale**
+  (`booking_items.seating_gates`, V42), like `seating_section`: a JSON array of
+  `{code, name}` from the approved map (each section's `gates`, named from the
+  map's gate list).
+  - Written once, never changed, so a ticket keeps saying what it said when it
+    was sold.
+  - TIC-44's gate check reads it without a map read.
+  - NULL when the map gives the section no gate, and on every category ticket
+    (CHECK `chk_booking_items_seating_gates`).
+- **In words**, `BookingItem.gateText()`: the gates' names joined by " or ", a
+  gate with no name as "gate G3".
+- **Where it shows:**
+  - the ticket page and the HTML email: an "Enter by …" line under the place;
+  - the purchaser's receipt: a `Seats:` line, each place with its gates in
+    brackets;
+  - the guest's email: "Your seat:" and "Enter by:";
+  - both WhatsApp QR captions (`placeCaption`);
+  - the bookings CSV: `seats`, appended LAST, so positional parsers keep
+    working;
+  - the API views: `seatGates` and `gateLabel` on every booking item view and
+    the guest list, and `seatLabel`, `seatKey`, `seatSection`, `seatGates`,
+    `gateLabel` on the scan answer (ALLOWED and ALREADY_REDEEMED) and the gate
+    lookup's tickets.
+- **The caption is kept short**, because a template variable WhatsApp refuses
+  loses the QR itself. Past `PLACE_CAPTION_MAX` (90) the gates go; past it
+  again only the seat key stays. Every part goes through `singleLine`.
+- **Nothing changes for an event without a plan**: every new field is absent
+  (`NON_NULL` / `NON_EMPTY`), the CSV's new column is empty, and captions and
+  emails read as before.
+- **Deploy:** booking-service alone. V42 adds one nullable column and a CHECK.
+  Rollback is clean: the previous image ignores the column.
+
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 
 **An organizer can set `salesStartDateTime` on an event: the event is listed

@@ -89,6 +89,26 @@ public class GateLookupResponseDTO {
         @io.swagger.v3.oas.annotations.media.Schema(description = "What the number is called, e.g. Bib, Seat, Table. Absent when the ticket has no number.", example = "Bib")
         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
         private String numberLabel;
+
+        @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-43): where the ticket sits, in words.", example = "Section N1, Row A, Seat 12")
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        private String seatLabel;
+
+        @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-43): the seat or unit, as section:row:seat or section:unit. Absent when sold by count.", example = "N1:A:12")
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        private String seatKey;
+
+        @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-43): the map section.", example = "N1")
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        private String seatSection;
+
+        @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-43): the gates that serve the ticket's section. Absent when the map names none.")
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+        private java.util.List<com.innbucks.bookingservice.dto.SeatingGateDTO> seatGates;
+
+        @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-43): the gates in words. Absent when the map names none.", example = "North Gate or Gate 3")
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        private String gateLabel;
     }
 
     public enum Status {

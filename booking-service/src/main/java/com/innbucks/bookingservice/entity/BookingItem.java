@@ -164,6 +164,29 @@ public class BookingItem {
     @Column(name = "seat_key", length = 120, updatable = false)
     private String seatKey;
 
+    /**
+     * The gates that serve this seated ticket's section (V42, TIC-43), as the
+     * approved map named them at the sale. Empty when the map names none, and
+     * on every category ticket. Written once: a ticket keeps saying what it
+     * said when it was sold.
+     */
+    @Convert(converter = SeatingGatesConverter.class)
+    @Column(name = "seating_gates", columnDefinition = "TEXT", updatable = false)
+    @Builder.Default
+    private java.util.List<com.innbucks.bookingservice.dto.SeatingGateDTO> seatingGates = java.util.List.of();
+
+    /**
+     * The gates to enter by, in words, e.g. "Gate 3" or "North Gate or gate
+     * G4"; null when the ticket names none (V42).
+     */
+    public String gateText() {
+        if (seatingGates == null || seatingGates.isEmpty()) {
+            return null;
+        }
+        return seatingGates.stream().map(com.innbucks.bookingservice.dto.SeatingGateDTO::label)
+                .collect(java.util.stream.Collectors.joining(" or "));
+    }
+
     /** A ticket sold on a seating plan (V41). */
     public boolean isSeated() {
         return seatingBlockId != null;

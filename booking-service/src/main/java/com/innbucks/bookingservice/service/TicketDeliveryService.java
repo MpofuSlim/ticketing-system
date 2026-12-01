@@ -496,8 +496,55 @@ public class TicketDeliveryService {
         if (who != null && !who.isBlank()) {
             sb.append(" (").append(singleLine(who)).append(')');
         }
-        sb.append(addOnsCaption(item)).append(')');
+        sb.append(placeCaption(item)).append(addOnsCaption(item)).append(')');
         return sb.toString();
+    }
+
+    /** Above this many characters a seated ticket's place is shortened in the caption. */
+    static final int PLACE_CAPTION_MAX = 90;
+
+    /**
+     * Where a seated ticket sits, for both QR captions (TIC-43):
+     * {@code ", Section N1, Row A, Seat 12, enter by Gate 3"}; {@code ""} on a
+     * ticket with no seating plan.
+     *
+     * <p>Kept short, because a template variable WhatsApp refuses for length
+     * loses the QR itself: past {@link #PLACE_CAPTION_MAX} the gates are left
+     * out, and past it again only the seat key remains (codes the organizer
+     * chose, at most 120 characters, so the caption stays bounded). The whole
+     * place and the gates are on the ticket page and in the email. Every part
+     * goes through {@link #singleLine}: the map's names are typed by people.
+     */
+    static String placeCaption(BookingItem item) {
+        if (!item.isSeated()) {
+            return "";
+        }
+        String place = singleLine(item.placeText());
+        String gates = item.gateText() == null ? "" : singleLine(item.gateText());
+        String full = ", " + place + (gates.isEmpty() ? "" : ", enter by " + gates);
+        if (full.length() <= PLACE_CAPTION_MAX) {
+            return full;
+        }
+        String placeOnly = ", " + place;
+        if (placeOnly.length() <= PLACE_CAPTION_MAX) {
+            return placeOnly;
+        }
+        return ", seat " + singleLine(item.getSeatKey() == null ? item.getSeatingSection() : item.getSeatKey());
+    }
+
+    /**
+     * "Section N1, Row A, Seat 12 (Gate 3); Section N1, Row A, Seat 13 (Gate 3)":
+     * every seated ticket's place in ticket order, for the purchaser's receipt
+     * (TIC-43). Null when no ticket is seated.
+     */
+    static String seatsLine(List<BookingItem> items) {
+        String joined = items.stream()
+                .filter(BookingItem::isSeated)
+                .sorted(java.util.Comparator.comparing((BookingItem i) -> i.getSeatNumber() == null
+                        ? Integer.MAX_VALUE : i.getSeatNumber()))
+                .map(i -> i.placeText() + (i.gateText() == null ? "" : " (" + i.gateText() + ")"))
+                .collect(java.util.stream.Collectors.joining("; "));
+        return joined.isEmpty() ? null : joined;
     }
 
     /** Above this many characters the add-on names are counted, not listed. */
@@ -553,6 +600,7 @@ public class TicketDeliveryService {
             sb.append(", booked by ").append(singleLine(booking.getCustomerName()));
         }
         sb.append(", ticket number ").append(item.getTicketNumber())
+          .append(placeCaption(item))
           .append(addOnsCaption(item))
           .append(')');
         return sb.toString();
@@ -594,6 +642,10 @@ public class TicketDeliveryService {
         String numbers = assignedNumbers(items);
         if (numbers != null) {
             sb.append("Numbers: ").append(numbers).append('\n');
+        }
+        String seats = seatsLine(items);
+        if (seats != null) {
+            sb.append("Seats: ").append(seats).append('\n');
         }
         if (!items.isEmpty()) {
             sb.append("Ticket numbers: ");
@@ -669,6 +721,12 @@ public class TicketDeliveryService {
         }
         if (item.numberText() != null) {
             sb.append("Your number: ").append(item.numberText()).append('\n');
+        }
+        if (item.isSeated()) {
+            sb.append("Your seat: ").append(item.placeText()).append('\n');
+            if (item.gateText() != null) {
+                sb.append("Enter by: ").append(item.gateText()).append('\n');
+            }
         }
         boolean hasPhone = item.getAttendeePhone() != null && !item.getAttendeePhone().isBlank();
         String buyer = booking.getCustomerName() == null || booking.getCustomerName().isBlank()

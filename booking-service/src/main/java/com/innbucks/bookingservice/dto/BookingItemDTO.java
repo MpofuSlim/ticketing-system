@@ -111,4 +111,12 @@ public class BookingItemDTO {
     @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-40): where the ticket sits, in words, as the ticket prints it.", example = "Section N1, Row A, Seat 12")
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private String seatLabel;
+
+    @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-43): the gates that serve the ticket's section, as the map named them when it was sold. Absent when the map names none.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    private java.util.List<SeatingGateDTO> seatGates;
+
+    @io.swagger.v3.oas.annotations.media.Schema(description = "Only on an event sold on a seating plan (TIC-43): the gates in words, as the ticket prints them. Absent when the map names none.", example = "North Gate or Gate 3")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String gateLabel;
 }
