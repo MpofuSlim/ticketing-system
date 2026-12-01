@@ -11,7 +11,8 @@ final class SeatingPlanExamples {
              "blocks":[
               {"categoryId":"5d6e7f80-9a1b-4c2d-8e3f-4a5b6c7d8e9f","kind":"SECTION","sectionCode":"F","capacity":300},
               {"categoryId":"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11","kind":"ROWS","sectionCode":"N1","rows":["A","B"]},
-              {"categoryId":"2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091","kind":"UNITS","sectionCode":"VIP","units":["T1","T2"]}]}""";
+              {"categoryId":"2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091","kind":"UNITS","sectionCode":"VIP","units":["T1","T2"]}],
+             "categoryColours":{"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11":"#3b82f6","2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091":"#c9a227"}}""";
 
     static final String PLAN = """
             {"eventId":"3fa85f64-5717-4562-b3fc-2c963f66afa6","planId":"0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
@@ -26,7 +27,8 @@ final class SeatingPlanExamples {
                "sectionCode":"N1","rows":["A","B"],"placeCount":13,"placesTaken":0},
               {"id":"e3f4a5b6-c7d8-4e9f-8a1b-2c3d4e5f6071","position":2,
                "categoryId":"2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091","kind":"UNITS","sellMode":"BY_SEAT",
-               "sectionCode":"VIP","units":["T1","T2"],"placeCount":2,"placesTaken":0}]}""";
+               "sectionCode":"VIP","units":["T1","T2"],"placeCount":2,"placesTaken":0}],
+             "categoryColours":{"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11":"#3b82f6","2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091":"#c9a227"}}""";
 
     static final String CHECK = """
             {"code":"200 OK","message":"The plan fits the map",
@@ -68,7 +70,7 @@ final class SeatingPlanExamples {
              "data":{"plan":{"eventId":"3fa85f64-5717-4562-b3fc-2c963f66afa6","planId":"0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
                "layoutVersionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d","revision":0,"status":"PUBLISHED",
                "publishedAt":"2026-12-01T11:00:00+02:00","ownEdits":false,"totalPlaces":315,
-               "updatedAt":"2026-12-01T10:15:00+02:00","blocks":[]},
+               "updatedAt":"2026-12-01T10:15:00+02:00","blocks":[],"categoryColours":{}},
               "dates":[{"eventId":"7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f","outcome":"PUBLISHED"},
                        {"eventId":"8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a","outcome":"NOT_READY"},
                        {"eventId":"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b","outcome":"NO_PLAN"}]}}""";
@@ -111,7 +113,8 @@ final class SeatingPlanExamples {
                 {"blockId":"2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e","categoryId":"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11",
                  "ticketType":"General","sectionCode":"N1","kind":"ROWS","sellMode":"BY_SEAT","places":["A","B"]},
                 {"blockId":"3c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e7f","categoryId":"4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b",
-                 "ticketType":"VIP","sectionCode":"VIP","kind":"UNITS","sellMode":"BY_SEAT","places":["T1","T2"]}]}}""";
+                 "ticketType":"VIP","sectionCode":"VIP","kind":"UNITS","sellMode":"BY_SEAT","places":["T1","T2"]}],
+              "categoryColours":{"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11":"#3b82f6","4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b":"#c9a227"}}}""";
 
     static final String AVAILABILITY_200 = """
             {"code":"200 OK","message":"Seating availability retrieved","data":{

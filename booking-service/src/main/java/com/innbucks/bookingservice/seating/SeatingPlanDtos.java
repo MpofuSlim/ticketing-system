@@ -45,11 +45,19 @@ public final class SeatingPlanDtos {
                     + "for an event's first plan.", example = "3") Long revision,
             @Schema(description = "Required. The APPROVED seating layout version to sell on.",
                     example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d") UUID layoutVersionId,
-            @Schema(description = "Required. The blocks, in order.") List<BlockRequest> blocks) {
+            @Schema(description = "Required. The blocks, in order.") List<BlockRequest> blocks,
+            @Schema(description = "Optional. A colour per ticket type on the plan: category id to #rrggbb "
+                    + "(TIC-133). Left out, the plan keeps its colours; {} removes them all.",
+                    example = "{\"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11\":\"#3b82f6\"}")
+            Map<UUID, String> categoryColours) {
+
+        public PlanBody(Long revision, UUID layoutVersionId, List<BlockRequest> blocks) {
+            this(revision, layoutVersionId, blocks, null);
+        }
 
         PlanRequest toRequest() {
             return new PlanRequest(layoutVersionId, blocks == null ? null
-                    : blocks.stream().map(b -> b == null ? null : b.toBlock()).toList());
+                    : blocks.stream().map(b -> b == null ? null : b.toBlock()).toList(), categoryColours);
         }
     }
 
@@ -83,7 +91,9 @@ public final class SeatingPlanDtos {
                            @Schema(description = "A series date whose plan someone changed: \"apply to dates\" "
                                    + "keeps it.") boolean ownEdits,
                            @Schema(description = "The series template it was copied from.") UUID copiedFromEventId,
-                           int totalPlaces, LocalDateTime updatedAt, String updatedBy, List<BlockView> blocks) {
+                           int totalPlaces, LocalDateTime updatedAt, String updatedBy, List<BlockView> blocks,
+                           @Schema(description = "A colour per ticket type: category id to #rrggbb (TIC-133). "
+                                   + "Empty when none are set.") Map<UUID, String> categoryColours) {
 
         static PlanView of(SeatingPlanService.PlanView view, boolean staff) {
             SeatingPlan p = view.plan();
@@ -92,7 +102,8 @@ public final class SeatingPlanDtos {
                     p.getCopiedFromEventId(), view.totalPlaces(), p.getUpdatedAt(),
                     staff ? p.getUpdatedBy() : null,
                     view.blocks().stream()
-                            .map(b -> BlockView.of(b, view.takenByBlock().getOrDefault(b.getId(), 0L))).toList());
+                            .map(b -> BlockView.of(b, view.takenByBlock().getOrDefault(b.getId(), 0L))).toList(),
+                    p.getCategoryColours() == null ? Map.of() : p.getCategoryColours());
         }
     }
 

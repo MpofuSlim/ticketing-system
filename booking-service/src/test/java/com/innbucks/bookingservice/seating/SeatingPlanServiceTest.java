@@ -477,4 +477,73 @@ class SeatingPlanServiceTest {
         assertThat(service.seatingByCategory(null)).isEmpty();
         verify(blocks, org.mockito.Mockito.times(1)).placesByCategory(org.mockito.ArgumentMatchers.anyCollection());
     }
+
+    // ------------------------------------------------------------ colours (TIC-133)
+
+    private PlanRequest withColours(Map<UUID, String> colours) {
+        return new PlanRequest(SeatingMaps.VERSION, request().blocks(), colours);
+    }
+
+    @Test
+    void colours_mustBeHexForATicketTypeOnThePlan() {
+        when(plans.lockByEventId(eventId)).thenReturn(Optional.empty());
+        Map<UUID, String> colours = new java.util.LinkedHashMap<>();
+        colours.put(floor, "blue");
+        colours.put(general, "#3b82f6");
+
+        assertThatThrownBy(() -> service.save(eventId, null, withColours(colours), SeatingMaps.map(), categories,
+                500, true, "organizer@example.com"))
+                .satisfies(e -> assertThat(problems(e))
+                        .containsEntry("categoryColours." + floor, "Use a colour like #3b82f6.")
+                        .containsEntry("categoryColours." + general, "This ticket type isn't sold on the plan."));
+    }
+
+    @Test
+    void aFirstPlan_storesItsColours_inLowerCase() {
+        when(plans.lockByEventId(eventId)).thenReturn(Optional.empty());
+
+        SeatingPlanService.PlanView view = service.save(eventId, null,
+                withColours(Map.of(floor, " #C9A227 ", vip, "#3b82f6")), SeatingMaps.map(), categories, 500, true,
+                "organizer@example.com");
+
+        assertThat(view.plan().getCategoryColours()).containsOnly(
+                Map.entry(floor, "#c9a227"), Map.entry(vip, "#3b82f6"));
+    }
+
+    @Test
+    void aChange_withoutColours_keepsThem_lessTicketTypesNoLongerOnThePlan_andEmptyClearsThem() {
+        UUID planId = UUID.randomUUID();
+        SeatingPlanBlock floorBlock = countBlock(planId, 0, floor, "F", 400);
+        SeatingPlanBlock vipBlock = unitsBlock(planId, 1, vip, List.of("T1"));
+        PlanView current = existingPlan(1, floorBlock, vipBlock);
+        current.plan().setCategoryColours(Map.of(floor, "#c9a227", vip, "#3b82f6"));
+
+        service.save(eventId, 1L, new PlanRequest(SeatingMaps.VERSION, List.of(
+                keep(floorBlock, floor, PlanBlockKind.SECTION, "F", null, 400))), SeatingMaps.map(), categories,
+                500, true, "organizer@example.com");
+        assertThat(current.plan().getCategoryColours()).as("VIP left the plan, so its colour goes")
+                .containsOnly(Map.entry(floor, "#c9a227"));
+
+        service.save(eventId, 2L, new PlanRequest(SeatingMaps.VERSION, List.of(
+                keep(floorBlock, floor, PlanBlockKind.SECTION, "F", null, 400)), Map.of()), SeatingMaps.map(),
+                categories, 500, true, "organizer@example.com");
+        assertThat(current.plan().getCategoryColours()).isEmpty();
+    }
+
+    @Test
+    void aSeriesCopy_mapsTheTemplatesColoursToTheDatesTicketTypes() {
+        UUID templateId = UUID.randomUUID();
+        UUID date = UUID.randomUUID();
+        template(templateId).setCategoryColours(Map.of(floor, "#c9a227", vip, "#3b82f6"));
+        when(plans.lockByEventId(date)).thenReturn(Optional.empty());
+        UUID dateFloor = UUID.randomUUID();
+        UUID dateVip = UUID.randomUUID();
+
+        service.copyFromTemplate(templateId, date, Map.of(floor, dateFloor, vip, dateVip), "series");
+
+        ArgumentCaptor<SeatingPlan> plan = ArgumentCaptor.forClass(SeatingPlan.class);
+        verify(plans).saveAndFlush(plan.capture());
+        assertThat(plan.getValue().getCategoryColours()).containsOnly(
+                Map.entry(dateFloor, "#c9a227"), Map.entry(dateVip, "#3b82f6"));
+    }
 }

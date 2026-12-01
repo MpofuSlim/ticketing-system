@@ -341,6 +341,40 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
     // ------------------------------------------------------------ the endpoints
 
     @Test
+    void colours_areSavedAndReadBack_throughTheEndpoint_andKeptWhenLeftOut() throws Exception {
+        String body = """
+                {"layoutVersionId":"%s","blocks":[
+                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":400}],
+                 "categoryColours":{"%s":"#3B82F6"}}
+                """.formatted(SeatingMaps.VERSION, floor, floor);
+        mvc.perform(put("/seating-plans/events/" + eventId).header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.categoryColours['" + floor + "']").value("#3b82f6"));
+        assertThat(jdbc.queryForObject("SELECT category_colours FROM seating_plans WHERE event_id = ?",
+                String.class, eventId)).isEqualTo("{\"" + floor + "\":\"#3b82f6\"}");
+
+        mvc.perform(put("/seating-plans/events/" + eventId).header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"revision":0,"layoutVersionId":"%s","blocks":[
+                                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":300}]}
+                                """.formatted(SeatingMaps.VERSION, floor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.categoryColours['" + floor + "']").value("#3b82f6"));
+
+        mvc.perform(post("/seating-plans/events/" + eventId + "/check")
+                        .header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"layoutVersionId":"%s","blocks":[
+                                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":300}],
+                                 "categoryColours":{"%s":"gold"}}
+                                """.formatted(SeatingMaps.VERSION, floor, floor)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.blocks['categoryColours." + floor + "']")
+                        .value("Use a colour like #3b82f6."));
+    }
+
+    @Test
     void theOrganizer_savesAndReadsThePlan_andAnotherOrganizerSeesNothing() throws Exception {
         String body = """
                 {"layoutVersionId":"%s","blocks":[

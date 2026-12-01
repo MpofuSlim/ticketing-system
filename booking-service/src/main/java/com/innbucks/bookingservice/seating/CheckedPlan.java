@@ -10,7 +10,12 @@ import java.util.UUID;
  * {@link SeatingPlanValidator} hands it back: every code spelled as the map
  * spells it, and each block's places counted.
  */
-public record CheckedPlan(UUID layoutVersionId, List<Block> blocks) {
+public record CheckedPlan(UUID layoutVersionId, List<Block> blocks, Map<UUID, String> categoryColours) {
+
+    /** A plan whose colours were not sent: the stored ones are kept. */
+    public CheckedPlan(UUID layoutVersionId, List<Block> blocks) {
+        this(layoutVersionId, blocks, null);
+    }
 
     /**
      * One checked block. {@code id} is the kept block's id, null for a new one.

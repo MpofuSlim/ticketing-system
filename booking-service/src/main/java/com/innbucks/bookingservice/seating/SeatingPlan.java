@@ -1,6 +1,8 @@
 package com.innbucks.bookingservice.seating;
 
+import com.innbucks.bookingservice.entity.CategoryColoursConverter;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
@@ -11,6 +13,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -72,4 +75,14 @@ public class SeatingPlan {
 
     @Column(name = "updated_by")
     private String updatedBy;
+
+    /**
+     * A colour per ticket type on the plan, {@code #rrggbb} (TIC-133, V44): the
+     * one colour every app draws that ticket type in. Display only; never empty
+     * of a ticket type the plan no longer sells.
+     */
+    @Convert(converter = CategoryColoursConverter.class)
+    @Column(name = "category_colours")
+    @Builder.Default
+    private Map<UUID, String> categoryColours = Map.of();
 }

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Checks a seating plan against its approved map (TIC-6).
@@ -41,6 +42,9 @@ public final class SeatingPlanValidator {
 
     public static final String INVALID = "SEATING_PLAN_INVALID";
     public static final int MAX_BLOCKS = 500;
+
+    /** A ticket type's colour on the plan (TIC-133). */
+    static final Pattern COLOUR = Pattern.compile("#[0-9A-Fa-f]{6}");
     public static final int MAX_ERRORS = 100;
 
     private SeatingPlanValidator() {
@@ -113,10 +117,40 @@ public final class SeatingPlanValidator {
                         + eventCapacity + ". Raise the event's capacity or sell fewer places.");
             }
         }
+        Map<UUID, String> colours = colours(request == null ? null : request.categoryColours(), checked, errors);
         if (!errors.isEmpty()) {
             throw errors.failure();
         }
-        return new CheckedPlan(versionId, List.copyOf(checked));
+        return new CheckedPlan(versionId, List.copyOf(checked), colours);
+    }
+
+    /**
+     * The ticket type colours (TIC-133): each a ticket type the plan sells, as
+     * {@code #rrggbb}, stored lower case. Null when none were sent (the plan
+     * keeps its own).
+     */
+    private static Map<UUID, String> colours(Map<UUID, String> sent, List<CheckedPlan.Block> checked, Errors errors) {
+        if (sent == null) {
+            return null;
+        }
+        Set<UUID> onPlan = new HashSet<>();
+        checked.forEach(b -> onPlan.add(b.categoryId()));
+        Map<UUID, String> out = new LinkedHashMap<>();
+        for (Map.Entry<UUID, String> e : sent.entrySet()) {
+            if (e.getKey() == null) {
+                errors.add("categoryColours", "Name each ticket type by its id.");
+                continue;
+            }
+            String path = "categoryColours." + e.getKey();
+            if (!onPlan.contains(e.getKey())) {
+                errors.add(path, "This ticket type isn't sold on the plan.");
+            } else if (e.getValue() == null || !COLOUR.matcher(e.getValue().trim()).matches()) {
+                errors.add(path, "Use a colour like #3b82f6.");
+            } else {
+                out.put(e.getKey(), e.getValue().trim().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        return out;
     }
 
     private static CheckedPlan.Block checkBlock(int i, PlanRequest.Block block, SeatingMap map,

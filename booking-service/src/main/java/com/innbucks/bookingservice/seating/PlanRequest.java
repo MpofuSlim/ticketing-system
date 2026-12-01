@@ -1,14 +1,21 @@
 package com.innbucks.bookingservice.seating;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
  * A seating plan as an organizer asks for it (TIC-6, TIC-36): the approved
- * layout version it sells on and its blocks, in order. Checked against the map
- * by {@link SeatingPlanValidator}; nothing here is trusted until then.
+ * layout version it sells on, its blocks, in order, and optionally a colour per
+ * ticket type ({@code categoryColours}, TIC-133; null = keep the plan's
+ * colours, empty = none). Checked against the map by
+ * {@link SeatingPlanValidator}; nothing here is trusted until then.
  */
-public record PlanRequest(UUID layoutVersionId, List<Block> blocks) {
+public record PlanRequest(UUID layoutVersionId, List<Block> blocks, Map<UUID, String> categoryColours) {
+
+    public PlanRequest(UUID layoutVersionId, List<Block> blocks) {
+        this(layoutVersionId, blocks, null);
+    }
 
     /**
      * One block.
