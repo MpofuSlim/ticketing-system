@@ -215,6 +215,7 @@ public class SeatingPlanService {
                     .layoutVersionId(checked.layoutVersionId())
                     .revision(0)
                     .ownEdits(ownEdit)
+                    .categoryColours(checked.categoryColours() == null ? Map.of() : checked.categoryColours())
                     .createdAt(now).createdBy(actor)
                     .updatedAt(now).updatedBy(actor)
                     .build());
@@ -320,6 +321,9 @@ public class SeatingPlanService {
         writeNew(plan, added);
 
         plan.setLayoutVersionId(checked.layoutVersionId());
+        // Colours sent replace the plan's; none sent keeps them, less any ticket type the plan no longer sells.
+        plan.setCategoryColours(keepSold(checked.categoryColours() != null ? checked.categoryColours()
+                : plan.getCategoryColours(), checked.placesByCategory().keySet()));
         plan.setRevision(plan.getRevision() + 1);
         plan.setOwnEdits(plan.isOwnEdits() || ownEdit);
         plan.setUpdatedAt(now);
@@ -542,6 +546,7 @@ public class SeatingPlanService {
                     .layoutVersionId(template.get().getLayoutVersionId())
                     .revision(0)
                     .copiedFromEventId(templateEventId)
+                    .categoryColours(mapColours(template.get().getCategoryColours(), mapping))
                     .createdAt(now).createdBy(actor)
                     .updatedAt(now).updatedBy(actor)
                     .build());
@@ -563,6 +568,7 @@ public class SeatingPlanService {
             blocks.flush();
             plan.setLayoutVersionId(template.get().getLayoutVersionId());
             plan.setCopiedFromEventId(templateEventId);
+            plan.setCategoryColours(mapColours(template.get().getCategoryColours(), mapping));
             if (template.get().getStatus() == SeatingPlanStatus.PUBLISHED
                     && plan.getStatus() != SeatingPlanStatus.PUBLISHED) {
                 markPublished(plan, actor);
@@ -577,6 +583,33 @@ public class SeatingPlanService {
         log.info("Seating plan copied templateEventId={} dateEventId={} outcome={} blocks={}", templateEventId,
                 dateEventId, outcome, written.size());
         return outcome;
+    }
+
+    /** The colours of the ticket types still on the plan (TIC-133). */
+    static Map<UUID, String> keepSold(Map<UUID, String> colours, Set<UUID> onPlan) {
+        Map<UUID, String> out = new LinkedHashMap<>();
+        if (colours != null) {
+            colours.forEach((id, colour) -> {
+                if (onPlan.contains(id)) {
+                    out.put(id, colour);
+                }
+            });
+        }
+        return out;
+    }
+
+    /** A template's colours on a date, through the template-to-date ticket type map (TIC-133). */
+    static Map<UUID, String> mapColours(Map<UUID, String> colours, Map<UUID, UUID> mapping) {
+        Map<UUID, String> out = new LinkedHashMap<>();
+        if (colours != null) {
+            colours.forEach((id, colour) -> {
+                UUID mapped = mapping.get(id);
+                if (mapped != null) {
+                    out.put(mapped, colour);
+                }
+            });
+        }
+        return out;
     }
 
     private PlanView view(SeatingPlan plan, UUID eventId) {

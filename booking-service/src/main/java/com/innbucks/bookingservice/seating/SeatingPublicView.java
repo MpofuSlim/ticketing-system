@@ -98,7 +98,11 @@ public class SeatingPublicView {
             String mapPath,
             @Schema(description = "The event's sale status, as event-service reports it.", example = "ON_SALE")
             String salesStatus,
-            List<PublicBlock> blocks) {
+            List<PublicBlock> blocks,
+            @Schema(description = "A colour per ticket type (category id to #rrggbb), as the organizer set them "
+                    + "(TIC-133). Empty when none are set: fall back to your own palette.",
+                    example = "{\"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11\":\"#3b82f6\"}")
+            Map<UUID, String> categoryColours) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -161,7 +165,8 @@ public class SeatingPublicView {
                     b.getPlaces() == null ? null : List.copyOf(b.getPlaces())));
         }
         return new PublicPlan(eventId, plan.getLayoutVersionId(),
-                "/seating-layouts/approved/" + plan.getLayoutVersionId(), window.getStatus(), out);
+                "/seating-layouts/approved/" + plan.getLayoutVersionId(), window.getStatus(), out,
+                plan.getCategoryColours() == null ? Map.of() : plan.getCategoryColours());
     }
 
     public Availability availability(UUID eventId) {

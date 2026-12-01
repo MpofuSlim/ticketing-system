@@ -5040,6 +5040,31 @@ Owner's go (2026-12-01): "your recommended approach".
   `BookingServiceExtendHoldTest`, `PriceTierReminderServiceTest` and
   `BookingErrorExamplesPostgresIT`.
 
+## A colour per ticket type on the seating plan (booking-service V44, TIC-133)
+
+**`categoryColours` on a seating plan maps each ticket type (seat-service
+category id) to `#rrggbb`, so the Foundry portal, the Super app and Ticketize
+web draw a ticket type in the same colour.** It lived in the organizer's
+browser before (Foundry portal request, 2026-12-01). Display only: nothing
+that sells, counts or prices reads it.
+
+- **Written on `PUT /seating-plans/events/{id}`** (and checked by `/check`):
+  left out keeps the plan's colours; `{}` removes them all. Each key must be a
+  ticket type the plan sells and each value `#` + six hex digits, else 400
+  `SEATING_PLAN_INVALID` with `data.blocks['categoryColours.<id>']`. Stored
+  lower case (`seating_plans.category_colours`, a JSON object in TEXT,
+  `CategoryColoursConverter`).
+- **A change that drops a ticket type drops its colour** (`keepSold`), so the
+  map never names a type the plan no longer sells. A colour change on a series
+  date is an own edit, like any other save.
+- **Series:** the copy and apply-to-dates map the template's colours to each
+  date's ticket types through the same name mapping as the blocks
+  (`mapColours`); a type the date lacks loses its colour.
+- **Read** on the plan view (`categoryColours`, `{}` when none) and on the
+  public `/seating-plans/events/{id}/public`.
+- **Deploy:** booking-service alone; V44 is one nullable column. Rollback is
+  clean (the previous image ignores the column).
+
 ## Ticket types on a seating plan count the plan (seat-service, booking-service, TIC-38)
 
 **A ticket type (seat category) that a seating plan sells shows the plan's
