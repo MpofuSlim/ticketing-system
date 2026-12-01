@@ -5213,6 +5213,38 @@ Owner's go 2026-12-01.
   exact count (an existing field, unchanged).
 - Pinned by `SeatingPublicViewTest` and `SeatedBookingPostgresIT`.
 
+## `seatingMap` on event lists and the event page (event-service, booking-service, TIC-45)
+
+**Every event list and `GET /events/{id}` carry `seatingMap`: the approved
+map version an event sells on, when its seating plan is PUBLISHED.** It is
+absent otherwise (NON_NULL), so a buyer app can show "Pick your seat" without
+calling the public seat map for every card. Owner's go, 2026-12-01, trimmed
+from TIC-45:
+- `seriesId` and the next dates had already shipped (TIC-72, TIC-73).
+- `queue` waits for TIC-52 and `kind` waits for trips. Neither is added as an
+  always-null field.
+
+- **Read, not stamped.** event-service asks booking-service
+  `GET /bookings/internal/seating-plans/published?eventIds=` (at most 100).
+  - It is an internal endpoint, covered by the trio: the token check in
+    `SeatingPlanInternalController`, the `/bookings/internal/**` GET
+    permitAll, and `booking-internal-deny`.
+  - The answer is empty while `bookings.seating.enabled=false`, because the
+    public seat map is then a 404.
+  - It is asked on every list page and event page, in
+    `SeatingPlanGateway.publishedMaps`, like the live ticket counts.
+  - Why a read and not a stamp pushed on publish: every path that publishes a
+    plan (publish, a series' dates, the generator's copy, apply-to-dates)
+    would have to send the stamp, and one forgotten path leaves the flag wrong
+    for good. A read cannot drift.
+- **Best-effort and cached** (`published-seating-maps`, 30s, per event). "No plan" is
+  cached too; a failure never is. An event booking-service could not be asked
+  about has no `seatingMap`, and the page still serves.
+  - **Display only:** never decide anything on it. A booking asks
+    booking-service itself.
+- **Deploy:** either order. An event-service ahead of booking-service gets a
+  404 and simply shows no `seatingMap`.
+
 ## Seat and gate on every ticket (booking-service V42, TIC-43)
 
 **A ticket sold on a seating plan says where it sits and which gates serve
@@ -5251,38 +5283,6 @@ Trip details (departure, boarding and drop-off points) wait for the bus epic
   emails read as before.
 - **Deploy:** booking-service alone. V42 adds one nullable column and a CHECK.
   Rollback is clean: the previous image ignores the column.
-
-## `seatingMap` on event lists and the event page (event-service, booking-service, TIC-45)
-
-**Every event list and `GET /events/{id}` carry `seatingMap`: the approved
-map version an event sells on, when its seating plan is PUBLISHED.** It is
-absent otherwise (NON_NULL), so a buyer app can show "Pick your seat" without
-calling the public seat map for every card. Owner's go, 2026-12-01, trimmed
-from TIC-45:
-- `seriesId` and the next dates had already shipped (TIC-72, TIC-73).
-- `queue` waits for TIC-52 and `kind` waits for trips. Neither is added as an
-  always-null field.
-
-- **Read, not stamped.** event-service asks booking-service
-  `GET /bookings/internal/seating-plans/published?eventIds=` (at most 100).
-  - It is an internal endpoint, covered by the trio: the token check in
-    `SeatingPlanInternalController`, the `/bookings/internal/**` GET
-    permitAll, and `booking-internal-deny`.
-  - The answer is empty while `bookings.seating.enabled=false`, because the
-    public seat map is then a 404.
-  - It is asked on every list page and event page, in
-    `SeatingPlanGateway.publishedMaps`, like the live ticket counts.
-  - Why a read and not a stamp pushed on publish: every path that publishes a
-    plan (publish, a series' dates, the generator's copy, apply-to-dates)
-    would have to send the stamp, and one forgotten path leaves the flag wrong
-    for good. A read cannot drift.
-- **Best-effort and cached** (`published-seating-maps`, 30s, per event). "No plan" is
-  cached too; a failure never is. An event booking-service could not be asked
-  about has no `seatingMap`, and the page still serves.
-  - **Display only:** never decide anything on it. A booking asks
-    booking-service itself.
-- **Deploy:** either order. An event-service ahead of booking-service gets a
-  404 and simply shows no `seatingMap`.
 
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 
