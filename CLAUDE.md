@@ -5173,6 +5173,45 @@ its own: `bookings.seating.enabled=false` makes a plan event 409
   release, resurrect, races that never sell a place twice, tiers, add-ons,
   promo codes, numbers).
 
+## The public seat map and availability (booking-service, TIC-41)
+
+**Two public, unauthenticated reads let a buyer app draw the seating plan and
+show what is left:** `GET /seating-plans/events/{eventId}/public` and
+`GET /seating-plans/events/{eventId}/availability` (`SeatingPublicView`).
+Owner's go 2026-12-01.
+
+- **`/public`**: the published plan as buyers see it. Each block gives its
+  section, ticket type (name best-effort from seat-service), `kind`,
+  `sellMode` and `places`. The response also carries `layoutVersionId` and
+  `mapPath`. The map itself is event-service's public, immutable
+  `GET /seating-layouts/approved/{versionId}`; it is never copied here.
+  `Cache-Control: public, max-age=60`.
+- **`/availability`**: per block a `level` (`AVAILABLE`, `FEW_LEFT`,
+  `SOLD_OUT`, `NOT_ON_SALE`), the type's `currentPrice` and `priceTierName`
+  (seat-service's listing; absent when it can't be asked), and for BY_SEAT
+  blocks the taken places only (`held`, `sold`, `unavailable` = BLOCKED);
+  every other seat is free. A count block gets a level and no count: exact
+  counts stay on the organizer's `GET /seating-plans/events/{id}`.
+  `pollSeconds` (10) and `Cache-Control: public, max-age=5`, so Cloudflare
+  absorbs the polling.
+- **FEW_LEFT** = at most 10 places left, or a tenth of the block or less
+  (`SeatingPublicView.level`). **NOT_ON_SALE** = the event's sales status is
+  anything but `ON_SALE`, or seat-service no longer lists the block's type.
+- **Nothing leaks a draft.** event-service's sales window is asked first:
+  `NOT_PUBLISHED`/`NOT_FOUND`, a plan that isn't PUBLISHED, and
+  `bookings.seating.enabled=false` are all the same 404 "Seating plan not
+  found"; no answer from event-service is a 503, never the plan. Remote calls
+  first, then short reads; no transaction.
+- **Security and edge:** `SecurityConfig` permits exactly those two GET shapes;
+  every other `/seating-plans/**` path stays authenticated. Gateway
+  `booking-seating-public-route` (GET, the two paths, IP-keyed
+  `SEATING_PUBLIC_RATE_LIMIT_*` 10/s burst 50) sits ahead of the bearer-keyed
+  `booking-seating-plans-route` (`GatewayRouteTableTest`).
+- **Not built:** image sizes (TIC-2), per-stretch state and exact seats left
+  on trips (TIC-74, epic U). seat-service's public `availableSeats` keeps its
+  exact count (an existing field, unchanged).
+- Pinned by `SeatingPublicViewTest` and `SeatedBookingPostgresIT`.
+
 ## Ticket sales open at a scheduled time, and every booking asks first (event-service V15)
 
 **An organizer can set `salesStartDateTime` on an event: the event is listed

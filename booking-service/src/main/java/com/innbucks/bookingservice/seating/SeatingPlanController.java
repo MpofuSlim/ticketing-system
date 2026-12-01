@@ -37,12 +37,57 @@ public class SeatingPlanController {
     static final String WRITERS = "hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_MANAGER')";
 
     private final SeatingPlanEndpoints endpoints;
+    private final SeatingPublicView publicView;
     private final boolean enabled;
 
-    public SeatingPlanController(SeatingPlanEndpoints endpoints,
+    public SeatingPlanController(SeatingPlanEndpoints endpoints, SeatingPublicView publicView,
                                  @Value("${bookings.seating.enabled:true}") boolean enabled) {
         this.endpoints = endpoints;
+        this.publicView = publicView;
         this.enabled = enabled;
+    }
+
+    @GetMapping("/events/{eventId}/public")
+    @io.swagger.v3.oas.annotations.security.SecurityRequirements()
+    @Operation(summary = "An event's seating plan, as buyers see it (no sign-in)",
+            description = "Which ticket type sells where, and the approved map version (read the map at mapPath: "
+                    + "public, never changes). Only a PUBLISHED plan on a published event; anything else is the "
+                    + "same 404. Cached for a minute.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    SeatingPlanExamples.PUBLIC_PLAN_200))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.PUBLIC_404))),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.PUBLIC_503)))
+    })
+    public ResponseEntity<ApiResult<SeatingPublicView.PublicPlan>> publicPlan(@PathVariable UUID eventId) {
+        return ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl
+                        .maxAge(java.time.Duration.ofSeconds(60)).cachePublic())
+                .body(ApiResult.ok("Seating plan retrieved", publicView.plan(eventId)));
+    }
+
+    @GetMapping("/events/{eventId}/availability")
+    @io.swagger.v3.oas.annotations.security.SecurityRequirements()
+    @Operation(summary = "What is left on an event's seating plan (no sign-in)",
+            description = "Per block: a level (AVAILABLE, FEW_LEFT, SOLD_OUT, NOT_ON_SALE), the ticket type's "
+                    + "current price, and for blocks sold by seat the seats taken (held, sold, unavailable); every "
+                    + "other seat of the block is free. Blocks sold by count get a level only. Cached for "
+                    + SeatingPublicView.CACHE_SECONDS + " seconds; poll no more often than pollSeconds.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    SeatingPlanExamples.AVAILABILITY_200))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.PUBLIC_404))),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.PUBLIC_503)))
+    })
+    public ResponseEntity<ApiResult<SeatingPublicView.Availability>> availability(@PathVariable UUID eventId) {
+        return ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl
+                        .maxAge(java.time.Duration.ofSeconds(SeatingPublicView.CACHE_SECONDS)).cachePublic())
+                .body(ApiResult.ok("Seating availability retrieved", publicView.availability(eventId)));
     }
 
     @GetMapping("/events/{eventId}")

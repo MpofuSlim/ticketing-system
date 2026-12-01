@@ -35,6 +35,10 @@ public class CategoryLookupDTO {
     private List<PriceTier> priceTiers;
     private Integer totalSeats;
     private Integer availableSeats;
+    /** What a booking made now pays (the open tier, else the full price), as seat-service's listing reports it. */
+    private BigDecimal currentPrice;
+    /** The open tier's name; null at the full price. */
+    private String currentTierName;
     /** The category's add-ons (seat-service V12), in display order; null or empty when none. */
     private List<AddOn> addOns;
 

@@ -149,6 +149,10 @@ public class SecurityConfig {
                         // /bookings/internal/{id}/extend-hold) — same trio:
                         // controller token check + this permit + gateway deny.
                         .requestMatchers(HttpMethod.PATCH, "/bookings/internal/**").permitAll()
+                        // The public seat map and availability (TIC-41): exact shapes only;
+                        // every other /seating-plans/** path stays authenticated.
+                        .requestMatchers(HttpMethod.GET, "/seating-plans/events/*/public",
+                                "/seating-plans/events/*/availability").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
                         .anyRequest().authenticated()
                 )

@@ -98,4 +98,37 @@ final class SeatingPlanExamples {
                {"eventId":"8d9e0f1a-2b3c-4d4e-9f5a-6b7c8d9e0f1a","outcome":"COPIED"},
                {"eventId":"9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b","outcome":"KEPT_OWN"},
                {"eventId":"0f1a2b3c-4d5e-4f6a-9b7c-8d9e0f1a2b3c","outcome":"KEPT_SOLD"}]}}""";
+
+    static final String PUBLIC_PLAN_200 = """
+            {"code":"200 OK","message":"Seating plan retrieved","data":{
+              "eventId":"3f0b7c1e-2a4d-4b8e-9c1f-5d6e7a8b9c01",
+              "layoutVersionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+              "mapPath":"/seating-layouts/approved/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+              "salesStatus":"ON_SALE",
+              "blocks":[
+                {"blockId":"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d","categoryId":"1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+                 "ticketType":"Floor","sectionCode":"F","kind":"SECTION","sellMode":"BY_COUNT"},
+                {"blockId":"2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e","categoryId":"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11",
+                 "ticketType":"General","sectionCode":"N1","kind":"ROWS","sellMode":"BY_SEAT","places":["A","B"]},
+                {"blockId":"3c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e7f","categoryId":"4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b",
+                 "ticketType":"VIP","sectionCode":"VIP","kind":"UNITS","sellMode":"BY_SEAT","places":["T1","T2"]}]}}""";
+
+    static final String AVAILABILITY_200 = """
+            {"code":"200 OK","message":"Seating availability retrieved","data":{
+              "eventId":"3f0b7c1e-2a4d-4b8e-9c1f-5d6e7a8b9c01","salesStatus":"ON_SALE","pollSeconds":10,
+              "blocks":[
+                {"blockId":"1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d","categoryId":"1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+                 "sectionCode":"F","sellMode":"BY_COUNT","level":"AVAILABLE","currentPrice":25.00},
+                {"blockId":"2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e","categoryId":"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11",
+                 "sectionCode":"N1","sellMode":"BY_SEAT","level":"FEW_LEFT","currentPrice":100.00,
+                 "priceTierName":"Early bird","held":["N1:A:3"],"sold":["N1:A:1","N1:A:2"],"unavailable":[]},
+                {"blockId":"3c4d5e6f-7a8b-4c9d-8e1f-2a3b4c5d6e7f","categoryId":"4e5f6a7b-8c9d-4e0f-9a1b-2c3d4e5f6a7b",
+                 "sectionCode":"VIP","sellMode":"BY_SEAT","level":"SOLD_OUT","currentPrice":500.00,
+                 "held":[],"sold":["VIP:T1","VIP:T2"],"unavailable":[]}]}}""";
+
+    static final String PUBLIC_404 = """
+            {"code":"404 NOT_FOUND","message":"Seating plan not found","data":null}""";
+
+    static final String PUBLIC_503 = """
+            {"code":"503 SERVICE_UNAVAILABLE","message":"We're having trouble reaching part of the system right now. Please try again in a moment.","data":null}""";
 }

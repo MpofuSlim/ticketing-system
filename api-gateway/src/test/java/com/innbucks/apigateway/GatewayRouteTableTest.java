@@ -58,7 +58,7 @@ class GatewayRouteTableTest {
             "booking-internal-deny", "booking-public-phone-route", "booking-ticket-check-route",
             "booking-create-route",
             "booking-service-route", "booking-invoices-route", "booking-tickets-route",
-            "booking-seating-plans-route",
+            "booking-seating-public-route", "booking-seating-plans-route",
             "scans-route", "brand-assets-route",
             "payment-internal-deny", "payment-service-read-route",
             "payments-innbucks-write-route", "ecocash-notify-write-route",
@@ -113,7 +113,7 @@ class GatewayRouteTableTest {
             "seat-service-seat-route", "seat-service-category-route",
             "booking-public-phone-route", "booking-ticket-check-route", "booking-create-route",
             "booking-service-route", "booking-invoices-route", "booking-tickets-route",
-            "booking-seating-plans-route",
+            "booking-seating-public-route", "booking-seating-plans-route",
             "scans-route", "brand-assets-route",
             "payment-service-read-route", "payments-innbucks-write-route",
             "ecocash-notify-write-route", "paynow-result-write-route", "payment-otp-write-route",
@@ -354,6 +354,22 @@ class GatewayRouteTableTest {
         assertThat(usesResilientLimiter("booking-ticket-check-route"))
                 .as("must fail SAFE: a Redis outage must not remove the only cap on guessing the key")
                 .isTrue();
+    }
+
+    @Test
+    void seatingPublicRouteIsGetOnlyTheTwoPublicPathsIpKeyed_andAheadOfThePlansRoute() {
+        assertThat(predicateArgs("booking-seating-public-route", "Method")).containsExactly("GET");
+        assertThat(predicateArgs("booking-seating-public-route", "Path")).containsExactly(
+                "/seating-plans/events/{eventId}/public", "/seating-plans/events/{eventId}/availability");
+        boolean ipKeyed = route("booking-seating-public-route").getFilters().stream()
+                .filter(f -> "RequestRateLimiter".equals(f.getName()))
+                .flatMap(f -> f.getArgs().values().stream())
+                .anyMatch(v -> v != null && v.contains("preAuthIpKeyResolver"));
+        assertThat(ipKeyed).as("anonymous buyers send no bearer; key on IP").isTrue();
+        List<String> order = routes().stream().map(RouteDefinition::getId).toList();
+        assertThat(order.indexOf("booking-seating-public-route"))
+                .as("must match before /seating-plans/**")
+                .isBetween(0, order.indexOf("booking-seating-plans-route") - 1);
     }
 
     @Test
