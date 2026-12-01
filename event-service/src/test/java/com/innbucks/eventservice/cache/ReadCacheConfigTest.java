@@ -43,7 +43,8 @@ class ReadCacheConfigTest {
             CacheManager manager = ctx.getBean(ReadCacheConfig.READ_CACHE_MANAGER, CacheManager.class);
             assertThat(manager).isInstanceOf(CaffeineCacheManager.class);
             assertThat(Set.copyOf(manager.getCacheNames())).containsExactlyInAnyOrder(
-                    ReadCacheConfig.PUBLIC_EVENT_PAGES, ReadCacheConfig.ORGANIZERS, ReadCacheConfig.SEAT_CATEGORIES);
+                    ReadCacheConfig.PUBLIC_EVENT_PAGES, ReadCacheConfig.ORGANIZERS, ReadCacheConfig.SEAT_CATEGORIES,
+                    ReadCacheConfig.SEATING_MAPS);
             assertThat(manager.getCache("anything-else")).isNull();
         });
     }

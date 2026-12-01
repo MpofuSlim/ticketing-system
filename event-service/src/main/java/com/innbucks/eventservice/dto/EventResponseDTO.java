@@ -218,6 +218,14 @@ public class EventResponseDTO {
             + "status-change responses.")
     private EventPriceFromDTO priceFrom;
 
+    @Schema(nullable = true, description = "TIC-45: the approved seating map version this event sells on, when its "
+            + "seating plan is published; absent otherwise. When present, buyers can pick a section or a seat: read "
+            + "GET /seating-plans/events/{eventId}/public and /availability. On every list and on GET /events/{id}. "
+            + "Absent too when booking-service could not be asked just now (the page still serves).",
+            example = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private UUID seatingMap;
+
     @Schema(nullable = true, description = "The recurring series this event belongs to (V24); absent on a one-off "
             + "event. Every date of a series carries the same id.",
             example = "5d0c6f1e-3b2a-4c8d-9e7f-1a2b3c4d5e6f")

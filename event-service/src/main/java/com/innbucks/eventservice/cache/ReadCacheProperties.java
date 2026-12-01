@@ -34,6 +34,10 @@ public class ReadCacheProperties {
      *  sections), per event, served to PUBLIC event detail only. */
     private final Spec seatCategories = new Spec(Duration.ofSeconds(30), 5_000);
 
+    /** Which events have a published seating plan, and its map version, from
+     *  booking-service (TIC-45), per event. Display only ({@code seatingMap}). */
+    private final Spec publishedSeatingMaps = new Spec(Duration.ofSeconds(30), 5_000);
+
     @Getter
     @Setter
     public static class Spec {

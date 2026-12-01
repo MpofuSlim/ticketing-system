@@ -302,6 +302,25 @@ class EventServiceCachingTest {
     }
 
     @Test
+    void aPublishedSeatingPlan_putsItsMapOnTheListAndTheEventPage_askedOnEveryRead() {
+        com.innbucks.eventservice.client.SeatingPlanGateway plans =
+                mock(com.innbucks.eventservice.client.SeatingPlanGateway.class);
+        UUID version = UUID.randomUUID();
+        when(plans.publishedMaps(any())).thenReturn(Map.of(event.getEventId(), version));
+        service.setSeatingPlans(plans);
+
+        assertEquals(version, publicActive().getContent().get(0).getSeatingMap());
+        // A cached page still asks (the gateway has its own short cache): a plan
+        // published a moment ago is not hidden for the page cache's TTL.
+        assertEquals(version, publicActive().getContent().get(0).getSeatingMap());
+        assertEquals(version, service.getEventById(event.getEventId()).getSeatingMap());
+        verify(plans, times(3)).publishedMaps(any());
+
+        when(plans.publishedMaps(any())).thenReturn(Map.of());
+        assertNull(publicActive().getContent().get(0).getSeatingMap(), "no published plan, or no answer: absent");
+    }
+
+    @Test
     void theByIdRead_isLiveOnEveryCall_becauseItDecidesDraftVisibility() {
         service.getEventById(event.getEventId());
         service.getEventById(event.getEventId());

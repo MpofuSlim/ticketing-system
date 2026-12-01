@@ -1,6 +1,9 @@
 package com.innbucks.eventservice.client;
 
+import com.innbucks.eventservice.cache.ReadCacheConfig;
+import com.innbucks.eventservice.cache.ReadThroughCache;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.CacheManager;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.circuitbreaker.CircuitBreaker;
 import org.springframework.cloud.client.circuitbreaker.CircuitBreakerFactory;
@@ -38,19 +41,113 @@ public class SeatingPlanGateway {
         UNAVAILABLE
     }
 
+    /** How many event ids one published-maps call names: they ride the query string. */
+    static final int PUBLISHED_BATCH = 100;
+
+    /** What the cache holds for an event booking-service says has no published plan. */
+    private static final String NO_MAP = "none";
+
     private final RestTemplate restTemplate;
     private final CircuitBreaker circuitBreaker;
     private final String baseUrl;
     private final String internalToken;
+    private final ReadThroughCache mapCache;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public SeatingPlanGateway(RestTemplate restTemplate,
                               CircuitBreakerFactory<?, ?> circuitBreakerFactory,
                               @Value("${booking-service.base-url:http://booking-service}") String baseUrl,
-                              @Value("${innbucks.internal-api-token}") String internalToken) {
+                              @Value("${innbucks.internal-api-token}") String internalToken,
+                              @org.springframework.beans.factory.annotation.Qualifier(ReadCacheConfig.READ_CACHE_MANAGER)
+                              CacheManager cacheManager) {
         this.restTemplate = restTemplate;
         this.circuitBreaker = circuitBreakerFactory.create("bookingSeatingPlans");
         this.baseUrl = baseUrl;
         this.internalToken = internalToken;
+        this.mapCache = ReadThroughCache.of(cacheManager, ReadCacheConfig.SEATING_MAPS);
+    }
+
+    /** No cache: every {@link #publishedMaps} call asks booking-service. */
+    public SeatingPlanGateway(RestTemplate restTemplate, CircuitBreakerFactory<?, ?> circuitBreakerFactory,
+                              String baseUrl, String internalToken) {
+        this(restTemplate, circuitBreakerFactory, baseUrl, internalToken, null);
+    }
+
+    /**
+     * The approved map each event sells on, for the events whose seating plan
+     * is PUBLISHED (TIC-45): what {@code seatingMap} on an event response says.
+     * Display only, best-effort: an event booking-service could not be asked
+     * about is simply absent, and the page still serves. Never read this to
+     * decide anything: a booking asks booking-service itself.
+     *
+     * <p>Cached per event ({@code events.cache.published-seating-maps}, 30s), "no plan"
+     * included; a failure is never cached. One call per
+     * {@value #PUBLISHED_BATCH} events not in this pod's cache.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<UUID, UUID> publishedMaps(java.util.Collection<UUID> eventIds) {
+        Map<UUID, UUID> out = new LinkedHashMap<>();
+        if (eventIds == null || eventIds.isEmpty()) {
+            return out;
+        }
+        java.util.List<UUID> missing = new java.util.ArrayList<>();
+        for (UUID id : new java.util.LinkedHashSet<>(eventIds)) {
+            if (id == null) {
+                continue;
+            }
+            org.springframework.cache.Cache.ValueWrapper hit = mapCache.lookup(id);
+            if (hit == null) {
+                missing.add(id);
+            } else if (hit.get() instanceof UUID version) {
+                out.put(id, version);
+            }
+        }
+        for (int from = 0; from < missing.size(); from += PUBLISHED_BATCH) {
+            java.util.List<UUID> batch = missing.subList(from, Math.min(missing.size(), from + PUBLISHED_BATCH));
+            Map<UUID, UUID> answer = circuitBreaker.run(() -> fetchPublished(batch), failure -> {
+                log.warn("Published seating maps unavailable events={} cause={}", batch.size(), causeOf(failure));
+                return null;
+            });
+            if (answer == null) {
+                continue;
+            }
+            for (UUID id : batch) {
+                UUID version = answer.get(id);
+                mapCache.put(id, version == null ? NO_MAP : version);
+                if (version != null) {
+                    out.put(id, version);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** booking-service's answer, or null when it sent no readable list (never cached). */
+    @SuppressWarnings("unchecked")
+    private Map<UUID, UUID> fetchPublished(java.util.List<UUID> eventIds) {
+        org.springframework.web.util.UriComponentsBuilder uri = org.springframework.web.util.UriComponentsBuilder
+                .fromUriString(baseUrl).path("/bookings/internal/seating-plans/published");
+        for (UUID id : eventIds) {
+            uri.queryParam("eventIds", id.toString());
+        }
+        ResponseEntity<Map> response = restTemplate.exchange(uri.toUriString(), HttpMethod.GET,
+                new HttpEntity<>(headers()), Map.class);
+        Object data = response.getBody() == null ? null : response.getBody().get("data");
+        if (!(data instanceof java.util.List<?> rows)) {
+            return null;
+        }
+        Map<UUID, UUID> answer = new LinkedHashMap<>();
+        for (Object row : rows) {
+            if (row instanceof Map<?, ?> m && m.get("eventId") != null && m.get("layoutVersionId") != null) {
+                try {
+                    answer.put(UUID.fromString(m.get("eventId").toString()),
+                            UUID.fromString(m.get("layoutVersionId").toString()));
+                } catch (IllegalArgumentException ignored) {
+                    // A malformed id is skipped: the event shows no seat map.
+                }
+            }
+        }
+        return answer;
     }
 
     /**

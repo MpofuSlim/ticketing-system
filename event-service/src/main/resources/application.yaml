@@ -140,6 +140,9 @@ events:
     seat-categories:      # public event detail's category layout from seat-service
       ttl: 30s
       max-size: 5000
+    published-seating-maps: # which events have a published seating plan (booking-service), per event
+      ttl: 30s
+      max-size: 5000
 
 resilience4j:
   circuitbreaker:
