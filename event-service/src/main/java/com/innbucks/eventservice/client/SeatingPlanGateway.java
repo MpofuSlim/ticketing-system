@@ -74,8 +74,7 @@ public class SeatingPlanGateway {
             return answer.get("places") instanceof Number places
                     ? Optional.of(places.intValue()) : Optional.<Integer>empty();
         }, failure -> {
-            log.warn("Seating plan places unavailable eventId={} cause={}", eventId,
-                    failure.getClass().getSimpleName());
+            log.warn("Seating plan places unavailable eventId={} cause={}", eventId, causeOf(failure));
             return Optional.empty();
         });
     }
@@ -106,7 +105,7 @@ public class SeatingPlanGateway {
                     return Copy.REFUSED;
                 }
                 log.warn("Seating plan copy unavailable templateId={} dateId={} cause={}", templateId, dateId,
-                        failure.getClass().getSimpleName());
+                        causeOf(failure));
                 return Copy.UNAVAILABLE;
             });
         } catch (RuntimeException e) {
@@ -114,6 +113,10 @@ public class SeatingPlanGateway {
                     e.getClass().getSimpleName());
             return Copy.UNAVAILABLE;
         }
+    }
+
+    private static String causeOf(Throwable failure) {
+        return failure == null ? "unknown" : failure.getClass().getSimpleName();
     }
 
     private HttpHeaders headers() {
