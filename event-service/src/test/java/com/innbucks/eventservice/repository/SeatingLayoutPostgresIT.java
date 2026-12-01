@@ -48,8 +48,11 @@ class SeatingLayoutPostgresIT extends PostgresIntegrationTestBase {
         return versions.saveAndFlush(version);
     }
 
+    /** Through review, as the trigger (V29) requires: DRAFT, then SUBMITTED, then APPROVED. */
     private SeatingLayoutVersion approved(SeatingLayout layout) {
         SeatingLayoutVersion version = draft(layout);
+        version.setStatus(SeatingLayoutVersion.Status.SUBMITTED);
+        version = versions.saveAndFlush(version);
         version.setStatus(SeatingLayoutVersion.Status.APPROVED);
         return versions.saveAndFlush(version);
     }
@@ -134,6 +137,39 @@ class SeatingLayoutPostgresIT extends PostgresIntegrationTestBase {
                 .isInstanceOf(DataAccessException.class);
         assertThat(jdbc.update("UPDATE seating_layout_versions SET status = 'REJECTED', rejection_reason = 'Gate 3 is missing'"
                 + " WHERE version_id = ?", version.getVersionId())).isEqualTo(1);
+    }
+
+    @Test
+    void review_movesOnlyForward_andADecisionIsFinal() {
+        SeatingLayoutVersion version = draft(layout());
+        UUID id = version.getVersionId();
+
+        // A draft is never decided without being submitted, and only a draft is deleted.
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_layout_versions SET status = 'APPROVED' WHERE version_id = ?",
+                id))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("can't go from DRAFT to APPROVED");
+        jdbc.update("UPDATE seating_layout_versions SET status = 'SUBMITTED' WHERE version_id = ?", id);
+        assertThatThrownBy(() -> jdbc.update("DELETE FROM seating_layout_versions WHERE version_id = ?", id))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("Only a draft seating layout version can be deleted");
+        // Withdraw and submit again are allowed.
+        assertThat(jdbc.update("UPDATE seating_layout_versions SET status = 'DRAFT' WHERE version_id = ?", id))
+                .isEqualTo(1);
+        jdbc.update("UPDATE seating_layout_versions SET status = 'SUBMITTED' WHERE version_id = ?", id);
+
+        jdbc.update("UPDATE seating_layout_versions SET status = 'REJECTED', rejection_reason = 'Gate 3 is missing',"
+                + " decided_by = 'reviewer@innbucks.co.zw', decided_at = now() WHERE version_id = ?", id);
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_layout_versions SET decided_by = 'someone' WHERE version_id = ?",
+                id))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("A rejected seating layout version can never change");
+        assertThatThrownBy(() -> jdbc.update("UPDATE seating_layout_versions SET status = 'SUBMITTED' WHERE version_id = ?",
+                id))
+                .isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> jdbc.update("DELETE FROM seating_layout_versions WHERE version_id = ?", id))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("A rejected seating layout version can never change");
     }
 
     @Test

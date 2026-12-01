@@ -46,7 +46,10 @@ public class StaffNotificationService {
     static final Map<String, List<String>> AUDIENCES = Map.of(
             NotificationType.EVENT_SUBMITTED, EVENT_REVIEWERS,
             NotificationType.EVENT_PUBLISHED, EVENT_REVIEWERS,
-            NotificationType.EVENT_CANCELLED, EVENT_REVIEWERS);
+            NotificationType.EVENT_CANCELLED, EVENT_REVIEWERS,
+            // The same people review seating layouts (TIC-12): SUPER_ADMIN and
+            // PRODUCT_MANAGER decide, PRODUCT_OFFICER reads.
+            NotificationType.SEATING_LAYOUT_SUBMITTED, EVENT_REVIEWERS);
 
     /**
      * A console route: one leading slash, then path and query characters only.

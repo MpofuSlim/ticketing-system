@@ -30,7 +30,13 @@ public class LayoutVersionDTO {
     private Integer unitCount;
     private Integer standingCapacity;
     private Integer totalCapacity;
+    private java.time.LocalDateTime submittedAt;
+    @Schema(description = "Who sent it for review. InnBucks staff only.")
+    private String submittedBy;
     private java.time.LocalDateTime decidedAt;
+    @Schema(description = "Who approved or rejected it: the staff member's email for InnBucks staff, "
+            + "\"InnBucks\" for everyone else.")
+    private String decidedBy;
     private String rejectionReason;
     private java.time.LocalDateTime createdAt;
     private java.time.LocalDateTime updatedAt;

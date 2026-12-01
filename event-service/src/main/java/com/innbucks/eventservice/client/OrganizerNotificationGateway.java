@@ -185,6 +185,49 @@ public class OrganizerNotificationGateway {
         notify(organizerUuid, subject, message.toString(), "EVENT_REJECTED", eventId);
     }
 
+    /**
+     * The organizer's seating layout version was approved (TIC-12): it can now
+     * be used for an event's seating plan. No-op on a null uuid (a shared
+     * InnBucks layout has no organizer); never throws.
+     */
+    public void notifyLayoutApproved(UUID organizerUuid, UUID layoutId, int number, String layoutName) {
+        if (organizerUuid == null) {
+            return;
+        }
+        String subject = "Your seating layout was approved";
+        String message = "Hello,\n\n"
+                + "Version " + number + " of your seating layout \"" + safeLayoutName(layoutName)
+                + "\" has been approved. You can now use it for your events' seating plans.\n\n"
+                + "To change it later, start a new draft: this version stays as it is.";
+        notifyAbout(organizerUuid, subject, message, "SEATING_LAYOUT_APPROVED", "SEATING_LAYOUT", layoutId,
+                "/ticketing/seating-layouts/" + layoutId + "/versions/" + number);
+    }
+
+    /**
+     * The organizer's seating layout version was rejected (TIC-12), with staff's
+     * reason (already stripped of markup). No-op on a null uuid; never throws.
+     */
+    public void notifyLayoutRejected(UUID organizerUuid, UUID layoutId, int number, String layoutName,
+                                     String reason) {
+        if (organizerUuid == null) {
+            return;
+        }
+        String subject = "Your seating layout was not approved";
+        StringBuilder message = new StringBuilder("Hello,\n\n")
+                .append("Version ").append(number).append(" of your seating layout \"")
+                .append(safeLayoutName(layoutName)).append("\" was reviewed and not approved.\n\n");
+        if (reason != null && !reason.isBlank()) {
+            message.append("Our team's note: ").append(reason.trim()).append("\n\n");
+        }
+        message.append("Start a new draft from it, make the change, and send it for review again.");
+        notifyAbout(organizerUuid, subject, message.toString(), "SEATING_LAYOUT_REJECTED", "SEATING_LAYOUT",
+                layoutId, "/ticketing/seating-layouts/" + layoutId + "/versions/" + number);
+    }
+
+    private static String safeLayoutName(String layoutName) {
+        return (layoutName == null || layoutName.isBlank()) ? "Your layout" : layoutName.trim();
+    }
+
     private static String safeTitle(String eventTitle) {
         return (eventTitle == null || eventTitle.isBlank()) ? "Your event" : eventTitle.trim();
     }
@@ -207,6 +250,12 @@ public class OrganizerNotificationGateway {
      * and console link (all optional on its side).
      */
     private void notify(UUID userUuid, String subject, String message, String type, UUID eventId) {
+        notifyAbout(userUuid, subject, message, type, eventId == null ? null : "EVENT", eventId,
+                eventId == null ? null : "/ticketing/events/" + eventId);
+    }
+
+    private void notifyAbout(UUID userUuid, String subject, String message, String type, String subjectKind,
+                             UUID subjectId, String deepLink) {
         try {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
@@ -218,10 +267,10 @@ public class OrganizerNotificationGateway {
             if (type != null) {
                 body.put("type", type);
             }
-            if (eventId != null) {
-                body.put("subjectKind", "EVENT");
-                body.put("subjectId", eventId.toString());
-                body.put("deepLink", "/ticketing/events/" + eventId);
+            if (subjectId != null) {
+                body.put("subjectKind", subjectKind);
+                body.put("subjectId", subjectId.toString());
+                body.put("deepLink", deepLink);
             }
             HttpEntity<Map<String, String>> request = new HttpEntity<>(body, headers);
 

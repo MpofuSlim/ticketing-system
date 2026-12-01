@@ -82,6 +82,36 @@ class StaffNotificationGatewayContractTest {
     }
 
     @Test
+    @DisplayName("layout submitted (TIC-12): its own type and kind, and a link to the version")
+    void layoutSubmitted_verifiesOutboundContract() {
+        UUID layoutId = UUID.fromString("5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d");
+        UUID organizer = UUID.randomUUID();
+        wireMock.stubFor(post(urlEqualTo(PATH)).willReturn(aResponse().withStatus(202)));
+
+        gateway.notifyLayoutSubmitted(layoutId, 2, "Seating layout to review",
+                "Harare Arts Festival sent version 2 of the seating layout \"Football\" for review.",
+                organizer, "Harare Arts Festival");
+
+        wireMock.verify(1, postRequestedFor(urlEqualTo(PATH))
+                .withHeader("X-Internal-Token", equalTo("test-token"))
+                .withRequestBody(matchingJsonPath("$.type", equalTo("SEATING_LAYOUT_SUBMITTED")))
+                .withRequestBody(matchingJsonPath("$.severity", equalTo("WARNING")))
+                .withRequestBody(matchingJsonPath("$.subjectKind", equalTo("SEATING_LAYOUT")))
+                .withRequestBody(matchingJsonPath("$.subjectId", equalTo(layoutId.toString())))
+                .withRequestBody(matchingJsonPath("$.deepLink",
+                        equalTo("/ticketing/seating-layouts/" + layoutId + "/versions/2")))
+                .withRequestBody(matchingJsonPath("$.actorName", equalTo("Harare Arts Festival")))
+                .withRequestBody(notContaining("roles")));
+    }
+
+    @Test
+    @DisplayName("layout submitted: no layout id, no call")
+    void layoutSubmitted_withoutALayout_callsNothing() {
+        gateway.notifyLayoutSubmitted(null, 1, "s", "m", null, null);
+        wireMock.verify(0, postRequestedFor(urlEqualTo(PATH)));
+    }
+
+    @Test
     @DisplayName("published: type EVENT_PUBLISHED, severity INFO")
     void published_isInfo() {
         wireMock.stubFor(post(urlEqualTo(PATH)).willReturn(aResponse().withStatus(202)));

@@ -147,6 +147,45 @@ class OrganizerNotificationGatewayContractTest {
     }
 
     @Test
+    @DisplayName("TIC-12 layout approved: its own type, the layout and a link to the version")
+    void layoutApproved_verifiesOutboundContract() {
+        UUID organizer = UUID.randomUUID();
+        UUID layoutId = UUID.randomUUID();
+        wireMock.stubFor(post(urlEqualTo("/users/internal/" + organizer + "/notify"))
+                .willReturn(aResponse().withStatus(202)));
+
+        gateway.notifyLayoutApproved(organizer, layoutId, 3, "Football");
+
+        wireMock.verify(postRequestedFor(urlEqualTo("/users/internal/" + organizer + "/notify"))
+                .withHeader("X-Internal-Token", equalTo("test-token"))
+                .withRequestBody(matchingJsonPath("$.subject", equalTo("Your seating layout was approved")))
+                .withRequestBody(matchingJsonPath("$.message", containing("Version 3 of your seating layout \"Football\"")))
+                .withRequestBody(matchingJsonPath("$.type", equalTo("SEATING_LAYOUT_APPROVED")))
+                .withRequestBody(matchingJsonPath("$.subjectKind", equalTo("SEATING_LAYOUT")))
+                .withRequestBody(matchingJsonPath("$.subjectId", equalTo(layoutId.toString())))
+                .withRequestBody(matchingJsonPath("$.deepLink",
+                        equalTo("/ticketing/seating-layouts/" + layoutId + "/versions/3"))));
+    }
+
+    @Test
+    @DisplayName("TIC-12 layout rejected: staff's note is in the message; a shared layout tells nobody")
+    void layoutRejected_carriesTheNote_andASharedLayoutTellsNobody() {
+        UUID organizer = UUID.randomUUID();
+        UUID layoutId = UUID.randomUUID();
+        wireMock.stubFor(post(urlEqualTo("/users/internal/" + organizer + "/notify"))
+                .willReturn(aResponse().withStatus(202)));
+
+        gateway.notifyLayoutRejected(organizer, layoutId, 1, "Football", "Gate 3 is missing.");
+        gateway.notifyLayoutRejected(null, layoutId, 1, "Shared", "Gate 3 is missing.");
+
+        wireMock.verify(1, postRequestedFor(anyUrl()));
+        wireMock.verify(postRequestedFor(urlEqualTo("/users/internal/" + organizer + "/notify"))
+                .withRequestBody(matchingJsonPath("$.subject", equalTo("Your seating layout was not approved")))
+                .withRequestBody(matchingJsonPath("$.message", containing("Our team's note: Gate 3 is missing.")))
+                .withRequestBody(matchingJsonPath("$.type", equalTo("SEATING_LAYOUT_REJECTED"))));
+    }
+
+    @Test
     @DisplayName("V17 rejected with a reason: staff's note is in the message")
     void rejectedWithReason_carriesTheNote() {
         UUID organizer = UUID.randomUUID();
