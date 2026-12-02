@@ -292,7 +292,7 @@ public class PostponementRefundService {
      * refund never waits on it. The live count is booking-service's own.
      */
     private void releaseEventAvailability(Booking booking) {
-        int count = booking.getItems() == null ? 0 : booking.getItems().size();
+        int count = booking.placeCount();
         EventServiceClient client = eventClient.getIfAvailable();
         if (client == null || count <= 0 || booking.isAvailabilityReleased()) {
             return;

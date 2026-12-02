@@ -31,6 +31,14 @@ final class PriceHistory {
                  Integer maxPerCustomer, boolean refundsReopen) {
     }
 
+    /**
+     * One fare's terms as stored (TIC-75). A FARES_CHANGED row keeps its two
+     * sides in the tiers_before / tiers_after columns (V11's TEXT columns; the
+     * change type says which shape they hold).
+     */
+    record FareTerms(String fareType, String name, String priceMode, BigDecimal amount, Integer percent) {
+    }
+
     /** The tiers' terms as JSON, in order; "[]" for none. */
     static String snapshot(List<SeatCategoryPriceTier> tiers) {
         List<Terms> terms = tiers.stream()
@@ -61,13 +69,16 @@ final class PriceHistory {
     static PriceChangeDTO toDto(SeatCategoryPriceChange change, java.util.UUID eventOwner, boolean staffReader) {
         String stored = change.getChangedBy();
         Boolean byOrganizer = byOrganizer(stored, eventOwner);
+        boolean fares = change.getChangeType() == SeatCategoryPriceChange.ChangeType.FARES_CHANGED;
         return PriceChangeDTO.builder()
                 .id(change.getId())
                 .changeType(change.getChangeType().name())
                 .oldPrice(change.getOldPrice())
                 .newPrice(change.getNewPrice())
-                .tiersBefore(read(change.getTiersBefore()))
-                .tiersAfter(read(change.getTiersAfter()))
+                .tiersBefore(fares ? null : read(change.getTiersBefore()))
+                .tiersAfter(fares ? null : read(change.getTiersAfter()))
+                .faresBefore(fares ? readFares(change.getTiersBefore()) : null)
+                .faresAfter(fares ? readFares(change.getTiersAfter()) : null)
                 .changedBy(stored == null || staffReader || Boolean.TRUE.equals(byOrganizer)
                         ? stored : CHANGED_BY_INNBUCKS)
                 .changedByOrganizer(byOrganizer)
@@ -109,6 +120,28 @@ final class PriceHistory {
                     .toList();
         } catch (JsonProcessingException | RuntimeException e) {
             log.warn("Price change tier snapshot unreadable, shown as none cause={}", e.toString());
+            return null;
+        }
+    }
+
+    /** Null for no snapshot; an unreadable one is logged and read as none, like the tiers. */
+    private static List<PriceChangeDTO.Fare> readFares(String json) {
+        if (json == null) {
+            return null;
+        }
+        try {
+            List<FareTerms> terms = JSON.readValue(json, new TypeReference<List<FareTerms>>() {});
+            return terms.stream()
+                    .map(f -> PriceChangeDTO.Fare.builder()
+                            .fareType(f.fareType())
+                            .name(f.name())
+                            .priceMode(f.priceMode())
+                            .amount(f.amount())
+                            .percent(f.percent())
+                            .build())
+                    .toList();
+        } catch (JsonProcessingException | RuntimeException e) {
+            log.warn("Price change fare snapshot unreadable, shown as none cause={}", e.toString());
             return null;
         }
     }

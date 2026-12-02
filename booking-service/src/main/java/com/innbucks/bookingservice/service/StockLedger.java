@@ -103,6 +103,9 @@ public final class StockLedger {
         SortedMap<UUID, Integer> qtyByCategory = byCategory();
         boolean anySeated = false;
         for (BookingItem item : items) {
+            if (!item.takesPlace()) {
+                continue; // an infant on a lap (TIC-75) claimed nothing
+            }
             if (item.isSeated()) {
                 anySeated = true;
             } else {

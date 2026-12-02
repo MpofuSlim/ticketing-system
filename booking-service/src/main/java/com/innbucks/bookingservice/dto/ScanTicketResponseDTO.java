@@ -73,6 +73,12 @@ public class ScanTicketResponseDTO {
             description = "The ticket's seat category. Present on ALLOWED and ALREADY_REDEEMED.")
     private String categoryName;
 
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @Schema(example = "Child", nullable = true,
+            description = "The fare the ticket was bought at (TIC-75), e.g. \"Child\" or \"Infant on a lap\", so "
+                    + "the gate can check the holder. Absent at the standard fare and on every refusal.")
+    private String fareName;
+
     // The ticket's add-ons by name (V33), e.g. "Parking pass", on ALLOWED and
     // ALREADY_REDEEMED; [] when none. Display only: not redeemed on their own.
     // Absent on every refusal.

@@ -638,6 +638,7 @@ public class TicketScanService {
                     .redeemedByName(reloaded.getRedeemedByName())
                     .holderName(reloaded.holderName())
                     .categoryName(reloaded.getCategoryName())
+                    .fareName(reloaded.getFareName())
                     .addOns(reloaded.addOnNames())
                     .assignedNumber(reloaded.getAssignedNumber())
                     .numberLabel(reloaded.getNumberLabel())
@@ -664,6 +665,7 @@ public class TicketScanService {
                 // ID-check the holder. Attendee if named, else the purchaser.
                 .holderName(item.holderName())
                 .categoryName(item.getCategoryName())
+                .fareName(item.getFareName())
                 .addOns(item.addOnNames())
                 .assignedNumber(item.getAssignedNumber())
                 .numberLabel(item.getNumberLabel())

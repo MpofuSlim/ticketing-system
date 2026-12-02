@@ -102,6 +102,7 @@ public interface NumberSeriesRepository extends Repository<NumberSeries, UUID> {
     @Query(value = """
             SELECT i.id FROM booking_items i JOIN bookings b ON b.id = i.booking_id
              WHERE i.category_id = :categoryId AND b.status = 'CONFIRMED' AND i.assigned_number IS NULL
+               AND i.takes_place
              ORDER BY b.created_at, b.id, i.seat_number, i.id
             """, nativeQuery = true)
     List<UUID> findUnnumberedPaidItemIds(@Param("categoryId") UUID categoryId);

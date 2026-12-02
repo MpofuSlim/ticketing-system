@@ -294,9 +294,10 @@ public class OrganizerReportService {
         // promoCode + discountAmount at the END, so a positional parser of the
         // old export keeps working; totalAmount is already after the discount.
         // V29 appends paymentMethod (in words, empty when not recorded) after them.
-        // TIC-43 appends seats last: each seated ticket's place and gates.
+        // TIC-43 appends seats: each seated ticket's place and gates.
+        // TIC-75 appends fares last: e.g. "2 x Child; 1 x Infant on a lap".
         StringBuilder sb = new StringBuilder();
-        sb.append("confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod,assignedNumbers,seats\n");
+        sb.append("confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod,assignedNumbers,seats,fares\n");
         for (Booking b : confirmed) {
             sb.append(csv(b.getConfirmationNumber())).append(',')
               .append(csv(b.getEventId())).append(',')
@@ -312,7 +313,8 @@ public class OrganizerReportService {
               .append(b.getDiscountAmount() == null ? "" : scale2(b.getDiscountAmount())).append(',')
               .append(csv(PaymentMethods.label(b.getPaymentRail()))).append(',')
               .append(csv(assignedNumbers(b))).append(',')
-              .append(csv(seats(b))).append('\n');
+              .append(csv(seats(b))).append(',')
+              .append(csv(fares(b))).append('\n');
         }
         return sb.toString();
     }
@@ -339,6 +341,23 @@ public class OrganizerReportService {
                 .sorted(java.util.Comparator.comparing((BookingItem i) -> i.getSeatNumber() == null
                         ? Integer.MAX_VALUE : i.getSeatNumber()))
                 .map(i -> i.placeText() + (i.gateText() == null ? "" : " (" + i.gateText() + ")"))
+                .collect(Collectors.joining("; "));
+    }
+
+    /**
+     * The booking's tickets bought at a fare (TIC-75), counted by fare name in
+     * the order first bought, e.g. "2 x Child; 1 x Infant on a lap"; empty when
+     * every ticket is at the standard fare.
+     */
+    private static String fares(Booking b) {
+        if (b.getItems() == null) return "";
+        java.util.Map<String, Long> byFare = b.getItems().stream()
+                .sorted(java.util.Comparator.comparing((BookingItem i) -> i.getSeatNumber() == null
+                        ? Integer.MAX_VALUE : i.getSeatNumber()))
+                .map(BookingItem::getFareName)
+                .filter(n -> n != null && !n.isBlank())
+                .collect(Collectors.groupingBy(n -> n, java.util.LinkedHashMap::new, Collectors.counting()));
+        return byFare.entrySet().stream().map(e -> e.getValue() + " x " + e.getKey())
                 .collect(Collectors.joining("; "));
     }
 

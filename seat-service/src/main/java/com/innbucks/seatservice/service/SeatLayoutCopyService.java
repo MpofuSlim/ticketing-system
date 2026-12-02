@@ -41,7 +41,7 @@ import java.util.UUID;
  * full price and ticket count; its sections (label, image, seat count), as
  * fresh seats numbered from 1; its price tiers that have not ended, in order
  * and with their times unchanged (tier times are instants, so a tier ending on
- * 8 September ends then on every date); and its add-ons. Each new category gets
+ * 8 September ends then on every date); its add-ons; and its fares (TIC-75). Each new category gets
  * a CREATED price-change row, as an organizer-made one does. Not copied: number
  * series and promo codes (both booking-service's, keyed by the old ids).
  *
@@ -86,6 +86,18 @@ public class SeatLayoutCopyService {
         this.clock = clock;
     }
 
+    /**
+     * The fares (TIC-75), copied like the add-ons. A setter so the tests that
+     * build this service with {@code new} keep their construction; with none
+     * set, no fares are copied.
+     */
+    private com.innbucks.seatservice.repository.SeatCategoryFareRepository fareRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setFareRepository(com.innbucks.seatservice.repository.SeatCategoryFareRepository fareRepository) {
+        this.fareRepository = fareRepository;
+    }
+
     static final String SAME_EVENT = "The source and target events must be different.";
 
     static String tooManySeats(long seats, int capacity) {
@@ -128,6 +140,11 @@ public class SeatLayoutCopyService {
         Map<UUID, List<SeatCategoryAddOn>> addOns = new LinkedHashMap<>();
         addOnRepository.findByCategoryIdInOrderByCategoryIdAscPositionAsc(sourceIds)
                 .forEach(a -> addOns.computeIfAbsent(a.getCategoryId(), k -> new ArrayList<>()).add(a));
+        Map<UUID, List<com.innbucks.seatservice.entity.SeatCategoryFare>> fares = new LinkedHashMap<>();
+        if (fareRepository != null) {
+            fareRepository.findByCategoryIdInOrderByCategoryIdAscPositionAsc(sourceIds)
+                    .forEach(f -> fares.computeIfAbsent(f.getCategoryId(), k -> new ArrayList<>()).add(f));
+        }
         Map<UUID, List<SeatRepository.SectionCount>> sections = new LinkedHashMap<>();
         seatRepository.countSections(sourceIds)
                 .forEach(s -> sections.computeIfAbsent(s.getCategoryId(), k -> new ArrayList<>()).add(s));
@@ -191,6 +208,22 @@ public class SeatLayoutCopyService {
             }
             if (!newAddOns.isEmpty()) {
                 addOnRepository.saveAll(newAddOns);
+            }
+
+            List<com.innbucks.seatservice.entity.SeatCategoryFare> newFares = new ArrayList<>();
+            for (com.innbucks.seatservice.entity.SeatCategoryFare fare : fares.getOrDefault(from.getId(), List.of())) {
+                newFares.add(com.innbucks.seatservice.entity.SeatCategoryFare.builder()
+                        .categoryId(to.getId())
+                        .position(newFares.size())
+                        .fareType(fare.getFareType())
+                        .name(fare.getName())
+                        .priceMode(fare.getPriceMode())
+                        .amount(fare.getAmount())
+                        .percent(fare.getPercent())
+                        .build());
+            }
+            if (!newFares.isEmpty()) {
+                fareRepository.saveAll(newFares);
             }
 
             for (SeatRepository.SectionCount section : sections.getOrDefault(from.getId(), List.of())) {

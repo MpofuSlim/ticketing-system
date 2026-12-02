@@ -64,7 +64,9 @@ public class TicketNumberAssigner {
      */
     public void assignOnConfirm(Booking booking) {
         List<BookingItem> items = booking.getItems() == null ? List.of() : booking.getItems();
-        List<BookingItem> unnumbered = items.stream().filter(i -> i.getAssignedNumber() == null).toList();
+        // An infant on a lap (TIC-75) takes no place, so gets no bib or seat number.
+        List<BookingItem> unnumbered = items.stream()
+                .filter(i -> i.getAssignedNumber() == null && i.takesPlace()).toList();
         if (unnumbered.isEmpty()) {
             return;
         }

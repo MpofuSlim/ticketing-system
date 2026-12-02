@@ -121,6 +121,15 @@ public class Booking {
     @EqualsAndHashCode.Exclude
     private List<BookingItem> items;
 
+    /**
+     * The tickets that take a seat or a place in the stock: every ticket but
+     * an infant on a lap (TIC-75). What event-service's availability mirror
+     * consumes and releases.
+     */
+    public int placeCount() {
+        return items == null ? 0 : (int) items.stream().filter(BookingItem::takesPlace).count();
+    }
+
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 

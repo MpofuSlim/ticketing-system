@@ -29,7 +29,7 @@ import java.util.UUID;
 @Builder
 public class SeatCategoryPriceChange {
 
-    public enum ChangeType { CREATED, PRICE_CHANGED, TIERS_CHANGED }
+    public enum ChangeType { CREATED, PRICE_CHANGED, TIERS_CHANGED, FARES_CHANGED }
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)

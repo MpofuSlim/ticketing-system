@@ -36,6 +36,8 @@ public class CategoryCapacityDTO {
     private List<PriceTierDTO> priceTiers;
     /** The add-ons' terms (V12), read live: booking-service checks and prices them under its stock lock. */
     private List<AddOnDTO> addOns;
+    /** The fares' terms (TIC-75), read live: booking-service prices a ticket's fare from these. */
+    private List<FareDTO> fares;
     private Integer totalSeats;
     private Integer availableSeats;
 }

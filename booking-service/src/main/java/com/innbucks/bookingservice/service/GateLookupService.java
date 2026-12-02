@@ -244,6 +244,7 @@ public class GateLookupService {
                 .ticketNumber(item.getTicketNumber())
                 .bookingItemId(item.getId())
                 .categoryName(item.getCategoryName())
+                .fareName(item.getFareName())
                 .holderName(item.holderName())
                 .redeemed(redeemed)
                 .redeemedAt(item.getRedeemedAt())

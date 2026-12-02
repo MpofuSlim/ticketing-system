@@ -41,6 +41,25 @@ public class CategoryLookupDTO {
     private String currentTierName;
     /** The category's add-ons (seat-service V12), in display order; null or empty when none. */
     private List<AddOn> addOns;
+    /** The fares the category offers besides the standard one (seat-service V13, TIC-75); null or empty when none. */
+    private List<Fare> fares;
+
+    /**
+     * One fare's terms. CHILD / CONCESSION / DISABILITY: {@code priceMode}
+     * FIXED (an {@code amount}) or PERCENT (a {@code percent} of the price
+     * after the tier). INFANT: free, no price fields, takes no place.
+     */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Fare {
+        private String fareType;
+        private String name;
+        private String priceMode;
+        private BigDecimal amount;
+        private Integer percent;
+    }
 
     /** One add-on's terms. {@code maxQuantity} null = no limit beyond one per ticket. */
     @Data

@@ -425,6 +425,21 @@ spring:
                     redis-rate-limiter.requestedTokens: 1
                     key-resolver: "#{@gatewayKeyResolver}"
 
+            # An organizer's Child and Infant fare age limits (TIC-75) live in
+            # event-service, beside the events they apply to. Before the
+            # /event-organizer/** catch-all, which goes to user-service.
+            - id: event-organizer-fare-age-limits-route
+              uri: lb://event-service
+              predicates:
+                - Path=/event-organizer/fare-age-limits
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_REPLENISH_PER_SECOND:50}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_BURST_CAPACITY:100}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@gatewayKeyResolver}"
+
             - id: user-event-organizer-route
               uri: lb://user-service
               predicates:

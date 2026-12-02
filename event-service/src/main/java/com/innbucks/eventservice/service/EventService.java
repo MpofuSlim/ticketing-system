@@ -122,6 +122,14 @@ public class EventService {
         this.termsAndQuestions = termsAndQuestions;
     }
 
+    /** The organizer's Child and Infant age limits (TIC-75); absent in hand-built tests, which then show none. */
+    private FareAgeLimitsService fareAgeLimits;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setFareAgeLimits(FareAgeLimitsService fareAgeLimits) {
+        this.fareAgeLimits = fareAgeLimits;
+    }
+
     /** The review step (V17); absent in hand-built tests, which then publish as with the step off. */
     private EventReviewPolicy reviewPolicy;
     /** Tells the event-review staff (V17); absent in hand-built tests. */
@@ -412,6 +420,11 @@ public class EventService {
         if (termsAndQuestions != null) {
             response.setTermsText(termsAndQuestions.currentText(event));
             response.setBookingQuestions(termsAndQuestions.questions(eventId));
+        }
+        // Who counts as a child or an infant for this organizer's fares
+        // (TIC-75). Read live; always present here, defaults included.
+        if (fareAgeLimits != null) {
+            response.setFareAgeLimits(fareAgeLimits.forEventPage(event.getTenantUserUuid()));
         }
         // Keep the organizer's internal id for the owner/admin who act on it;
         // strip it for anonymous/other-organizer (public) consumption.

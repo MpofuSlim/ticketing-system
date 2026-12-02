@@ -50,7 +50,7 @@ class GatewayRouteTableTest {
             "cells-lookup-route", "user-admin-route", "user-notifications-route",
             "user-organizations-route",
             "booking-event-organizer-reports-route", "event-organizer-scanners-route",
-            "user-event-organizer-route",
+            "event-organizer-fare-age-limits-route", "user-event-organizer-route",
             "user-internal-deny", "user-self-route",
             "event-internal-deny", "event-availability-deny", "event-service-route",
             "event-venues-route", "event-seating-layouts-route",
@@ -85,6 +85,7 @@ class GatewayRouteTableTest {
             Map.entry("user-event-organizer-route", "/event-organizer/**"),
             Map.entry("booking-event-organizer-reports-route", "/event-organizer/reports/**"),
             Map.entry("event-organizer-scanners-route", "/event-organizer/scanners/**"),
+            Map.entry("event-organizer-fare-age-limits-route", "/event-organizer/fare-age-limits"),
             Map.entry("user-self-route", "/users/**"),
             Map.entry("event-service-route", "/events/**"),
             Map.entry("event-venues-route", "/venues/**"),
@@ -108,7 +109,7 @@ class GatewayRouteTableTest {
             "device-security-partner-route",
             "user-admin-route", "user-notifications-route", "user-organizations-route",
             "user-event-organizer-route", "booking-event-organizer-reports-route",
-            "event-organizer-scanners-route",
+            "event-organizer-scanners-route", "event-organizer-fare-age-limits-route",
             "user-self-route", "event-service-route", "event-venues-route", "event-seating-layouts-route",
             "seat-service-seat-route", "seat-service-category-route",
             "booking-public-phone-route", "booking-ticket-check-route", "booking-create-route",
@@ -571,6 +572,19 @@ class GatewayRouteTableTest {
                 .as("event-organizer-scanners-route must precede the /event-organizer/** catch-all")
                 .isLessThan(order.indexOf("user-event-organizer-route"));
         assertThat(route("event-organizer-scanners-route").getUri()).hasToString("lb://event-service");
+    }
+
+    @Test
+    void fareAgeLimitsRoutePrecedesUserEventOrganizerCatchAll() {
+        // An organizer's fare age limits (TIC-75) live in event-service. Matched
+        // after the catch-all, every call would reach user-service and 404.
+        List<String> order = orderedIds();
+        int limits = order.indexOf("event-organizer-fare-age-limits-route");
+        assertThat(limits).as("event-organizer-fare-age-limits-route must be defined").isGreaterThanOrEqualTo(0);
+        assertThat(limits)
+                .as("event-organizer-fare-age-limits-route must precede the /event-organizer/** catch-all")
+                .isLessThan(order.indexOf("user-event-organizer-route"));
+        assertThat(route("event-organizer-fare-age-limits-route").getUri()).hasToString("lb://event-service");
     }
 
     /**

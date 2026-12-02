@@ -3330,7 +3330,8 @@ query per category under every seat query.
   event-change broadcast (4 bookings) 5 → 1; expiry sweep (5 holds, with their
   notices) 17 → 13; seat category listing 2 + one per category → 2 (3 since
   price tiers: one more query for every category's tiers; 4 since add-ons, one
-  more for every category's add-ons). A new read
+  more for every category's add-ons; 5 since fares, one more for every
+  category's fares). A new read
   path that renders an association belongs in that IT. (Since H1 the sweep
   cancels each hold in a transaction of its own, so it is 1 + 5 per hold — 26
   for five — and confirm / cancel / reverse lock the booking row before
@@ -5756,6 +5757,68 @@ category's tickets: 100 VIP tickets may carry 50 parking passes, never 200.**
   seat-service sees no add-ons on any category, so an `addOnIds` choice is 400;
   clients only offer what the category list shows, so before anyone sets an
   add-on nothing sends one.
+
+## Fare types: child, concession, disability, infant on a lap (seat-service V13, event-service V31, booking-service V46, TIC-75)
+
+**A seat category can offer up to four fares besides its standard price
+(`PUT /seat-categories/{id}/fares`, organizer or SUPER_ADMIN): CHILD,
+CONCESSION, DISABILITY (each FIXED amount or PERCENT of the price) and INFANT
+(an infant on a lap). A buyer picks one per ticket (`seats[i].fareType`).**
+Owner decisions (2026-12-02): an infant on a lap is never charged; the child
+and infant age limits are set per organizer; discounts apply tier, then fare,
+then promo code.
+
+- **Terms live in seat-service** (`seat_category_fares`, one row per type per
+  category, `chk_fare_price`). The PUT replaces the list; a kept type is updated
+  in place. FIXED must be above 0 and below the category's price; PERCENT is 1
+  to 99; INFANT has no price fields. Every change is on the price record
+  (`FARES_CHANGED`, `faresBefore`/`faresAfter`). The listing, the capacity read
+  booking-service uses and the series copy all carry `fares` (each with
+  its `currentPrice`, worked out from the category's current price).
+- **The pricing rule exists twice, on purpose**: seat-service
+  `CategoryFares.priceOf` (display) and booking-service `TicketFares.priceOf`
+  (what is charged). FIXED = min(amount, price after tier); PERCENT = share of
+  the price after tier, HALF_UP to the cent, never below 0.01; INFANT 0.00.
+  Change them together.
+- **A child's ticket takes its place in the price tier** like any ticket (the
+  tier's quantity and per-buyer cap count it), then the fare is applied to the
+  tier's price, then a promo code. `priceAtBooking` is what was paid.
+- **An infant on a lap takes no place** (`booking_items.takes_place` false,
+  V46, CHECK `chk_booking_items_fare`): no category stock claim, no seat on a
+  plan (no `sectionCode`/`seatKey`), no add-ons, no tier, no promo, no bib
+  number, and it is left out of every count of places: `StockLedger.release`,
+  the resurrect claim, the agent cap, event-service's availability
+  (`Booking.placeCount()`), the active counts seat-service and event-service
+  read, and number assignment. It IS a ticket with its own QR and is scanned
+  like any other. **A new count of places must filter `takesPlace`.** Reports
+  (`ticketsSold`, the CSV's ticket count) count every ticket, infants included.
+- **At most one infant per other ticket in the booking** (400
+  `INFANT_NEEDS_ADULT`, `data.infants`, `data.otherTickets`). A fare the
+  category doesn't offer, or an unknown one, is 400 `FARES_INVALID` with
+  `data.fares` keyed `seats[i].fareType`. Both before anything is held.
+- **Recorded on the ticket** (`fare_type`, `fare_name` as the organizer wrote
+  it, written once) and shown: `fareType`/`fareName` on every booking item view
+  and the guest list, `fareName` on the scan answer and the gate lookup,
+  `ticketTypeLabel()` "VIP, Child (Early bird)", an infant's place "On a lap",
+  the WhatsApp caption (", Child"), and the bookings CSV's last column `fares`
+  ("2 x Child; 1 x Infant on a lap").
+- **Ages are per organizer, in event-service** (`organizer_fare_age_limits`,
+  V31; `GET/PUT/DELETE /event-organizer/fare-age-limits`, gateway
+  `event-organizer-fare-age-limits-route` before user-service's
+  `/event-organizer/**`). Defaults infant 0 to 1, child 2 to 11; infant 0 to 4,
+  child 2 to 17 and above the infant limit. Staff (SUPER_ADMIN,
+  PRODUCT_MANAGER) name the organizer, who must own an event; PRODUCT_OFFICER
+  reads. `GET /events/{id}` carries `fareAgeLimits`. **Shown, never checked**:
+  nothing knows a passenger's age until passenger details exist (TIC-82).
+- **Deploy order:** seat-service and event-service (either order), api-gateway,
+  then booking-service. An older booking-service ignores `fareType` and charges
+  the full price, so no organizer should set fares until booking-service runs
+  the new build. All migrations are additive; rollback is clean until a fare
+  ticket is sold (the old image then counts an infant as a place).
+- Pinned by `CategoryFaresTest`, `FaresPostgresIT` (seat-service),
+  `FareAgeLimitsServiceTest`, `FareAgeLimitsPostgresIT` (event-service),
+  `GatewayRouteTableTest`, `TicketFaresTest`, `BookingFaresPostgresIT` and the
+  fares CSV case in `OrganizerReportServiceTest` (booking-service).
 
 ## Assigned ticket numbers: bib and seat numbers (booking-service V34)
 

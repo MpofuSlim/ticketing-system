@@ -195,6 +195,34 @@ public class BookingItem {
                 .collect(java.util.stream.Collectors.joining(" or "));
     }
 
+    /**
+     * The fare this ticket was bought at (V46, TIC-75): CHILD, CONCESSION,
+     * DISABILITY or INFANT; null at the standard fare. Written once.
+     */
+    @Column(name = "fare_type", length = 20, updatable = false)
+    private String fareType;
+
+    /** The fare's name as the organizer wrote it at the sale, e.g. "Child"; null at the standard fare. */
+    @Column(name = "fare_name", length = 40, updatable = false)
+    private String fareName;
+
+    /**
+     * False only for an infant on a lap (V46): a ticket of its own, with its
+     * own QR, that takes no seat and no place in the category's stock. Every
+     * count of places skips it ({@link #takesPlace()}).
+     */
+    @Column(name = "takes_place", nullable = false, updatable = false)
+    @Builder.Default
+    private boolean placeTaken = true;
+
+    /** The fare type of an infant on a lap. */
+    public static final String INFANT_FARE = "INFANT";
+
+    /** Whether this ticket takes a seat or a place in its category's stock (false for an infant on a lap). */
+    public boolean takesPlace() {
+        return placeTaken;
+    }
+
     /** A ticket sold on a seating plan (V41). */
     public boolean isSeated() {
         return seatingBlockId != null;
@@ -209,6 +237,9 @@ public class BookingItem {
      * own number is in {@link #seatKey}.
      */
     public String placeText() {
+        if (!placeTaken) {
+            return "On a lap";
+        }
         if (isSeated()) {
             if (seatLabel != null && !seatLabel.isBlank()) {
                 return seatLabel;
@@ -247,16 +278,21 @@ public class BookingItem {
      * The ticket type as a ticket or receipt prints it: the category, and the
      * price tier it was sold at (seat-service V9), e.g. "VIP (Early bird)".
      * Just the category at the full price; null only when neither is known.
+     * A ticket bought at a fare (V46) names it after the category: "VIP,
+     * Child (Early bird)", "Standard, Infant on a lap".
      * Plain ASCII: it goes into plain-text email, and the notification API has
      * refused typographic characters before.
      */
     public String ticketTypeLabel() {
-        boolean hasCategory = categoryName != null && !categoryName.isBlank();
+        boolean hasFare = fareName != null && !fareName.isBlank();
+        String type = categoryName != null && !categoryName.isBlank()
+                ? (hasFare ? categoryName + ", " + fareName : categoryName)
+                : (hasFare ? fareName : null);
         boolean hasTier = priceTierName != null && !priceTierName.isBlank();
-        if (hasCategory && hasTier) {
-            return categoryName + " (" + priceTierName + ")";
+        if (type != null && hasTier) {
+            return type + " (" + priceTierName + ")";
         }
-        return hasCategory ? categoryName : (hasTier ? priceTierName : null);
+        return type != null ? type : (hasTier ? priceTierName : null);
     }
 
     /** True when at least one attendee contact (phone or email) is present. */

@@ -381,7 +381,7 @@ class OrganizerReportServiceTest {
         String[] lines = csv.strip().split("\n");
 
         assertThat(lines[0]).isEqualTo(
-                "confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod,assignedNumbers,seats");
+                "confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod,assignedNumbers,seats,fares");
         assertThat(lines).hasSize(2);
         assertThat(lines[1]).contains(",2,200.00,200.00,0.00,");
         assertThat(lines[1]).doesNotContain("+263772000000"); // raw phone must be masked
@@ -407,7 +407,7 @@ class OrganizerReportServiceTest {
         String csv = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null);
         String[] lines = csv.strip().split("\n");
 
-        assertThat(lines[1]).endsWith(",Alice Moyo,\"Tendai Ncube; Rudo, Sibanda\",,,,,");
+        assertThat(lines[1]).endsWith(",Alice Moyo,\"Tendai Ncube; Rudo, Sibanda\",,,,,,");
         // The ledger is names-only: attendee contact belongs to /bookings/by-event.
         assertThat(lines[1]).doesNotContain("tendai@example.com").doesNotContain("+263772000000");
     }
@@ -424,7 +424,7 @@ class OrganizerReportServiceTest {
 
         String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
 
-        assertThat(lines[1]).contains(",2,180.00,180.00,0.00,").endsWith(",EARLY10,20.00,,,");
+        assertThat(lines[1]).contains(",2,180.00,180.00,0.00,").endsWith(",EARLY10,20.00,,,,");
     }
 
     @Test
@@ -441,9 +441,9 @@ class OrganizerReportServiceTest {
 
         String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
 
-        assertThat(lines[1]).endsWith(",,,EcoCash,,");
-        assertThat(lines[2]).endsWith(",,,Bank card (ZimSwitch),,");
-        assertThat(lines[3]).endsWith(",,,InnBucks,,");
+        assertThat(lines[1]).endsWith(",,,EcoCash,,,");
+        assertThat(lines[2]).endsWith(",,,Bank card (ZimSwitch),,,");
+        assertThat(lines[3]).endsWith(",,,InnBucks,,,");
     }
 
     @Test
@@ -461,7 +461,7 @@ class OrganizerReportServiceTest {
 
         String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
 
-        assertThat(lines[1]).endsWith(",T014; T015,");
+        assertThat(lines[1]).endsWith(",T014; T015,,");
     }
 
     @Test
@@ -485,7 +485,34 @@ class OrganizerReportServiceTest {
         String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
 
         // Quoted: the places carry commas.
-        assertThat(lines[1]).endsWith(",\"Section N1, Row A, Seat 12 (Gate 3); Section N1, Row A, Seat 13\"");
+        assertThat(lines[1]).endsWith(",\"Section N1, Row A, Seat 12 (Gate 3); Section N1, Row A, Seat 13\",");
+    }
+
+    @Test
+    void csv_endsWithTheBookingsFares_countedByName() {
+        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
+        LocalDateTime t = LocalDate.of(2026, 5, 2).atTime(15, 45);
+        BookingItem adult = item(CAT_VIP, "VIP", "100.00");
+        adult.setSeatNumber(1);
+        BookingItem child = item(CAT_VIP, "VIP", "50.00");
+        child.setSeatNumber(2);
+        child.setFareType("CHILD");
+        child.setFareName("Child");
+        BookingItem child2 = item(CAT_VIP, "VIP", "50.00");
+        child2.setSeatNumber(3);
+        child2.setFareType("CHILD");
+        child2.setFareName("Child");
+        BookingItem infant = item(CAT_VIP, "VIP", "0.00");
+        infant.setSeatNumber(4);
+        infant.setFareType("INFANT");
+        infant.setFareName("Infant on a lap");
+        infant.setPlaceTaken(false);
+        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+                confirmed(EVENT_A, "200.00", "200.00", null, t, infant, child, adult, child2)));
+
+        String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
+
+        assertThat(lines[1]).endsWith(",2 x Child; 1 x Infant on a lap");
     }
 
     @Test

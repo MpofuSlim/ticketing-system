@@ -39,6 +39,11 @@ public class CreateCategoryResponseDTO {
     /** Extras a buyer can add to each ticket (V12), in display order; empty when none. */
     private List<AddOnDTO> addOns;
 
+    @io.swagger.v3.oas.annotations.media.Schema(description = "Fare types a buyer can pick per ticket (TIC-75): "
+            + "Child, Concession, Disability, Infant on a lap. Empty when the category offers none; a ticket with "
+            + "no fare is the category's price.")
+    private List<FareDTO> fares;
+
     /**
      * Live tickets still sellable in this category: {@code totalSeats} minus the
      * count of active (PENDING + CONFIRMED) bookings reported by booking-service.

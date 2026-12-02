@@ -296,17 +296,18 @@ public class BookingService {
         // map's order, and two bookings naming [A,B] and [B,A] used to lock the
         // two counter rows in opposite orders and deadlock.
         Map<UUID, Integer> qtyByCategory = StockLedger.byCategory();
+        Set<UUID> requestedCategories = new java.util.TreeSet<>(StockLedger.CATEGORY_ORDER);
         List<TicketSpec> ticketSpecs = new ArrayList<>(request.getSeats().size());
         for (int i = 0; i < request.getSeats().size(); i++) {
             CreateBookingRequestDTO.SeatItemRequest item = request.getSeats().get(i);
-            qtyByCategory.merge(item.getCategoryId(), 1, Integer::sum);
+            requestedCategories.add(item.getCategoryId());
             ticketSpecs.add(TicketSpec.of(item, checked.forTicket(i)));
         }
 
         // Resolve each category's capacity + price + owning event from
         // seat-service, and validate the category belongs to the event.
         Map<UUID, CategoryLookupDTO> categoryById = new LinkedHashMap<>();
-        for (UUID categoryId : qtyByCategory.keySet()) {
+        for (UUID categoryId : requestedCategories) {
             CategoryLookupDTO category = lookupCategory(categoryId);
             if (!request.getEventId().equals(category.getEventId())) {
                 log.warn("Booking rejected, category does not belong to event userEmail={} categoryId={} requestEventId={} actualEventId={}",
@@ -327,14 +328,27 @@ public class BookingService {
             ticketSpecs.set(i, ticketSpecs.get(i).withAddOns(addOnsPerTicket.get(i)));
         }
 
+        // Each ticket's fare (TIC-75), one its category offers; an infant on a
+        // lap needs another ticket in the booking. Refused before anything is
+        // held. An infant takes no place, so it is left out of the quantities
+        // claimed and of the seats asked for.
+        List<TicketFares.Fare> fares = TicketFares.resolve(request.getSeats(), categoryById);
+        for (int i = 0; i < ticketSpecs.size(); i++) {
+            TicketSpec spec = ticketSpecs.get(i).withFare(fares.get(i));
+            ticketSpecs.set(i, spec);
+            if (spec.takesPlace()) {
+                qtyByCategory.merge(spec.categoryId(), 1, Integer::sum);
+            }
+        }
+
         // An event sold on a published seating plan (TIC-40): the plan and its
         // map are read here, with no transaction open, and what the request
         // names is checked against them. Empty for an event with no plan: a
         // category booking, exactly as before.
         com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan = null;
         if (seatingSale != null) {
-            salePlan = seatingSale.forSale(request.getEventId(),
-                    ticketSpecs.stream().map(TicketSpec::want).toList(), categoryNames(categoryById))
+            salePlan = seatingSale.forSale(request.getEventId(), placeWants(ticketSpecs),
+                    categoryNames(categoryById))
                     .orElse(null);
         }
 
@@ -589,23 +603,34 @@ public class BookingService {
     private record TicketSpec(UUID categoryId, String attendeeName, String attendeeEmail, String attendeePhone,
                               List<com.innbucks.bookingservice.dto.BookingAnswerDTO> answers,
                               List<com.innbucks.bookingservice.dto.BookingAddOnDTO> addOns,
-                              String sectionCode, String seatKey) {
+                              String sectionCode, String seatKey, TicketFares.Fare fare) {
         static TicketSpec of(CreateBookingRequestDTO.SeatItemRequest item,
                              List<com.innbucks.bookingservice.dto.BookingAnswerDTO> answers) {
             CreateBookingRequestDTO.AttendeeRequest a = item.getAttendee();
             String section = blankToNull(item.getSectionCode());
             String seat = blankToNull(item.getSeatKey());
             if (a == null) {
-                return new TicketSpec(item.getCategoryId(), null, null, null, answers, List.of(), section, seat);
+                return new TicketSpec(item.getCategoryId(), null, null, null, answers, List.of(), section, seat,
+                        null);
             }
             return new TicketSpec(item.getCategoryId(),
                     blankToNull(a.getFullName()), blankToNull(a.getEmail()), blankToNull(a.getPhoneNumber()),
-                    answers, List.of(), section, seat);
+                    answers, List.of(), section, seat, null);
         }
 
         TicketSpec withAddOns(List<com.innbucks.bookingservice.dto.BookingAddOnDTO> chosen) {
             return new TicketSpec(categoryId, attendeeName, attendeeEmail, attendeePhone, answers,
-                    chosen == null ? List.of() : List.copyOf(chosen), sectionCode, seatKey);
+                    chosen == null ? List.of() : List.copyOf(chosen), sectionCode, seatKey, fare);
+        }
+
+        TicketSpec withFare(TicketFares.Fare chosen) {
+            return new TicketSpec(categoryId, attendeeName, attendeeEmail, attendeePhone, answers, addOns,
+                    sectionCode, seatKey, chosen);
+        }
+
+        /** False only for an infant on a lap (TIC-75): no seat, no place in the stock. */
+        boolean takesPlace() {
+            return TicketFares.takesPlace(fare);
         }
 
         com.innbucks.bookingservice.seating.SeatingSale.TicketWant want() {
@@ -617,6 +642,12 @@ public class BookingService {
             String t = v.trim();
             return t.isEmpty() ? null : t;
         }
+    }
+
+    /** The seats asked for: one per ticket that takes a place, in request order (an infant takes none). */
+    private static List<com.innbucks.bookingservice.seating.SeatingSale.TicketWant> placeWants(
+            List<TicketSpec> specs) {
+        return specs.stream().filter(TicketSpec::takesPlace).map(TicketSpec::want).toList();
     }
 
     /**
@@ -659,7 +690,8 @@ public class BookingService {
         // before anything is claimed. A refusal rolls the claim back: nothing
         // is held.
         if (seller != null && seller.isAgent() && seller.ticketCap() != null) {
-            requireAgentRoom(seller, booking.getEventId(), ticketSpecs.size());
+            requireAgentRoom(seller, booking.getEventId(),
+                    (int) ticketSpecs.stream().filter(TicketSpec::takesPlace).count());
         }
 
         // On a seating plan (TIC-40), the plan's places are the stock: each
@@ -669,8 +701,7 @@ public class BookingService {
         // under the category rows below.
         com.innbucks.bookingservice.seating.SeatingSale sale = seatingSale;
         List<com.innbucks.bookingservice.seating.SeatingSale.Seat> seats = salePlan == null || sale == null ? null
-                : sale.hold(salePlan, ticketSpecs.stream().map(TicketSpec::want).toList(),
-                        categoryNames(categoryById));
+                : sale.hold(salePlan, placeWants(ticketSpecs), categoryNames(categoryById));
 
         // Claim capacity atomically, per category, in THIS transaction. The
         // per-category counter — not a seat row — is the oversell guard now.
@@ -725,9 +756,18 @@ public class BookingService {
         }
         // One price per ticket of the category, in request order: the
         // allocator returned exactly qtyByCategory's count for it.
+        // A fare (TIC-75) is priced from the price after the tier, and a
+        // child's ticket takes its place in the tier like any other. An infant
+        // on a lap takes no place: no tier, nothing to pay.
         List<PriceTierAllocator.TicketPrice> ticketPrices = new ArrayList<>(ticketSpecs.size());
         for (TicketSpec spec : ticketSpecs) {
-            ticketPrices.add(pricesByCategory.get(spec.categoryId()).next());
+            if (!spec.takesPlace()) {
+                ticketPrices.add(new PriceTierAllocator.TicketPrice(null, null, TicketFares.priceOf(spec.fare(), null)));
+                continue;
+            }
+            PriceTierAllocator.TicketPrice tiered = pricesByCategory.get(spec.categoryId()).next();
+            ticketPrices.add(spec.fare() == null ? tiered : new PriceTierAllocator.TicketPrice(tiered.tierId(),
+                    tiered.tierName(), TicketFares.priceOf(spec.fare(), tiered.price())));
         }
 
         // A promo code (V27) takes its discount off each eligible ticket's
@@ -739,7 +779,8 @@ public class BookingService {
         BigDecimal discountTotal = BigDecimal.ZERO;
         for (int i = 0; i < ticketSpecs.size(); i++) {
             BigDecimal price = ticketPrices.get(i).price();
-            BigDecimal discount = code != null && PromoCodes.appliesTo(code, ticketSpecs.get(i).categoryId())
+            BigDecimal discount = code != null && ticketSpecs.get(i).takesPlace()
+                    && PromoCodes.appliesTo(code, ticketSpecs.get(i).categoryId())
                     ? PromoCodes.discountOn(code, price) : null;
             discounts.add(discount);
             total = total.add(discount == null ? price : price.subtract(discount));
@@ -782,17 +823,23 @@ public class BookingService {
         // attendee they named for it lands on the right ticket.
         List<BookingItem> items = new ArrayList<>(ticketSpecs.size());
         int ticketIndex = 1;
+        int placeIndex = 0;
         for (int i = 0; i < ticketSpecs.size(); i++) {
             TicketSpec spec = ticketSpecs.get(i);
             CategoryLookupDTO category = categoryById.get(spec.categoryId());
             PriceTierAllocator.TicketPrice price = ticketPrices.get(i);
             BigDecimal discount = discounts.get(i);
-            com.innbucks.bookingservice.seating.SeatingSale.Seat seat = seats == null ? null : seats.get(i);
+            // The seats are one per ticket that takes a place, in request order.
+            com.innbucks.bookingservice.seating.SeatingSale.Seat seat =
+                    seats == null || !spec.takesPlace() ? null : seats.get(placeIndex);
+            if (spec.takesPlace()) {
+                placeIndex++;
+            }
             items.add(BookingItem.builder()
                     .booking(booking)
                     .seatId(UUID.randomUUID())
                     .categoryId(spec.categoryId())
-                    .rowLabel(seat == null ? "GA" : seat.rowLabel())
+                    .rowLabel(!spec.takesPlace() ? "LAP" : seat == null ? "GA" : seat.rowLabel())
                     .seatingBlockId(seat == null ? null : seat.blockId())
                     .seatingSection(seat == null ? null : seat.sectionCode())
                     .seatKey(seat == null ? null : seat.seatKey())
@@ -810,6 +857,9 @@ public class BookingService {
                     .attendeePhone(spec.attendeePhone())
                     .answersCiphertext(sealAnswers(spec.answers()))
                     .addOns(spec.addOns())
+                    .fareType(spec.fare() == null ? null : spec.fare().type())
+                    .fareName(spec.fare() == null ? null : spec.fare().name())
+                    .placeTaken(spec.takesPlace())
                     .build());
         }
         bookingItemRepository.saveAllAndFlush(items);
@@ -1254,6 +1304,8 @@ public class BookingService {
                 .ticketNumber(TicketNumbers.forDisplay(item.getTicketNumber()))
                 .priceAtBooking(item.getPriceAtBooking())
                 .priceTierName(item.getPriceTierName())
+                .fareType(item.getFareType())
+                .fareName(item.getFareName())
                 .discountAmount(item.getDiscountAmount())
                 .promoCode(discounted(item) ? b.getPromoCode() : null)
                 .priceBeforeDiscount(discounted(item)
@@ -1485,6 +1537,8 @@ public class BookingService {
                                 .seatNumber(i.getSeatNumber())
                                 .priceAtBooking(i.getPriceAtBooking())
                                 .priceTierName(i.getPriceTierName())
+                                .fareType(i.getFareType())
+                                .fareName(i.getFareName())
                             .discountAmount(i.getDiscountAmount())
                                 .ticketNumber(masked ? TicketNumbers.forDisplay(i.getTicketNumber()) : i.getTicketNumber())
                                 .qrCode(masked ? null : qrCodeGenerator.toDataUri(i.getTicketNumber()))
@@ -1674,6 +1728,8 @@ public class BookingService {
                             .seatNumber(i.getSeatNumber())
                             .priceAtBooking(i.getPriceAtBooking())
                             .priceTierName(i.getPriceTierName())
+                            .fareType(i.getFareType())
+                            .fareName(i.getFareName())
                             .discountAmount(i.getDiscountAmount())
                             .ticketNumber(confirmed ? i.getTicketNumber() : null)
                             .qrCode(confirmed ? qrCodeGenerator.toDataUri(i.getTicketNumber()) : null)
@@ -1988,7 +2044,7 @@ public class BookingService {
         if (client == null) {
             throw new DependencyUnavailableException("event-service client unavailable; cannot release availability");
         }
-        int count = booking.getItems() == null ? 0 : booking.getItems().size();
+        int count = booking.placeCount();
         if (count <= 0) {
             // Nothing was consumed (no items) — nothing to release. Idempotent no-op.
             return;
@@ -2504,7 +2560,7 @@ public class BookingService {
         }
         SortedMap<UUID, Integer> categoryTickets = StockLedger.byCategory();
         for (BookingItem item : booking.getItems()) {
-            if (!item.isSeated()) {
+            if (!item.isSeated() && item.takesPlace()) {
                 categoryTickets.merge(item.getCategoryId(), 1, Integer::sum);
             }
         }

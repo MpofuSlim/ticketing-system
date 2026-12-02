@@ -24,7 +24,8 @@ public class PriceChangeDTO {
 
     @Schema(example = "TIERS_CHANGED",
             description = "CREATED: the category was created. PRICE_CHANGED: the full price moved. "
-                    + "TIERS_CHANGED: the price tiers were replaced.")
+                    + "TIERS_CHANGED: the price tiers were replaced. FARES_CHANGED: the fares were replaced "
+                    + "(faresBefore / faresAfter).")
     private String changeType;
 
     @Schema(example = "150.00", nullable = true, description = "The full price before; null on CREATED and TIERS_CHANGED.")
@@ -40,6 +41,16 @@ public class PriceChangeDTO {
     @Schema(nullable = true, description = "The tiers after (on CREATED, the ones it was created with); "
             + "null on PRICE_CHANGED.")
     private List<Tier> tiersAfter;
+
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @Schema(nullable = true, description = "FARES_CHANGED only (TIC-75): the fares before, as they were. Absent "
+            + "on every other change.")
+    private List<Fare> faresBefore;
+
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @Schema(nullable = true, description = "FARES_CHANGED only (TIC-75): the fares after. Absent on every other "
+            + "change.")
+    private List<Fare> faresAfter;
 
     @Schema(example = "7a1c3e5f-2b4d-4f6a-8c0e-1a2b3c4d5e6f", nullable = true,
             description = "Who made the change. The organizer reads their own uuid, or \"InnBucks\" for a "
@@ -76,5 +87,24 @@ public class PriceChangeDTO {
         private Integer maxPerCustomer;
         @Schema(example = "true")
         private boolean refundsReopen;
+    }
+
+    /** One fare's terms as they were at the change (TIC-75). */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Schema(name = "PriceChangeFare")
+    public static class Fare {
+        @Schema(example = "CHILD")
+        private String fareType;
+        @Schema(example = "Child")
+        private String name;
+        @Schema(example = "PERCENT", nullable = true)
+        private String priceMode;
+        @Schema(example = "10.00", nullable = true)
+        private BigDecimal amount;
+        @Schema(example = "50", nullable = true)
+        private Integer percent;
     }
 }
