@@ -26,10 +26,14 @@ CREATE TABLE seat_category_fares (
     updated_by   VARCHAR(255),
     CONSTRAINT uq_seat_category_fare_type UNIQUE (category_id, fare_type),
     CONSTRAINT chk_fare_type CHECK (fare_type IN ('CHILD', 'CONCESSION', 'DISABILITY', 'INFANT')),
+    -- Every comparison is guarded with IS NOT NULL: a branch that comes out
+    -- NULL makes the whole CHECK NULL, which Postgres accepts.
     CONSTRAINT chk_fare_price CHECK (
         (fare_type = 'INFANT' AND price_mode IS NULL AND amount IS NULL AND percent IS NULL)
-        OR (fare_type <> 'INFANT' AND price_mode = 'FIXED' AND amount > 0 AND percent IS NULL)
-        OR (fare_type <> 'INFANT' AND price_mode = 'PERCENT' AND percent BETWEEN 1 AND 99 AND amount IS NULL)
+        OR (fare_type <> 'INFANT' AND price_mode IS NOT NULL AND price_mode = 'FIXED'
+            AND amount IS NOT NULL AND amount > 0 AND percent IS NULL)
+        OR (fare_type <> 'INFANT' AND price_mode IS NOT NULL AND price_mode = 'PERCENT'
+            AND percent IS NOT NULL AND percent BETWEEN 1 AND 99 AND amount IS NULL)
     )
 );
 

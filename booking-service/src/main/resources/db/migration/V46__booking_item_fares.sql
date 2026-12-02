@@ -17,6 +17,9 @@ ALTER TABLE booking_items
     ADD COLUMN takes_place BOOLEAN NOT NULL DEFAULT TRUE;
 
 ALTER TABLE booking_items ADD CONSTRAINT chk_booking_items_fare
+    -- fare_type IS NOT NULL guards the last two branches: a branch that comes
+    -- out NULL makes the whole CHECK NULL, which Postgres accepts.
     CHECK ((fare_type IS NULL AND fare_name IS NULL AND takes_place)
-        OR (fare_type IN ('CHILD','CONCESSION','DISABILITY') AND fare_name IS NOT NULL AND takes_place)
-        OR (fare_type = 'INFANT' AND fare_name IS NOT NULL AND NOT takes_place));
+        OR (fare_type IS NOT NULL AND fare_type IN ('CHILD','CONCESSION','DISABILITY')
+            AND fare_name IS NOT NULL AND takes_place)
+        OR (fare_type IS NOT NULL AND fare_type = 'INFANT' AND fare_name IS NOT NULL AND NOT takes_place));
