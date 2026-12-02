@@ -137,7 +137,7 @@ public final class TicketFares {
             return base;
         }
         if (fare.infant()) {
-            return BigDecimal.ZERO.setScale(2);
+            return BigDecimal.ZERO.setScale(2, RoundingMode.UNNECESSARY);
         }
         if (base == null) {
             return null;
