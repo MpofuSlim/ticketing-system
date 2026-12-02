@@ -190,7 +190,7 @@ public class CategoryFares {
     public static BigDecimal priceOf(SeatCategoryFare.FareType type, SeatCategoryFare.PriceMode mode,
                                      BigDecimal amount, Integer percent, BigDecimal base) {
         if (type == FareType.INFANT) {
-            return BigDecimal.ZERO.setScale(2);
+            return BigDecimal.ZERO.setScale(2, RoundingMode.UNNECESSARY);
         }
         if (base == null) {
             return null;
