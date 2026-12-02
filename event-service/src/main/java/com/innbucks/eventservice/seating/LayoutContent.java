@@ -17,9 +17,15 @@ import java.util.Map;
  * split by aisles ({@code aisleAfter}), and a section may name the stand it is
  * in ({@code group}); neither changes a seat's key (TIC-132).
  *
+ * <p>A venue layout may also hold {@code features} (TIC-138): what is inside
+ * the venue but never sold, such as the pitch, the stage or the toilets, so a
+ * map looks like the venue. A section may name its tier ({@code level},
+ * TIC-139), and a row may curve through a third point ({@code via}, TIC-140).
+ * None of them changes what is sold or a seat's key.
+ *
  * <p>A VEHICLE layout (TIC-74) holds a {@link Vehicle} instead: one or two
- * decks, each a grid of cells. It has no gates and no sections, and a venue
- * layout has no vehicle.
+ * decks, each a grid of cells. It has no gates, sections or features, and a
+ * venue layout has no vehicle.
  *
  * <p>Records hold exactly what the client sent; {@link LayoutValidator} decides
  * whether it is a layout. Unknown properties are refused by the codec, so a
@@ -31,15 +37,52 @@ public record LayoutContent(
         List<Gate> gates,
         List<Section> sections,
         // VEHICLE layouts only (TIC-74).
-        Vehicle vehicle) {
+        Vehicle vehicle,
+        // Venue layouts only (TIC-138): drawn, never sold.
+        List<Feature> features) {
 
     /** The document shape this build writes. */
     public static final int SCHEMA_VERSION = 1;
 
     /** A venue layout (the shape before TIC-74). */
     public LayoutContent(Integer schemaVersion, List<Gate> gates, List<Section> sections) {
-        this(schemaVersion, gates, sections, null);
+        this(schemaVersion, gates, sections, null, null);
     }
+
+    /** A layout with no features (the shape before TIC-138). */
+    public LayoutContent(Integer schemaVersion, List<Gate> gates, List<Section> sections, Vehicle vehicle) {
+        this(schemaVersion, gates, sections, vehicle, null);
+    }
+
+    /**
+     * What a feature is (TIC-138). Each app draws a type in its own style, so
+     * a pitch looks like a pitch in light and dark. A fixed list: a new type is
+     * a backend change deployed before the portal uses it, and an app draws a
+     * type it does not know as {@link #OTHER}. Entrances are the layout's gates.
+     */
+    public enum FeatureType {
+        // Field of play.
+        PITCH, TRACK, COURT, RING,
+        // Performance.
+        STAGE, SCREEN, SOUND_DESK, DANCE_FLOOR,
+        // Getting around.
+        EXIT, WALKWAY, STAIRS, BARRIER,
+        // Amenities.
+        BAR, FOOD, TOILETS, FIRST_AID, MERCHANDISE, PARKING,
+        // Text on the map, at a point.
+        LABEL,
+        OTHER
+    }
+
+    /**
+     * Something inside the venue that is never sold (TIC-138): no code, no
+     * capacity, never in a seating plan, availability or a ticket. A
+     * {@code LABEL} is a name at a point ({@code at}); every other type is an
+     * outline ({@code shape}). Clients draw features first, then sections,
+     * then the features marked {@code above}.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Feature(FeatureType type, String name, List<Point> shape, Point at, Boolean above) { }
 
     /** What the vehicle is called; a label only. */
     public enum VehicleType { BUS, MINIBUS, COACH }
@@ -101,6 +144,8 @@ public record LayoutContent(
             String name,
             // Optional: what the section belongs to, e.g. a stand ("East Stand"), for clients to group by (TIC-132).
             String group,
+            // Optional: the tier, e.g. "Lower", "Upper", "Balcony" (TIC-139). A label, like group.
+            String level,
             SectionType type,
             // The outline on the map: 3 to 200 points.
             List<Point> shape,
@@ -117,7 +162,14 @@ public record LayoutContent(
         /** A section with no group (the shape before TIC-132). */
         public Section(String code, String name, SectionType type, List<Point> shape, Integer capacity,
                        List<String> gates, List<SectionFlag> flags, List<Row> rows, List<Unit> units) {
-            this(code, name, null, type, shape, capacity, gates, flags, rows, units);
+            this(code, name, null, null, type, shape, capacity, gates, flags, rows, units);
+        }
+
+        /** A section with no level (the shape before TIC-139). */
+        public Section(String code, String name, String group, SectionType type, List<Point> shape,
+                       Integer capacity, List<String> gates, List<SectionFlag> flags, List<Row> rows,
+                       List<Unit> units) {
+            this(code, name, group, null, type, shape, capacity, gates, flags, rows, units);
         }
     }
 
@@ -136,12 +188,20 @@ public record LayoutContent(
             List<Integer> aisleAfter,
             // Where the first and last seat are drawn; the seats between are spaced evenly.
             Point start,
-            Point end) {
+            Point end,
+            // Optional (TIC-140): a point the row passes through between start and end, so clients draw an arc.
+            Point via) {
 
         /** A row with no aisle (the shape before TIC-132). */
         public Row(String label, Integer seatFrom, Integer seatTo, Numbering numbering, List<Integer> removedSeats,
                    Map<String, List<SeatFlag>> seatFlags, Point start, Point end) {
-            this(label, seatFrom, seatTo, numbering, removedSeats, seatFlags, null, start, end);
+            this(label, seatFrom, seatTo, numbering, removedSeats, seatFlags, null, start, end, null);
+        }
+
+        /** A straight row (the shape before TIC-140). */
+        public Row(String label, Integer seatFrom, Integer seatTo, Numbering numbering, List<Integer> removedSeats,
+                   Map<String, List<SeatFlag>> seatFlags, List<Integer> aisleAfter, Point start, Point end) {
+            this(label, seatFrom, seatTo, numbering, removedSeats, seatFlags, aisleAfter, start, end, null);
         }
     }
 

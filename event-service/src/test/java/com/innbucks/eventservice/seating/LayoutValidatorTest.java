@@ -1,6 +1,8 @@
 package com.innbucks.eventservice.seating;
 
 import com.innbucks.eventservice.exception.FieldErrorsException;
+import com.innbucks.eventservice.seating.LayoutContent.Feature;
+import com.innbucks.eventservice.seating.LayoutContent.FeatureType;
 import com.innbucks.eventservice.seating.LayoutContent.Gate;
 import com.innbucks.eventservice.seating.LayoutContent.Numbering;
 import com.innbucks.eventservice.seating.LayoutContent.Point;
@@ -288,5 +290,94 @@ class LayoutValidatorTest {
         assertThat(stored).contains("\"group\":\"East Stand\"").contains("\"aisleAfter\":[14]");
         assertThat(LayoutContentCodec.read(stored)).isEqualTo(content);
         assertThat(SeatKeys.all(content)).hasSize(28).contains("B12:1:14", "B12:1:15");
+    }
+
+    private static Map<String, String> problemsOfFeatures(List<Feature> features) {
+        return LayoutValidator.problems(new LayoutContent(null, stadium().gates(), stadium().sections(), null, features));
+    }
+
+    @Test
+    void features_areDrawnNeverSold_aLabelIsAPoint_everythingElseAnOutline() {
+        List<Feature> good = List.of(
+                new Feature(FeatureType.PITCH, "Pitch", square(), null, null),
+                new Feature(FeatureType.SCREEN, null, square(), null, true),
+                new Feature(FeatureType.LABEL, "North", null, new Point(0.5, 0.05), null));
+        assertThat(problemsOfFeatures(good)).isEmpty();
+
+        Map<String, String> bad = problemsOfFeatures(java.util.Arrays.asList(
+                null,
+                new Feature(null, "Pitch", square(), null, null),
+                new Feature(FeatureType.LABEL, null, square(), null, null),
+                new Feature(FeatureType.STAGE, "Stage", null, new Point(0.5, 0.5), null),
+                new Feature(FeatureType.TOILETS, " ", List.of(new Point(0.1, 0.1)), null, null),
+                new Feature(FeatureType.LABEL, "Out", null, new Point(1.5, 0.5), null)));
+        assertThat(bad)
+                .containsEntry("features[0]", "A feature is required.")
+                .containsEntry("features[1].type", "Choose the feature's type, e.g. PITCH, STAGE or LABEL.")
+                .containsEntry("features[2].name", "A name is required.")
+                .containsEntry("features[2].at", "A label needs the point its text sits at.")
+                .containsEntry("features[2].shape", "A label is a point: use at, not shape.")
+                .containsKey("features[3].shape")
+                .containsEntry("features[3].at", "Only a label has at; this feature is drawn by its shape.")
+                .containsEntry("features[4].name", "A name is required.")
+                .containsKey("features[4].shape")
+                .containsEntry("features[5].at", "A point needs x and y between 0 and 1.");
+    }
+
+    @Test
+    void atMost200Features() {
+        List<Feature> many = new ArrayList<>();
+        for (int i = 0; i <= LayoutValidator.MAX_FEATURES; i++) {
+            many.add(new Feature(FeatureType.BAR, null, square(), null, null));
+        }
+        assertThat(problemsOfFeatures(many)).containsEntry("features", "A map can have at most 200 features.");
+        assertThat(problemsOfFeatures(many.subList(0, LayoutValidator.MAX_FEATURES))).isEmpty();
+    }
+
+    @Test
+    void aVehicle_hasNoFeatures() {
+        LayoutContent bus = LayoutFixtures.bus();
+        LayoutContent withFeatures = new LayoutContent(null, null, null, bus.vehicle(),
+                List.of(new Feature(FeatureType.STAIRS, null, square(), null, null)));
+        assertThat(LayoutValidator.problems(withFeatures))
+                .containsEntry("features", "A vehicle layout has no features.");
+    }
+
+    @Test
+    void aSectionsLevel_isOptional_butNamedLikeAName() {
+        Section upper = new Section("B12", "Bay 12", "East Stand", "Upper", SectionType.SEATED, square(), 30, null,
+                null, List.of(row("1", 1, 28)), null);
+        assertThat(problems(upper)).isEmpty();
+
+        Section blank = new Section("B12", "Bay 12", null, "", SectionType.SEATED, square(), 30, null, null,
+                List.of(row("1", 1, 28)), null);
+        assertThat(problems(blank)).containsEntry("sections[0].level", "A name is required.");
+    }
+
+    @Test
+    void aCurvedRow_needsItsEnds_andAPointOnTheMap() {
+        Point a = new Point(0.1, 0.5);
+        Point b = new Point(0.9, 0.5);
+        assertThat(problemsOfRow(new Row("1", 1, 28, null, null, null, null, a, b, new Point(0.5, 0.4)))).isEmpty();
+        assertThat(problemsOfRow(new Row("1", 1, 28, null, null, null, null, a, null, new Point(0.5, 0.4))))
+                .containsEntry("sections[0].rows[0].via",
+                        "A curved row needs the first and the last seat's position too.");
+        assertThat(problemsOfRow(new Row("1", 1, 28, null, null, null, null, a, b, new Point(0.5, -0.1))))
+                .containsEntry("sections[0].rows[0].via", "A point needs x and y between 0 and 1.");
+    }
+
+    @Test
+    void codec_keepsFeaturesLevelsAndCurves_andTheKeysDoNotChange() {
+        Section east = new Section("B12", "Bay 12", "East Stand", "Upper", SectionType.SEATED, square(), 30, null,
+                null, List.of(new Row("1", 1, 28, null, null, null, null, new Point(0.1, 0.5), new Point(0.9, 0.5),
+                        new Point(0.5, 0.4))), null);
+        LayoutContent content = new LayoutContent(LayoutContent.SCHEMA_VERSION, GATES, List.of(east), null,
+                List.of(new Feature(FeatureType.PITCH, "Pitch", square(), null, null)));
+
+        String stored = LayoutContentCodec.write(content);
+        assertThat(stored).contains("\"level\":\"Upper\"").contains("\"via\":").contains("\"PITCH\"");
+        assertThat(LayoutContentCodec.read(stored)).isEqualTo(content);
+        assertThat(SeatKeys.all(content)).hasSize(28).contains("B12:1:14");
+        assertThat(LayoutContentCodec.write(stadium())).doesNotContain("features").doesNotContain("level");
     }
 }

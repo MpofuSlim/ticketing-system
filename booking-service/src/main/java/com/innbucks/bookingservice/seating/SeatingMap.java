@@ -61,12 +61,12 @@ public final class SeatingMap {
     /**
      * Where a ticket sits, as it is printed, on a vehicle (TIC-74): "Seat 12",
      * or "Upper deck, Seat 12" on a two-deck vehicle; "Any seat" ("Upper deck,
-     * any seat") when sold by count. Null on a venue map, whose tickets print
-     * their place from the key as before.
+     * any seat") when sold by count. On a venue map, the place with the
+     * section's stand and tier in front, or null when it names neither.
      */
     public String placeLabel(String sectionCode, String placeKey) {
         if (!isVehicle()) {
-            return null;
+            return venueLabel(sectionCode, placeKey);
         }
         String deck = decks > 1 ? (UPPER_DECK.equalsIgnoreCase(sectionCode) ? "Upper deck" : "Lower deck") : null;
         if (placeKey == null) {
@@ -75,6 +75,35 @@ public final class SeatingMap {
         String[] parts = placeKey.split(":", -1);
         String seat = "Seat " + (parts.length == 2 ? parts[1] : placeKey);
         return deck == null ? seat : deck + ", " + seat;
+    }
+
+    /** The longest label kept on a ticket ({@code booking_items.seat_label}, V47). */
+    static final int MAX_LABEL = 400;
+
+    /**
+     * A venue ticket's place with its stand and tier in front (TIC-139):
+     * "East Stand, Upper, Section N1, Row A, Seat 12", "East Stand, Section VIP,
+     * T4", "Upper, Section GA". Null when the section names neither, so the
+     * ticket prints its place from the key exactly as before.
+     */
+    private String venueLabel(String sectionCode, String placeKey) {
+        Section section = section(sectionCode);
+        if (section == null || section.where() == null) {
+            return null;
+        }
+        String place;
+        String[] parts = placeKey == null ? new String[0] : placeKey.split(":", -1);
+        if (placeKey == null) {
+            place = "Section " + section.code();
+        } else if (parts.length == 3) {
+            place = "Section " + parts[0] + ", Row " + parts[1] + ", Seat " + parts[2];
+        } else if (parts.length == 2) {
+            place = "Section " + parts[0] + ", " + parts[1];
+        } else {
+            place = "Section " + section.code() + ", " + placeKey;
+        }
+        String label = section.where() + ", " + place;
+        return label.length() > MAX_LABEL ? null : label;
     }
 
     public UUID versionId() {
@@ -172,11 +201,18 @@ public final class SeatingMap {
      */
     public record Section(String code, SectionType type, int capacity,
                           Map<String, Row> rows, Map<String, Unit> units, List<SeatingGateDTO> gates,
-                          Map<String, DeckSeat> seats) {
+                          Map<String, DeckSeat> seats,
+                          // "East Stand, Upper": the stand and the tier, as printed before the place; null when neither.
+                          String where) {
 
         public Section(String code, SectionType type, int capacity, Map<String, Row> rows,
                        Map<String, Unit> units, List<SeatingGateDTO> gates) {
-            this(code, type, capacity, rows, units, gates, Map.of());
+            this(code, type, capacity, rows, units, gates, Map.of(), null);
+        }
+
+        public Section(String code, SectionType type, int capacity, Map<String, Row> rows,
+                       Map<String, Unit> units, List<SeatingGateDTO> gates, Map<String, DeckSeat> seats) {
+            this(code, type, capacity, rows, units, gates, seats, null);
         }
 
         /** A deck: its seats in grid order. Its capacity is the seats that can be sold (not crew). */
@@ -247,7 +283,19 @@ public final class SeatingMap {
                 }
             }
             return new Section(s.code(), type, s.capacity() == null ? 0 : s.capacity(),
-                    Collections.unmodifiableMap(rows), Collections.unmodifiableMap(units), List.copyOf(gates));
+                    Collections.unmodifiableMap(rows), Collections.unmodifiableMap(units), List.copyOf(gates),
+                    Map.of(), where(s.group(), s.level()));
+        }
+
+        /** "East Stand, Upper", "East Stand", "Upper" or null: one line, as typed. */
+        static String where(String group, String level) {
+            List<String> parts = new ArrayList<>();
+            for (String part : new String[] {group, level}) {
+                if (part != null && !part.isBlank()) {
+                    parts.add(part.strip().replaceAll("\\s+", " "));
+                }
+            }
+            return parts.isEmpty() ? null : String.join(", ", parts);
         }
 
         public Row row(String label) {

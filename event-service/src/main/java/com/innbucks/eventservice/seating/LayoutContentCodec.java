@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.exc.InvalidFormatException;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.innbucks.eventservice.exception.FieldErrorsException;
@@ -33,7 +34,7 @@ public final class LayoutContentCodec {
     /** The stored form of a valid layout, stamped with the current schema version. */
     public static String write(LayoutContent content) {
         LayoutContent stamped = new LayoutContent(LayoutContent.SCHEMA_VERSION, content.gates(), content.sections(),
-                content.vehicle());
+                content.vehicle(), content.features());
         try {
             return JSON.writeValueAsString(stamped);
         } catch (JsonProcessingException e) {
@@ -63,6 +64,16 @@ public final class LayoutContentCodec {
         } catch (UnrecognizedPropertyException e) {
             throw new FieldErrorsException(Map.of(path(field, e),
                     "The map has no field called \"" + e.getPropertyName() + "\"."));
+        } catch (InvalidFormatException e) {
+            Class<?> target = e.getTargetType();
+            if (target != null && target.isEnum()) {
+                // An unknown type from a newer portal is refused here, at save, never at review (TIC-138).
+                String allowed = java.util.Arrays.stream(target.getEnumConstants()).map(Object::toString)
+                        .collect(java.util.stream.Collectors.joining(", "));
+                throw new FieldErrorsException(Map.of(path(field, e),
+                        "Unknown value \"" + e.getValue() + "\". Use one of: " + allowed + "."));
+            }
+            throw new FieldErrorsException(Map.of(path(field, e), "This value has the wrong type."));
         } catch (JsonMappingException e) {
             throw new FieldErrorsException(Map.of(path(field, e), "This value has the wrong type."));
         } catch (JsonProcessingException e) {

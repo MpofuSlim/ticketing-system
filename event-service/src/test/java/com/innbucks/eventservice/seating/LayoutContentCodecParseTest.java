@@ -50,6 +50,18 @@ class LayoutContentCodecParseTest {
     }
 
     @Test
+    void anUnknownFeatureType_isRefusedAtSave_withTheTypesThisBuildKnows() {
+        Map<String, Object> feature = Map.of("type", "HELIPAD", "shape", standing(1).get("shape"));
+        assertThatThrownBy(() -> LayoutContentCodec.parse(
+                Map.of("sections", List.of(standing(500)), "features", List.of(feature)), "content"))
+                .isInstanceOf(FieldErrorsException.class)
+                .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors())
+                        .hasEntrySatisfying("content.features[0].type", message -> assertThat(message)
+                                .startsWith("Unknown value \"HELIPAD\". Use one of: PITCH, TRACK,")
+                                .contains("LABEL, OTHER.")));
+    }
+
+    @Test
     void missingOrNotAnObject_isRefused() {
         assertThatThrownBy(() -> LayoutContentCodec.parse(null, "content"))
                 .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors())

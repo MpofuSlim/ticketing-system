@@ -4858,6 +4858,52 @@ changes a seat's key.
   event-service cannot read those versions (the layout, its approved read and
   every plan on it fail). An older booking-service only ignores the aisles.
 
+## Inside the venue: features, levels and curved rows (event-service, booking-service V47, TIC-138, TIC-139, TIC-140)
+
+**A venue layout may draw what is inside the venue but never sold
+(`features`: the pitch, the stage, the toilets), name each section's tier
+(`level`: "Lower", "Upper", "Balcony"), and curve a row through a third point
+(`via`).** Asked for by the Foundry portal ("Inside the venue", 2026-12-02).
+None of them changes what is sold, a seat's key or a plan.
+
+- **A feature** is `{type, name, shape, at, above}`. `type` is a fixed list
+  (`LayoutContent.FeatureType`: PITCH, TRACK, COURT, RING, STAGE, SCREEN,
+  SOUND_DESK, DANCE_FLOOR, EXIT, WALKWAY, STAIRS, BARRIER, BAR, FOOD, TOILETS,
+  FIRST_AID, MERCHANDISE, PARKING, LABEL, OTHER), so each app draws a type in
+  its own style. A new type is a backend change deployed BEFORE the portal
+  offers it: the codec refuses an unknown value at save, naming the ones it
+  knows ("Unknown value \"HELIPAD\". Use one of: …"). An app draws a type it
+  does not know as OTHER. **Entrances are not a feature: they are the gates.**
+- **Rules (`LayoutValidator.features`):** at most 200. A LABEL needs `name` and
+  `at` and has no `shape`; every other type has a `shape` (3 to 200 points,
+  0 to 1), an optional `name`, and no `at`. Features may overlap each other and
+  the sections. `above: true` asks clients to draw the feature over the
+  sections (a screen); the order is features, sections, then `above` features.
+  A vehicle layout has no features. `featureProblems(list, base)` is public so
+  an event's own features on its plan (TIC-141) reuse the same rules.
+- **`level`** on a section: optional, checked like `group` (1 to 100 characters).
+- **`via`** on a row: optional; needs `start` and `end` too. The seats are drawn
+  along the curve through the three points, spaced evenly. Display only:
+  "side by side" is still by seat number and aisles.
+- **The stand and the tier go on the ticket (booking-service).** A venue
+  section that names a `group` or a `level` prints them in front of the place:
+  "East Stand, Upper, Section N1, Row A, Seat 12", "East Stand, Section VIP,
+  T4", "Upper, Section GA" (`SeatingMap.placeLabel` → `booking_items.seat_label`,
+  written once at the sale, so every ticket surface reads it). A section with
+  neither prints as before (the label is null and the place comes from the
+  key). V47 widens `seat_label` to 400 (a catalogue change, no rewrite); a
+  label past it falls back to the key. The QR caption already shortens a long
+  place (`PLACE_CAPTION_MAX`). **This also changes tickets on layouts that
+  already name a `group` (TIC-132)**: they now print the stand.
+- **Deploy order:** booking-service, then event-service. Either order is safe
+  (booking-service ignores fields it does not know, and an older one prints no
+  stand), but this way the first ticket sold on a section with a level prints
+  it. **Rollback of event-service is clean only until a layout is saved with a
+  feature, a level or a curve**: the older image cannot read that version
+  (strict codec), as for TIC-132.
+- Pinned by `LayoutValidatorTest`, `LayoutContentCodecParseTest` (event-service)
+  and `SeatingMapTest` (booking-service).
+
 ## The venue and layout API (event-service, TIC-33, TIC-35)
 
 **Organizers and InnBucks staff create and edit venues and seating layouts

@@ -4,6 +4,8 @@ import com.innbucks.eventservice.exception.FieldErrorsException;
 import com.innbucks.eventservice.seating.LayoutContent.Cell;
 import com.innbucks.eventservice.seating.LayoutContent.CellType;
 import com.innbucks.eventservice.seating.LayoutContent.Deck;
+import com.innbucks.eventservice.seating.LayoutContent.Feature;
+import com.innbucks.eventservice.seating.LayoutContent.FeatureType;
 import com.innbucks.eventservice.seating.LayoutContent.Gate;
 import com.innbucks.eventservice.seating.LayoutContent.Numbering;
 import com.innbucks.eventservice.seating.LayoutContent.Point;
@@ -47,6 +49,8 @@ public final class LayoutValidator {
     public static final int MIN_SHAPE_POINTS = 3;
     public static final int MAX_SHAPE_POINTS = 200;
     public static final int MAX_NAME_LENGTH = 100;
+    /** Features inside a venue (TIC-138): drawn, never sold. */
+    public static final int MAX_FEATURES = 200;
 
     /** A vehicle (TIC-74): 1 or 2 decks, each at most 30 rows by 7 columns, at most 120 seats. */
     public static final int MAX_DECKS = 2;
@@ -95,12 +99,69 @@ public final class LayoutValidator {
             if (content.sections() != null) {
                 errors.add("sections", "A vehicle layout has decks, not sections.");
             }
+            if (content.features() != null) {
+                errors.add("features", "A vehicle layout has no features.");
+            }
             vehicle(content.vehicle(), errors);
             return errors.map;
         }
         Set<String> gateCodes = gates(content.gates(), errors);
         sections(content.sections(), gateCodes, errors);
+        features(content.features(), "features", errors);
         return errors.map;
+    }
+
+    /**
+     * Features inside the venue (TIC-138), also used for an event's own on its
+     * seating plan. A {@code LABEL} is a name at a point; every other type is
+     * an outline with an optional name. Never sold, so there is nothing else
+     * to check: features may overlap each other and the sections.
+     */
+    public static Map<String, String> featureProblems(List<Feature> features, String base) {
+        Errors errors = new Errors();
+        features(features, base, errors);
+        return errors.map;
+    }
+
+    private static void features(List<Feature> features, String base, Errors errors) {
+        if (features == null) {
+            return;
+        }
+        if (features.size() > MAX_FEATURES) {
+            errors.add(base, "A map can have at most " + MAX_FEATURES + " features.");
+            return;
+        }
+        for (int i = 0; i < features.size() && !errors.full(); i++) {
+            String path = base + "[" + i + "]";
+            Feature feature = features.get(i);
+            if (feature == null) {
+                errors.add(path, "A feature is required.");
+                continue;
+            }
+            if (feature.type() == null) {
+                errors.add(path + ".type", "Choose the feature's type, e.g. PITCH, STAGE or LABEL.");
+                continue;
+            }
+            if (feature.type() == FeatureType.LABEL) {
+                name(feature.name(), path + ".name", errors);
+                if (feature.at() == null) {
+                    errors.add(path + ".at", "A label needs the point its text sits at.");
+                } else {
+                    point(feature.at(), path + ".at", errors);
+                }
+                if (feature.shape() != null) {
+                    errors.add(path + ".shape", "A label is a point: use at, not shape.");
+                }
+                continue;
+            }
+            if (feature.name() != null) {
+                name(feature.name(), path + ".name", errors);
+            }
+            shape(feature.shape(), path + ".shape", errors);
+            if (feature.at() != null) {
+                errors.add(path + ".at", "Only a label has at; this feature is drawn by its shape.");
+            }
+        }
     }
 
     /**
@@ -268,6 +329,9 @@ public final class LayoutValidator {
             if (section.group() != null) {
                 name(section.group(), path + ".group", errors);
             }
+            if (section.level() != null) {
+                name(section.level(), path + ".level", errors);
+            }
             shape(section.shape(), path + ".shape", errors);
             boolean capacityOk = false;
             if (section.capacity() == null) {
@@ -360,6 +424,13 @@ public final class LayoutValidator {
             }
             if (hasEnd) {
                 point(row.end(), path + ".end", errors);
+            }
+            if (row.via() != null) {
+                if (!hasStart || !hasEnd) {
+                    errors.add(path + ".via", "A curved row needs the first and the last seat's position too.");
+                } else {
+                    point(row.via(), path + ".via", errors);
+                }
             }
         }
         return seats;
