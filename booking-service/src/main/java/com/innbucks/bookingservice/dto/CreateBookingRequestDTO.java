@@ -113,6 +113,16 @@ public class CreateBookingRequestDTO {
                         + "five free seats nearby. With a sectionCode, the seat must be in that section.")
         @Size(max = 120, message = "seatKey is at most 120 characters")
         private String seatKey;
+
+        @Schema(nullable = true, example = "CHILD",
+                description = "Optional fare for THIS ticket: CHILD, CONCESSION, DISABILITY or INFANT, one its "
+                        + "category's `fares` offers. Left out = the standard fare. A fare is priced from the "
+                        + "price after any price tier, then a promo code applies. INFANT is an infant on a lap: "
+                        + "free, takes no seat or place, at most one per other ticket in the booking, and has no "
+                        + "add-ons, sectionCode or seatKey. Refused before anything is held: 400 FARES_INVALID "
+                        + "(data.fares, by seats[i].fareType) or 400 INFANT_NEEDS_ADULT.")
+        @Size(max = 20, message = "fareType is at most 20 characters")
+        private String fareType;
     }
 
     @Data

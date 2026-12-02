@@ -99,9 +99,24 @@ public class SeatCategoryService {
         this.categoryAddOns = categoryAddOns;
     }
 
+    /**
+     * A category's fares (V13, TIC-75). A setter, like the add-ons, so the
+     * plain-{@code new} unit tests keep their construction; with none set,
+     * answers carry no fares.
+     */
+    private CategoryFares categoryFares;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCategoryFares(CategoryFares categoryFares) {
+        this.categoryFares = categoryFares;
+    }
+
     private CreateCategoryResponseDTO withAddOns(CreateCategoryResponseDTO dto) {
         if (categoryAddOns != null) {
             categoryAddOns.attach(dto);
+        }
+        if (categoryFares != null) {
+            categoryFares.attach(dto);
         }
         return dto;
     }
@@ -279,6 +294,7 @@ public class SeatCategoryService {
                 category.getAvailableSeats(), tiers, Map.of());
         // Just created: no add-ons yet (they are set with PUT .../add-ons).
         created.setAddOns(List.of());
+        created.setFares(List.of());
         return created;
     }
 
@@ -321,6 +337,8 @@ public class SeatCategoryService {
                 // Terms only, read live: booking-service checks a ticket's
                 // add-ons against these and counts the limit under its lock.
                 .addOns(categoryAddOns == null ? List.of() : categoryAddOns.terms(categoryId))
+                // Terms only, read live: booking-service prices a ticket's fare from these.
+                .fares(categoryFares == null ? List.of() : categoryFares.terms(categoryId))
                 .totalSeats(category.getTotalSeats())
                 .availableSeats(category.getAvailableSeats())
                 .build();
@@ -553,6 +571,31 @@ public class SeatCategoryService {
         }
         return editCategory(categoryId, callerOrganizerUuid, requesterEmail, isAdmin, authHeader,
                 category -> categoryAddOns.replace(category, request));
+    }
+
+    /**
+     * Replaces the category's fares (V13, TIC-75) with {@code request.fares}.
+     * Same owner rule and phases as {@link #updateCategory}; the rules are
+     * {@link CategoryFares#replace}'s. A change goes on the price history as
+     * FARES_CHANGED, in the same transaction; an unchanged list records nothing.
+     */
+    public CreateCategoryResponseDTO setFares(UUID categoryId,
+                                              com.innbucks.seatservice.dto.FaresRequestDTO request,
+                                              UUID callerOrganizerUuid,
+                                              String requesterEmail,
+                                              boolean isAdmin,
+                                              String authHeader) {
+        if (categoryFares == null) {
+            throw new IllegalStateException("Fares are not wired");
+        }
+        return editCategory(categoryId, callerOrganizerUuid, requesterEmail, isAdmin, authHeader, category -> {
+            String before = categoryFares.snapshot(category.getId());
+            categoryFares.replace(category, request);
+            String after = categoryFares.snapshot(category.getId());
+            if (!before.equals(after)) {
+                recordChange(category, SeatCategoryPriceChange.ChangeType.FARES_CHANGED, null, null, before, after);
+            }
+        });
     }
 
     /**
@@ -1023,6 +1066,10 @@ public class SeatCategoryService {
         // Add-ons are read live (one query) with best-effort counts; never cached.
         if (categoryAddOns != null) {
             categoryAddOns.attach(listing);
+        }
+        // Fares too (one query), each priced from the price in force now.
+        if (categoryFares != null) {
+            categoryFares.attach(listing);
         }
         return listing;
     }

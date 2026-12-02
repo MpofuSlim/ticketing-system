@@ -85,6 +85,7 @@ public interface BookingItemRepository extends JpaRepository<BookingItem, UUID> 
         JOIN i.booking b
         WHERE b.eventId IN :eventIds
           AND b.status <> :cancelledStatus
+          AND i.placeTaken = true
         GROUP BY b.eventId
     """)
     List<EventActiveItemCount> countActiveItemsByEventIds(
@@ -101,6 +102,7 @@ public interface BookingItemRepository extends JpaRepository<BookingItem, UUID> 
         SELECT COUNT(i) FROM BookingItem i
         WHERE i.categoryId = :categoryId
           AND i.booking.status <> :cancelledStatus
+          AND i.placeTaken = true
     """)
     long countActiveByCategoryId(
             @Param("categoryId") UUID categoryId,
@@ -120,6 +122,7 @@ public interface BookingItemRepository extends JpaRepository<BookingItem, UUID> 
         WHERE i.booking.soldByAgentId = :agentId
           AND i.booking.eventId = :eventId
           AND i.booking.status <> :cancelledStatus
+          AND i.placeTaken = true
     """)
     long countActiveByAgentAndEvent(
             @Param("agentId") UUID agentId,
@@ -142,6 +145,7 @@ public interface BookingItemRepository extends JpaRepository<BookingItem, UUID> 
         JOIN i.booking b
         WHERE i.categoryId IN :categoryIds
           AND b.status <> :cancelledStatus
+          AND i.placeTaken = true
         GROUP BY i.categoryId
     """)
     List<CategoryActiveItemCount> countActiveItemsByCategoryIds(

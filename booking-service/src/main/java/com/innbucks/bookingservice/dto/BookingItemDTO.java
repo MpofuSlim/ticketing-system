@@ -31,6 +31,19 @@ public class BookingItemDTO {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String priceTierName;
 
+    /** The fare the ticket was bought at (TIC-75): CHILD, CONCESSION, DISABILITY or INFANT; absent at the standard fare. */
+    @io.swagger.v3.oas.annotations.media.Schema(example = "CHILD", nullable = true,
+            description = "The fare this ticket was bought at: CHILD, CONCESSION, DISABILITY or INFANT (an infant on "
+                    + "a lap: free, no seat). Absent at the standard fare.")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String fareType;
+
+    /** The fare's name as the organizer wrote it, e.g. "Child"; absent at the standard fare. */
+    @io.swagger.v3.oas.annotations.media.Schema(example = "Child", nullable = true,
+            description = "The fare's name as the organizer wrote it. Absent at the standard fare.")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String fareName;
+
     /** The promo code's discount on this ticket (V27); priceAtBooking is after it. Absent when none. */
     @Schema(example = "10.00", nullable = true,
             description = "Promo code discount on this ticket; priceAtBooking is what was paid after it. "

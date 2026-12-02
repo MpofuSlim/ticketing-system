@@ -699,6 +699,97 @@ public class SeatCategoryController {
         return ResponseEntity.ok(ApiResult.ok("Add-ons set", updated));
     }
 
+    @PutMapping("/{id}/fares")
+    @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN')")
+    @Operation(summary = "Set the fares",
+            description = "Replaces the category's fare types (TIC-75) with `fares`, in the order to show them; "
+                    + "`[]` removes them all. A fare is what a buyer picks for one ticket (`seats[i].fareType` on "
+                    + "`POST /bookings`), sold on the category's own stock: CHILD, CONCESSION, DISABILITY or INFANT, "
+                    + "each at most once. A paid fare is `FIXED` (`amount`, above 0 and below the category's "
+                    + "`price`; a ticket costs the lower of it and the price tier on sale) or `PERCENT` (`percent` "
+                    + "1 to 99 of the price after its tier). INFANT is an infant on a lap: always free, takes no seat "
+                    + "or place, and carries no price fields. A ticket with no fare is the category's price. A "
+                    + "change goes on the price history as FARES_CHANGED; sold tickets keep the fare and price they "
+                    + "were sold at. The age limits for Child and Infant are the organizer's "
+                    + "(`/event-organizer/fare-age-limits`, event-service). The event's organizer or a SUPER_ADMIN.")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Fares set",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = CreateCategoryResponseDTO.class),
+                            examples = @ExampleObject(name = "Fares set", value = """
+                                    {
+                                      "code": "200 OK",
+                                      "message": "Fares set",
+                                      "data": {
+                                        "seatCategoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11",
+                                        "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                        "name": "Standard",
+                                        "description": "Harare to Bulawayo",
+                                        "price": 25.00,
+                                        "currentPrice": 25.00,
+                                        "currentTierName": null,
+                                        "priceTiers": [],
+                                        "addOns": [],
+                                        "fares": [
+                                          { "id": "c3d4e5f6-0a1b-4c2d-8e3f-4a5b6c7d8e01", "fareType": "CHILD", "name": "Child",
+                                            "priceMode": "PERCENT", "amount": null, "percent": 50, "currentPrice": 12.50, "noPlace": false },
+                                          { "id": "c3d4e5f6-0a1b-4c2d-8e3f-4a5b6c7d8e02", "fareType": "CONCESSION", "name": "Pensioner",
+                                            "priceMode": "FIXED", "amount": 15.00, "percent": null, "currentPrice": 15.00, "noPlace": false },
+                                          { "id": "c3d4e5f6-0a1b-4c2d-8e3f-4a5b6c7d8e03", "fareType": "INFANT", "name": "Infant on a lap",
+                                            "priceMode": null, "amount": null, "percent": null, "currentPrice": 0.00, "noPlace": true }
+                                        ],
+                                        "availableSeats": 58,
+                                        "sections": [ { "section": "A", "seatCount": 60 } ]
+                                      }
+                                    }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = "A fare breaks a rule",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "Fixed fare not below the price", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "The price of \\"Pensioner\\" must be below this ticket type's price of 25.00.", "data": null }
+                                    """),
+                            @ExampleObject(name = "Percentage out of range", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "The percentage of \\"Child\\" must be 1 to 99.", "data": null }
+                                    """),
+                            @ExampleObject(name = "Infant with a price", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "An infant on a lap is free: leave out priceMode, amount and percent.", "data": null }
+                                    """),
+                            @ExampleObject(name = "Same type twice", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "Fare CHILD is listed twice. A ticket type offers each fare at most once.", "data": null }
+                                    """),
+                            @ExampleObject(name = "Unknown type", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "Unknown fareType \\"SENIOR\\". Use CHILD, CONCESSION, DISABILITY or INFANT.", "data": null }
+                                    """),
+                            @ExampleObject(name = "More than 4", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "Validation failed", "data": { "fares": "At most 4 fares per category: one of each type." } }
+                                    """)
+                    })),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
+                    description = "Not this event's organizer or a SUPER_ADMIN",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+                            { "code": "403 FORBIDDEN", "message": "Forbidden - insufficient role", "data": null }
+                            """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "No such category",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+                            { "code": "404 NOT_FOUND", "message": "Seat category not found", "data": null }
+                            """)))
+    })
+    public ResponseEntity<ApiResult<CreateCategoryResponseDTO>> setFares(
+            @Parameter(description = "Seat category UUID") @PathVariable UUID id,
+            @Valid @RequestBody com.innbucks.seatservice.dto.FaresRequestDTO request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        String requesterEmail = authentication.getName();
+        boolean isAdmin = hasRole(authentication, "ROLE_SUPER_ADMIN");
+        log.info("PUT /seat-categories/{}/fares fares={} requesterEmail={} isAdmin={}", id,
+                request.getFares() == null ? 0 : request.getFares().size(), requesterEmail, isAdmin);
+        CreateCategoryResponseDTO updated = categoryService.setFares(id, request, organizerUuid(authentication),
+                requesterEmail, isAdmin, httpRequest.getHeader("Authorization"));
+        return ResponseEntity.ok(ApiResult.ok("Fares set", updated));
+    }
+
     /**
      * S2S only: booking-service's hourly tier-ending reminder job. Off the
      * internet (gateway {@code seat-internal-deny}); the GET is permitAll in

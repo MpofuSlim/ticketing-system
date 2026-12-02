@@ -244,4 +244,10 @@ public class EventResponseDTO {
             + "them all. Absent on a one-off event and on every other response.", example = "12")
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long seriesDateCount;
+
+    @Schema(nullable = true, description = "On GET /events/{id} only (TIC-75): who counts as an infant on a lap "
+            + "and as a child for this organizer's Infant and Child fares. The fares themselves are on each "
+            + "seat category (`fares`). Shown to buyers; not checked at booking. Absent on the lists.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private FareAgeLimitsDTO fareAgeLimits;
 }

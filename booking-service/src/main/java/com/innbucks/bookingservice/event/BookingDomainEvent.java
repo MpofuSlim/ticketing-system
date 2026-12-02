@@ -68,7 +68,7 @@ public sealed interface BookingDomainEvent
                     b.getConfirmationNumber(),
                     Instant.now(),
                     b.getEventId(),
-                    b.getItems() == null ? 0 : b.getItems().size());
+                    b.placeCount());
         }
     }
 

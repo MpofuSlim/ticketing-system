@@ -68,6 +68,11 @@ public class GateLookupResponseDTO {
         @Schema(example = "VIP")
         private String categoryName;
 
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        @Schema(example = "Child", nullable = true,
+                description = "The fare the ticket was bought at (TIC-75); absent at the standard fare.")
+        private String fareName;
+
         @Schema(example = "Tendai Ncube", nullable = true,
                 description = "The named attendee, else the purchaser — the person to let in on this ticket.")
         private String holderName;

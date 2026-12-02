@@ -516,20 +516,24 @@ public class TicketDeliveryService {
      * goes through {@link #singleLine}: the map's names are typed by people.
      */
     static String placeCaption(BookingItem item) {
+        // The fare first (TIC-75), e.g. ", Child" or ", Infant on a lap": at
+        // most 40 characters, typed by the organizer, so flattened too.
+        String fare = item.getFareName() == null || item.getFareName().isBlank()
+                ? "" : ", " + singleLine(item.getFareName());
         if (!item.isSeated()) {
-            return "";
+            return fare;
         }
         String place = singleLine(item.placeText());
         String gates = item.gateText() == null ? "" : singleLine(item.gateText());
         String full = ", " + place + (gates.isEmpty() ? "" : ", enter by " + gates);
         if (full.length() <= PLACE_CAPTION_MAX) {
-            return full;
+            return fare + full;
         }
         String placeOnly = ", " + place;
         if (placeOnly.length() <= PLACE_CAPTION_MAX) {
-            return placeOnly;
+            return fare + placeOnly;
         }
-        return ", seat " + singleLine(item.getSeatKey() == null ? item.getSeatingSection() : item.getSeatKey());
+        return fare + ", seat " + singleLine(item.getSeatKey() == null ? item.getSeatingSection() : item.getSeatKey());
     }
 
     /**

@@ -162,6 +162,12 @@ public class BookingController {
     static final String EXAMPLE_ADD_ONS_INVALID = """
             { "code": "400 BAD_REQUEST", "message": "Please check the add-ons you chose.", "data": { "errorCode": "ADD_ONS_INVALID", "addOns": { "seats[1].a1b2c3d4-0e1f-4a2b-8c3d-4e5f6a7b8c01": "This add-on isn't sold with this ticket." } } }
             """;
+    static final String EXAMPLE_FARES_INVALID = """
+            { "code": "400 BAD_REQUEST", "message": "Please check the fares you chose.", "data": { "errorCode": "FARES_INVALID", "fares": { "seats[1].fareType": "This ticket type doesn't offer this fare." } } }
+            """;
+    static final String EXAMPLE_INFANT_NEEDS_ADULT = """
+            { "code": "400 BAD_REQUEST", "message": "Each infant on a lap needs another ticket in the same booking: 2 infants, 1 other ticket.", "data": { "errorCode": "INFANT_NEEDS_ADULT", "infants": 2, "otherTickets": 1 } }
+            """;
     static final String EXAMPLE_ADD_ON_SOLD_OUT = """
             { "code": "409 CONFLICT", "message": "Only 1 \\"Parking pass\\" left. Please choose fewer.", "data": { "errorCode": "ADD_ON_SOLD_OUT", "addOnId": "a1b2c3d4-0e1f-4a2b-8c3d-4e5f6a7b8c01", "remaining": 1 } }
             """;
@@ -245,6 +251,8 @@ public class BookingController {
                             @ExampleObject(name = "Terms not accepted (TERMS_NOT_ACCEPTED)", value = EXAMPLE_TERMS_NOT_ACCEPTED),
                             @ExampleObject(name = "Answers missing or wrong (ANSWERS_INVALID)", value = EXAMPLE_ANSWERS_INVALID),
                             @ExampleObject(name = "An add-on not sold with that ticket, or chosen twice (ADD_ONS_INVALID)", value = EXAMPLE_ADD_ONS_INVALID),
+                            @ExampleObject(name = "A fare the ticket type doesn't offer, or an unknown one (FARES_INVALID)", value = EXAMPLE_FARES_INVALID),
+                            @ExampleObject(name = "More infants on a lap than other tickets (INFANT_NEEDS_ADULT)", value = EXAMPLE_INFANT_NEEDS_ADULT),
                             @ExampleObject(name = "Missing purchaser name (guest)", value = """
                                     { "code": "400 BAD_REQUEST", "message": "Please provide your full name.", "data": null }
                                     """),
