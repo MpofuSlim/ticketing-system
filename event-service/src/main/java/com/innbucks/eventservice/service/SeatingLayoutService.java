@@ -174,7 +174,9 @@ public class SeatingLayoutService {
                 rows.stream().map(SeatingLayout::getLayoutId).toList());
         Map<UUID, String> venueNames = venueNames(rows.stream().map(SeatingLayout::getVenueId)
                 .filter(Objects::nonNull).collect(Collectors.toSet()));
-        return found.map(layout -> toDto(caller, layout, venueNames.get(layout.getVenueId()),
+        // A vehicle layout has no venue (TIC-74): never look a null id up (Map.of() refuses it).
+        return found.map(layout -> toDto(caller, layout,
+                layout.getVenueId() == null ? null : venueNames.get(layout.getVenueId()),
                 byLayout.getOrDefault(layout.getLayoutId(), List.of()), false));
     }
 

@@ -309,6 +309,23 @@ class SeatingLayoutReviewServiceTest {
     }
 
     @Test
+    void queue_withOnlyASharedVehicleLayout_hasNoVenueOrOrganizer_andIsNot500() {
+        SeatingReviewRow bus = new SeatingReviewRow(UUID.randomUUID(), UUID.randomUUID(), 1, 1, 18, 0, 0, 17,
+                LocalDateTime.now(ZoneOffset.UTC), "ops@innbucks.co.zw", "65-seater coach",
+                SeatingLayout.Kind.VEHICLE, null, null);
+        when(versions.findReviewQueue(any())).thenReturn(new PageImpl<>(List.of(bus)));
+
+        Page<ReviewQueueItemDTO> result = service.queue(officer, 0, 20);
+
+        assertThat(result.getContent()).singleElement().satisfies(item -> {
+            assertThat(item.getKind()).isEqualTo(SeatingLayout.Kind.VEHICLE);
+            assertThat(item.getVenueName()).isNull();
+            assertThat(item.getOrganizerName()).isNull();
+            assertThat(item.getShared()).isTrue();
+        });
+    }
+
+    @Test
     void cleanReason_dropsMarkupAndControls_andCaps() {
         assertThat(SeatingLayoutReviewService.cleanReason(null)).isNull();
         assertThat(SeatingLayoutReviewService.cleanReason(" \t ")).isNull();

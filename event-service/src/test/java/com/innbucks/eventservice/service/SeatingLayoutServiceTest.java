@@ -112,6 +112,23 @@ class SeatingLayoutServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void aPageOfOnlyVehicleLayouts_listsWithNoVenue_andIsNot500() {
+        SeatingLayout bus = SeatingLayout.builder().layoutId(UUID.randomUUID()).kind(SeatingLayout.Kind.VEHICLE)
+                .name("Minibus").ownerOrganizerUuid(ORGANIZER).build();
+        when(layouts.findAll(any(org.springframework.data.jpa.domain.Specification.class),
+                any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(bus)));
+
+        var page = service.list(organizer, null, SeatingLayout.Kind.VEHICLE, 0, 20);
+
+        assertThat(page.getContent()).singleElement().satisfies(dto -> {
+            assertThat(dto.getKind()).isEqualTo(SeatingLayout.Kind.VEHICLE);
+            assertThat(dto.getVenueName()).isNull();
+        });
+    }
+
+    @Test
     void aVehicleLayout_withAVenue_orWithAVenueMap_isRefused() {
         Venue shared = venue(null);
         assertThatThrownBy(() -> service.create(organizer, new CreateLayoutRequestDTO(SeatingLayout.Kind.VEHICLE,
