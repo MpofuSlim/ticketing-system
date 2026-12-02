@@ -796,6 +796,7 @@ public class BookingService {
                     .seatingBlockId(seat == null ? null : seat.blockId())
                     .seatingSection(seat == null ? null : seat.sectionCode())
                     .seatKey(seat == null ? null : seat.seatKey())
+                    .seatLabel(seat == null ? null : seat.label())
                     .seatingGates(seat == null || seat.gates() == null ? List.of() : seat.gates())
                     .seatNumber(ticketIndex++)
                     .categoryName(category.getName())

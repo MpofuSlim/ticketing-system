@@ -111,14 +111,14 @@ public class SeatingLayoutReviewService {
     public LayoutVersionDTO submit(SeatingCaller caller, UUID layoutId, int number, long revision) {
         Change change = inWritePhase(() -> {
             SeatingLayout layout = layoutService.changeable(caller, layoutId);
-            SeatingLayoutService.requireVenueKind(layout.getKind());
             SeatingLayoutVersion version = locked(layoutId, number);
             if (version.getStatus() != SeatingLayoutVersion.Status.DRAFT) {
                 throw new ApiProblemException(HttpStatus.CONFLICT, "VERSION_NOT_DRAFT",
                         "Only a draft can be sent for review.", Map.of("status", version.getStatus().name()));
             }
             requireRevision(version, revision);
-            // Checked again: what goes for review must be a valid map today.
+            // Checked again: what goes for review must be a valid map today, and fit the layout's kind.
+            SeatingLayoutService.requireContentFits(layout.getKind(), version.layout());
             SeatingLayoutService.checked(version.layout());
             version.setStatus(SeatingLayoutVersion.Status.SUBMITTED);
             version.setSubmittedAt(now());

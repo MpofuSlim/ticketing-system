@@ -25,20 +25,56 @@ import java.util.UUID;
  * <p>A seat or unit flagged {@code CREW} is never sold, so it is left out of
  * every list of places here and only answered by {@link Row#isCrew} /
  * {@link Unit#crew()}.
+ *
+ * <p>A vehicle (TIC-74) is one {@link SectionType#DECK} section per deck
+ * ({@code L}, and {@code U} on a two-deck vehicle). Its seats are keyed
+ * {@code L:12}, the number as the operator typed it, and know their grid row
+ * and column; two seats are next to each other only in one grid row, in
+ * neighbouring columns.
  */
 public final class SeatingMap {
 
     public static final char SEPARATOR = ':';
     static final String CREW = "CREW";
 
-    public enum SectionType { STANDING, SEATED, UNITS }
+    public enum SectionType { STANDING, SEATED, UNITS, DECK }
+
+    static final String SEAT_CELL = "SEAT";
+    static final String UPPER_DECK = "U";
 
     private final UUID versionId;
     private final Map<String, Section> sections;
+    /** How many decks the vehicle has; 0 on a venue map. */
+    private final int decks;
 
-    private SeatingMap(UUID versionId, Map<String, Section> sections) {
+    private SeatingMap(UUID versionId, Map<String, Section> sections, int decks) {
         this.versionId = versionId;
         this.sections = sections;
+        this.decks = decks;
+    }
+
+    /** A vehicle's map (TIC-74). */
+    public boolean isVehicle() {
+        return decks > 0;
+    }
+
+    /**
+     * Where a ticket sits, as it is printed, on a vehicle (TIC-74): "Seat 12",
+     * or "Upper deck, Seat 12" on a two-deck vehicle; "Any seat" ("Upper deck,
+     * any seat") when sold by count. Null on a venue map, whose tickets print
+     * their place from the key as before.
+     */
+    public String placeLabel(String sectionCode, String placeKey) {
+        if (!isVehicle()) {
+            return null;
+        }
+        String deck = decks > 1 ? (UPPER_DECK.equalsIgnoreCase(sectionCode) ? "Upper deck" : "Lower deck") : null;
+        if (placeKey == null) {
+            return deck == null ? "Any seat" : deck + ", any seat";
+        }
+        String[] parts = placeKey.split(":", -1);
+        String seat = "Seat " + (parts.length == 2 ? parts[1] : placeKey);
+        return deck == null ? seat : deck + ", " + seat;
     }
 
     public UUID versionId() {
@@ -62,6 +98,11 @@ public final class SeatingMap {
         return sectionCode + SEPARATOR + unitCode;
     }
 
+    /** A vehicle seat (TIC-74): {@code L:12}. */
+    public static String deckSeatKey(String deckCode, String number) {
+        return deckCode + SEPARATOR + number;
+    }
+
     static String upper(String s) {
         return s.trim().toUpperCase(Locale.ROOT);
     }
@@ -81,6 +122,15 @@ public final class SeatingMap {
             }
         }
         Map<String, Section> sections = new LinkedHashMap<>();
+        int decks = 0;
+        if (content != null && content.vehicle() != null && content.vehicle().decks() != null) {
+            for (SeatingMapContent.Deck d : content.vehicle().decks()) {
+                if (d != null && d.code() != null) {
+                    sections.put(upper(d.code()), Section.ofDeck(d));
+                    decks++;
+                }
+            }
+        }
         if (content != null && content.sections() != null) {
             for (SeatingMapContent.Section s : content.sections()) {
                 if (s == null || s.code() == null) {
@@ -96,7 +146,7 @@ public final class SeatingMap {
                 sections.put(upper(s.code()), Section.of(s, type, gateNames));
             }
         }
-        return new SeatingMap(versionId, Collections.unmodifiableMap(sections));
+        return new SeatingMap(versionId, Collections.unmodifiableMap(sections), decks);
     }
 
     /** A map this build can't sell on (a section type it does not know). */
@@ -116,8 +166,56 @@ public final class SeatingMap {
         return section == null ? List.of() : section.gates();
     }
 
+    /**
+     * A map section. {@code seats} is a DECK's seats (TIC-74), by upper-cased
+     * number, front to back and left to right; empty on every other section.
+     */
     public record Section(String code, SectionType type, int capacity,
-                          Map<String, Row> rows, Map<String, Unit> units, List<SeatingGateDTO> gates) {
+                          Map<String, Row> rows, Map<String, Unit> units, List<SeatingGateDTO> gates,
+                          Map<String, DeckSeat> seats) {
+
+        public Section(String code, SectionType type, int capacity, Map<String, Row> rows,
+                       Map<String, Unit> units, List<SeatingGateDTO> gates) {
+            this(code, type, capacity, rows, units, gates, Map.of());
+        }
+
+        /** A deck: its seats in grid order. Its capacity is the seats that can be sold (not crew). */
+        static Section ofDeck(SeatingMapContent.Deck d) {
+            List<DeckSeat> seats = new ArrayList<>();
+            if (d.cells() != null) {
+                for (SeatingMapContent.Cell c : d.cells()) {
+                    if (c != null && SEAT_CELL.equals(c.type()) && c.number() != null && c.row() != null
+                            && c.col() != null) {
+                        seats.add(new DeckSeat(c.number(), c.row(), c.col(),
+                                c.flags() != null && c.flags().contains(CREW)));
+                    }
+                }
+            }
+            seats.sort(java.util.Comparator.comparingInt(DeckSeat::row).thenComparingInt(DeckSeat::col));
+            Map<String, DeckSeat> byNumber = new LinkedHashMap<>();
+            for (DeckSeat seat : seats) {
+                byNumber.putIfAbsent(upper(seat.number()), seat);
+            }
+            int sellable = (int) byNumber.values().stream().filter(seat -> !seat.crew()).count();
+            return new Section(d.code(), SectionType.DECK, sellable, Map.of(), Map.of(), List.of(),
+                    Collections.unmodifiableMap(byNumber));
+        }
+
+        /** A deck's seat by its number, in any letter case; null when none. */
+        public DeckSeat deckSeat(String number) {
+            return number == null ? null : seats.get(upper(number));
+        }
+
+        /** Every seat key a deck sells (crew left out), in grid order. */
+        public List<String> sellableDeckKeys() {
+            List<String> keys = new ArrayList<>();
+            for (DeckSeat seat : seats.values()) {
+                if (!seat.crew()) {
+                    keys.add(deckSeatKey(code, seat.number()));
+                }
+            }
+            return keys;
+        }
 
         static Section of(SeatingMapContent.Section s, SectionType type, Map<String, String> gateNames) {
             Map<String, Row> rows = new LinkedHashMap<>();
@@ -253,4 +351,7 @@ public final class SeatingMap {
     }
 
     public record Unit(String code, int capacity, boolean crew) { }
+
+    /** A vehicle seat (TIC-74): its number as typed, and its place in the deck's grid. */
+    public record DeckSeat(String number, int row, int col, boolean crew) { }
 }

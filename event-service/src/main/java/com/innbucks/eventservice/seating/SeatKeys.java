@@ -21,6 +21,9 @@ import java.util.function.Consumer;
  * a seat by this key, and an approved version never changes, so a key printed
  * on a ticket always means the same seat.
  *
+ * <p>A vehicle seat (TIC-74) is {@code <deck>:<number>} ({@code L:12}), the
+ * number exactly as the operator typed it.
+ *
  * <p>Codes are unique case-insensitively ({@link LayoutValidator}), so two keys
  * never differ only in letter case.
  */
@@ -37,6 +40,11 @@ public final class SeatKeys {
 
     public static String unit(String sectionCode, String unitCode) {
         return sectionCode + SEPARATOR + unitCode;
+    }
+
+    /** A vehicle seat (TIC-74): {@code L:12}. */
+    public static String vehicleSeat(String deckCode, String number) {
+        return deckCode + SEPARATOR + number;
     }
 
     /**
@@ -58,6 +66,15 @@ public final class SeatKeys {
 
     /** Every seat and unit key of a valid layout, section by section. */
     public static void forEach(LayoutContent content, Consumer<String> keys) {
+        if (content.vehicle() != null && content.vehicle().decks() != null) {
+            for (LayoutContent.Deck deck : content.vehicle().decks()) {
+                for (LayoutContent.Cell cell : deck.cells()) {
+                    if (cell.type() == LayoutContent.CellType.SEAT) {
+                        keys.accept(vehicleSeat(deck.code(), cell.number()));
+                    }
+                }
+            }
+        }
         if (content.sections() == null) {
             return;
         }

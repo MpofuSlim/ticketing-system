@@ -26,6 +26,6 @@ public class CopyLayoutRequestDTO {
     private String name;
 
     @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED,
-            description = "Defaults to the source layout's venue.")
+            description = "Defaults to the source layout's venue. Must be left out when copying a VEHICLE layout.")
     private UUID venueId;
 }

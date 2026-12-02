@@ -13,7 +13,10 @@ import com.innbucks.eventservice.seating.LayoutContent.Unit;
 import java.util.List;
 import java.util.Map;
 
-/** A small valid venue: a seated stand, a standing terrace and a row of hospitality tables. */
+/**
+ * A small valid venue: a seated stand, a standing terrace and a row of hospitality tables.
+ * And a small valid bus ({@link #bus()}).
+ */
 public final class LayoutFixtures {
 
     private LayoutFixtures() {
@@ -30,6 +33,37 @@ public final class LayoutFixtures {
     public static Section seated(String code, int capacity, List<Row> rows) {
         return new Section(code, "Stand " + code, SectionType.SEATED, square(), capacity, List.of("G1"),
                 null, rows, null);
+    }
+
+    public static LayoutContent.Cell seat(int row, int col, String number, SeatFlag... flags) {
+        return new LayoutContent.Cell(row, col, LayoutContent.CellType.SEAT, number,
+                flags.length == 0 ? null : List.of(flags));
+    }
+
+    public static LayoutContent.Cell cell(int row, int col, LayoutContent.CellType type) {
+        return new LayoutContent.Cell(row, col, type, null, null);
+    }
+
+    /**
+     * A one-deck minibus, 2+2 with an aisle in column 3: row 1 the driver and the
+     * door, rows 2 and 3 seats 1 to 8, seat 1 priority, seat 8 a crew seat.
+     */
+    public static LayoutContent bus() {
+        return new LayoutContent(1, null, null, new LayoutContent.Vehicle(LayoutContent.VehicleType.MINIBUS,
+                List.of(new LayoutContent.Deck("L", "Lower deck", 3, 5, List.of(
+                        cell(1, 1, LayoutContent.CellType.DRIVER),
+                        cell(1, 5, LayoutContent.CellType.DOOR),
+                        seat(2, 1, "1", SeatFlag.PRIORITY), seat(2, 2, "2"), seat(2, 4, "3"), seat(2, 5, "4"),
+                        seat(3, 1, "5"), seat(3, 2, "6"), seat(3, 4, "7"), seat(3, 5, "8", SeatFlag.CREW))))));
+    }
+
+    /** Two decks: the lower deck with seats 1 and 2 and the stairs, the upper deck with seats 3A and 4. */
+    public static LayoutContent doubleDecker() {
+        return new LayoutContent(1, null, null, new LayoutContent.Vehicle(LayoutContent.VehicleType.BUS,
+                List.of(new LayoutContent.Deck("L", null, 2, 2, List.of(
+                                cell(1, 1, LayoutContent.CellType.STAIRS), seat(2, 1, "1"), seat(2, 2, "2"))),
+                        new LayoutContent.Deck("U", "Upper deck", 1, 2, List.of(
+                                seat(1, 1, "3A"), seat(1, 2, "4"))))));
     }
 
     public static LayoutContent stadium() {

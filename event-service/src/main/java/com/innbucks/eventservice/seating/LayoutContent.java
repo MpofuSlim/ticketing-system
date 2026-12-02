@@ -17,6 +17,10 @@ import java.util.Map;
  * split by aisles ({@code aisleAfter}), and a section may name the stand it is
  * in ({@code group}); neither changes a seat's key (TIC-132).
  *
+ * <p>A VEHICLE layout (TIC-74) holds a {@link Vehicle} instead: one or two
+ * decks, each a grid of cells. It has no gates and no sections, and a venue
+ * layout has no vehicle.
+ *
  * <p>Records hold exactly what the client sent; {@link LayoutValidator} decides
  * whether it is a layout. Unknown properties are refused by the codec, so a
  * misspelt field is an error rather than silently dropped.
@@ -25,10 +29,44 @@ import java.util.Map;
 public record LayoutContent(
         Integer schemaVersion,
         List<Gate> gates,
-        List<Section> sections) {
+        List<Section> sections,
+        // VEHICLE layouts only (TIC-74).
+        Vehicle vehicle) {
 
     /** The document shape this build writes. */
     public static final int SCHEMA_VERSION = 1;
+
+    /** A venue layout (the shape before TIC-74). */
+    public LayoutContent(Integer schemaVersion, List<Gate> gates, List<Section> sections) {
+        this(schemaVersion, gates, sections, null);
+    }
+
+    /** What the vehicle is called; a label only. */
+    public enum VehicleType { BUS, MINIBUS, COACH }
+
+    /** What fills a grid cell. Only a SEAT is sold; a cell not listed is the aisle. */
+    public enum CellType { SEAT, DRIVER, DOOR, STAIRS, TOILET, LUGGAGE }
+
+    /**
+     * A vehicle's seats (TIC-74): one deck ({@code L}) or two ({@code L} and
+     * {@code U}). Seat numbers run through the whole vehicle.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Vehicle(VehicleType type, List<Deck> decks) { }
+
+    /**
+     * One deck: a grid of {@code rows} by {@code columns}. Row 1 is the front,
+     * column 1 the driver's side.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Deck(String code, String name, Integer rows, Integer columns, List<Cell> cells) { }
+
+    /**
+     * A grid cell. {@code number} is the seat number the operator typed, printed
+     * on the ticket exactly so; {@code number} and {@code flags} are for a SEAT only.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Cell(Integer row, Integer col, CellType type, String number, List<SeatFlag> flags) { }
 
     public enum SectionType {
         /** A capacity, no seats: a terrace, a dance floor, a field. */

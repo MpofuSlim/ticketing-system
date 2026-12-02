@@ -110,9 +110,17 @@ final class SeatAllocator {
         private int free;
         private final List<List<String>> rows;
         private final Set<String> taken;
+        /** A vehicle deck's seats' grid places (TIC-74), key to {row, column}; empty elsewhere. */
+        private final Map<String, int[]> grid;
 
         private Stock(UUID blockId, UUID categoryId, String sectionCode, boolean count, int free,
                       List<List<String>> rows, Set<String> taken) {
+            this(blockId, categoryId, sectionCode, count, free, rows, taken, Map.of());
+        }
+
+        private Stock(UUID blockId, UUID categoryId, String sectionCode, boolean count, int free,
+                      List<List<String>> rows, Set<String> taken, Map<String, int[]> grid) {
+            this.grid = grid;
             this.blockId = blockId;
             this.categoryId = categoryId;
             this.sectionCode = sectionCode;
@@ -128,6 +136,12 @@ final class SeatAllocator {
 
         static Stock seats(UUID blockId, UUID categoryId, String sectionCode, List<List<String>> rows,
                            Set<String> taken) {
+            return seats(blockId, categoryId, sectionCode, rows, taken, Map.of());
+        }
+
+        /** A vehicle deck's block (TIC-74): {@code grid} gives each seat's row and column, for nearby seats. */
+        static Stock seats(UUID blockId, UUID categoryId, String sectionCode, List<List<String>> rows,
+                           Set<String> taken, Map<String, int[]> grid) {
             int free = 0;
             for (List<String> row : rows) {
                 for (String key : row) {
@@ -136,7 +150,7 @@ final class SeatAllocator {
                     }
                 }
             }
-            return new Stock(blockId, categoryId, sectionCode, false, free, rows, new HashSet<>(taken));
+            return new Stock(blockId, categoryId, sectionCode, false, free, rows, new HashSet<>(taken), grid);
         }
 
         int free() {
@@ -308,13 +322,22 @@ final class SeatAllocator {
                 for (int i = 0; i < row.size(); i++) {
                     String k = row.get(i);
                     String[] parts = k.split(":", -1);
-                    String rowLabel = parts.length == 3 ? parts[1] : "";
-                    int rowIndex = rowOrder.indexOf(rowLabel);
-                    if (rowIndex < 0) {
-                        rowOrder.add(rowLabel);
-                        rowIndex = rowOrder.size() - 1;
+                    int[] place = s.grid.get(k);
+                    int rowIndex;
+                    int position;
+                    if (place != null) {
+                        // A vehicle seat: its grid row, then its column (TIC-74).
+                        rowIndex = place[0];
+                        position = place[1];
+                    } else {
+                        String rowLabel = parts.length == 3 ? parts[1] : "";
+                        rowIndex = rowOrder.indexOf(rowLabel);
+                        if (rowIndex < 0) {
+                            rowOrder.add(rowLabel);
+                            rowIndex = rowOrder.size() - 1;
+                        }
+                        position = parts.length == 3 ? number(parts[2], i) : i;
                     }
-                    int position = parts.length == 3 ? number(parts[2], i) : i;
                     if (k.equals(key)) {
                         targetRow = rowIndex;
                         targetRun = run;

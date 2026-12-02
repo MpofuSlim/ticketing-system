@@ -165,6 +165,14 @@ public class BookingItem {
     private String seatKey;
 
     /**
+     * Where a ticket sold on a vehicle's plan sits, as printed: "Seat 12",
+     * "Upper deck, Seat 12" (V45, TIC-74). Written once at the sale; null on
+     * every other ticket, which prints its place from the key.
+     */
+    @Column(name = "seat_label", length = 80, updatable = false)
+    private String seatLabel;
+
+    /**
      * The gates that serve this seated ticket's section (V42, TIC-43), as the
      * approved map named them at the sale. Empty when the map names none, and
      * on every category ticket. Written once: a ticket keeps saying what it
@@ -195,13 +203,16 @@ public class BookingItem {
     /**
      * Where the ticket sits, as a ticket page or email prints it: "Section N1,
      * Row A, Seat 12", "Section VIP, T4" (a unit), or "Section N1" (sold by
-     * count). A category ticket keeps the line it always had ("Row GA, Seat 1"),
+     * count); a vehicle ticket prints the label kept at the sale ("Seat 12"). A category ticket keeps the line it always had ("Row GA, Seat 1"),
      * and null when it has neither. {@link #seatNumber} stays the ticket's
      * place in the request on every ticket (numbering sorts by it); the seat's
      * own number is in {@link #seatKey}.
      */
     public String placeText() {
         if (isSeated()) {
+            if (seatLabel != null && !seatLabel.isBlank()) {
+                return seatLabel;
+            }
             if (seatKey == null) {
                 return "Section " + seatingSection;
             }
