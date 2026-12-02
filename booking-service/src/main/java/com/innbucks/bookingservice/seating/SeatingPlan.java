@@ -13,6 +13,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -85,4 +86,14 @@ public class SeatingPlan {
     @Column(name = "category_colours")
     @Builder.Default
     private Map<UUID, String> categoryColours = Map.of();
+
+    /**
+     * The event's own features on its map (TIC-141, V48): this show's stage,
+     * screens and the like, drawn with the layout's own. Display only; empty
+     * when none.
+     */
+    @Convert(converter = com.innbucks.bookingservice.entity.PlanFeaturesConverter.class)
+    @Column(name = "features")
+    @Builder.Default
+    private List<PlanFeature> features = List.of();
 }

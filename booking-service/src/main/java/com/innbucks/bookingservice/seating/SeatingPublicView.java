@@ -102,7 +102,10 @@ public class SeatingPublicView {
             @Schema(description = "A colour per ticket type (category id to #rrggbb), as the organizer set them "
                     + "(TIC-133). Empty when none are set: fall back to your own palette.",
                     example = "{\"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11\":\"#3b82f6\"}")
-            Map<UUID, String> categoryColours) {
+            Map<UUID, String> categoryColours,
+            @Schema(description = "This event's own features (TIC-141): its stage, screens and the like, drawn "
+                    + "with the map's own features (which are on the map at mapPath). Empty when none.")
+            List<PlanFeature> features) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -118,7 +121,12 @@ public class SeatingPublicView {
             String sellMode,
             @Schema(description = "ROWS: the row labels; SEATS: the seat keys; UNITS: the unit codes. "
                     + "Absent for SECTION (the whole section).")
-            List<String> places) {
+            List<String> places,
+            @Schema(description = "A standing zone's name (TIC-141), e.g. \"Golden Circle\"; absent when none.")
+            String zoneName,
+            @Schema(description = "A standing zone's outline, inside its section (TIC-141); absent when none. "
+                    + "Draw it over the section.")
+            List<SeatingMapContent.Point> zoneShape) {
     }
 
     @Schema(name = "SeatingAvailability", description = "Per block: a level, the current price and the taken seats.")
@@ -162,11 +170,12 @@ public class SeatingPublicView {
             CategoryLookupDTO type = types.get(b.getCategoryId());
             out.add(new PublicBlock(b.getId(), b.getCategoryId(), type == null ? null : type.getName(),
                     b.getSectionCode(), b.getKind().name(), b.getSellMode().name(),
-                    b.getPlaces() == null ? null : List.copyOf(b.getPlaces())));
+                    b.getPlaces() == null ? null : List.copyOf(b.getPlaces()), b.getZoneName(), b.getZoneShape()));
         }
         return new PublicPlan(eventId, plan.getLayoutVersionId(),
                 "/seating-layouts/approved/" + plan.getLayoutVersionId(), window.getStatus(), out,
-                plan.getCategoryColours() == null ? Map.of() : plan.getCategoryColours());
+                plan.getCategoryColours() == null ? Map.of() : plan.getCategoryColours(),
+                plan.getFeatures() == null ? List.of() : plan.getFeatures());
     }
 
     public Availability availability(UUID eventId) {

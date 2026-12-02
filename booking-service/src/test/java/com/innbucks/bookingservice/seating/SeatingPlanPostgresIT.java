@@ -375,6 +375,66 @@ class SeatingPlanPostgresIT extends BookingStockPostgresTestBase {
     }
 
     @Test
+    void featuresAndZones_areSavedReadBackKeptAndCopiedToADate() throws Exception {
+        String body = """
+                {"layoutVersionId":"%s","blocks":[
+                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":200,"zoneName":"Golden Circle",
+                   "zoneShape":[{"x":0.3,"y":0.1},{"x":0.7,"y":0.1},{"x":0.7,"y":0.25},{"x":0.3,"y":0.25}]},
+                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":300,"zoneName":"General Floor"}],
+                 "features":[{"type":"stage","name":"Main stage",
+                   "shape":[{"x":0.4,"y":0.02},{"x":0.6,"y":0.02},{"x":0.6,"y":0.08}]}]}
+                """.formatted(SeatingMaps.VERSION, vip, floor);
+        mvc.perform(put("/seating-plans/events/" + eventId).header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.features[0].type").value("STAGE"))
+                .andExpect(jsonPath("$.data.features[0].at").doesNotExist())
+                .andExpect(jsonPath("$.data.blocks[0].zoneName").value("Golden Circle"))
+                .andExpect(jsonPath("$.data.blocks[0].zoneShape[2].x").value(0.7))
+                .andExpect(jsonPath("$.data.blocks[1].zoneName").value("General Floor"))
+                .andExpect(jsonPath("$.data.blocks[1].zoneShape").doesNotExist());
+        assertThat(jdbc.queryForObject("SELECT zone_name FROM seating_plan_blocks b JOIN seating_plans p "
+                + "ON p.id = b.plan_id WHERE p.event_id = ? AND b.position = 0", String.class, eventId))
+                .isEqualTo("Golden Circle");
+
+        // Left out: the plan keeps its features. Blocks are sent whole, so a block without a zone has none.
+        mvc.perform(put("/seating-plans/events/" + eventId).header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"revision":0,"layoutVersionId":"%s","blocks":[
+                                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":500}]}
+                                """.formatted(SeatingMaps.VERSION, floor)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.features[0].name").value("Main stage"))
+                .andExpect(jsonPath("$.data.blocks[0].zoneName").doesNotExist());
+
+        save(1L, new PlanRequest(SeatingMaps.VERSION, List.of(new PlanRequest.Block(null, floor,
+                PlanBlockKind.SECTION, "F", null, null, null, 500, null, "Pit",
+                List.of(new SeatingMapContent.Point(0.2, 0.2), new SeatingMapContent.Point(0.5, 0.2),
+                        new SeatingMapContent.Point(0.5, 0.4)))), null, null));
+        UUID dateFloor = UUID.randomUUID();
+        assertThat(service.copyFromTemplate(eventId, dateId, Map.of(floor, dateFloor), "series-generator"))
+                .isEqualTo(SeatingPlanService.CopyOutcome.COPIED);
+        SeatingPlanService.PlanView copy = service.find(dateId).orElseThrow();
+        assertThat(copy.plan().getFeatures()).extracting(PlanFeature::type).containsExactly("STAGE");
+        assertThat(copy.blocks().get(0).getZoneName()).isEqualTo("Pit");
+        assertThat(copy.blocks().get(0).getZoneShape()).hasSize(3);
+
+        mvc.perform(post("/seating-plans/events/" + eventId + "/check")
+                        .header("Authorization", organizerBearer(organizer))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"layoutVersionId":"%s","blocks":[
+                                  {"categoryId":"%s","kind":"SECTION","sectionCode":"F","capacity":300,
+                                   "zoneShape":[{"x":0.5,"y":0.4},{"x":0.95,"y":0.4},{"x":0.95,"y":0.6}]}],
+                                 "features":[{"type":"HELIPAD","shape":[{"x":0.1,"y":0.1},{"x":0.2,"y":0.1},
+                                   {"x":0.2,"y":0.2}]}]}
+                                """.formatted(SeatingMaps.VERSION, floor)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.blocks['blocks[0].zoneShape']")
+                        .value("The zone must lie inside section F."))
+                .andExpect(jsonPath("$.data.blocks['features[0].type']").exists());
+    }
+
+    @Test
     void theOrganizer_savesAndReadsThePlan_andAnotherOrganizerSeesNothing() throws Exception {
         String body = """
                 {"layoutVersionId":"%s","blocks":[

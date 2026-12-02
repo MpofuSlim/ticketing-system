@@ -216,6 +216,7 @@ public class SeatingPlanService {
                     .revision(0)
                     .ownEdits(ownEdit)
                     .categoryColours(checked.categoryColours() == null ? Map.of() : checked.categoryColours())
+                    .features(checked.features() == null ? List.of() : checked.features())
                     .createdAt(now).createdBy(actor)
                     .updatedAt(now).updatedBy(actor)
                     .build());
@@ -309,6 +310,8 @@ public class SeatingPlanService {
             block.setPlaces(b.places());
             block.setCapacity(b.countBlock() ? b.capacity() : null);
             block.setPlaceCount(b.placeCount());
+            block.setZoneName(b.zoneName());
+            block.setZoneShape(b.zoneShape());
             if (wasCount && b.countBlock()) {
                 countStock.resize(block.getId(), b.capacity());
             } else if (wasCount) {
@@ -324,6 +327,10 @@ public class SeatingPlanService {
         // Colours sent replace the plan's; none sent keeps them, less any ticket type the plan no longer sells.
         plan.setCategoryColours(keepSold(checked.categoryColours() != null ? checked.categoryColours()
                 : plan.getCategoryColours(), checked.placesByCategory().keySet()));
+        // Features sent replace the plan's (TIC-141); none sent keeps them.
+        if (checked.features() != null) {
+            plan.setFeatures(checked.features());
+        }
         plan.setRevision(plan.getRevision() + 1);
         plan.setOwnEdits(plan.isOwnEdits() || ownEdit);
         plan.setUpdatedAt(now);
@@ -535,6 +542,8 @@ public class SeatingPlanService {
                     .places(b.getPlaces())
                     .capacity(b.getCapacity())
                     .placeCount(b.getPlaceCount())
+                    .zoneName(b.getZoneName())
+                    .zoneShape(b.getZoneShape())
                     .build());
         }
         SeatingPlan plan;
@@ -547,6 +556,7 @@ public class SeatingPlanService {
                     .revision(0)
                     .copiedFromEventId(templateEventId)
                     .categoryColours(mapColours(template.get().getCategoryColours(), mapping))
+                    .features(template.get().getFeatures() == null ? List.of() : template.get().getFeatures())
                     .createdAt(now).createdBy(actor)
                     .updatedAt(now).updatedBy(actor)
                     .build());
@@ -569,6 +579,7 @@ public class SeatingPlanService {
             plan.setLayoutVersionId(template.get().getLayoutVersionId());
             plan.setCopiedFromEventId(templateEventId);
             plan.setCategoryColours(mapColours(template.get().getCategoryColours(), mapping));
+            plan.setFeatures(template.get().getFeatures() == null ? List.of() : template.get().getFeatures());
             if (template.get().getStatus() == SeatingPlanStatus.PUBLISHED
                     && plan.getStatus() != SeatingPlanStatus.PUBLISHED) {
                 markPublished(plan, actor);
@@ -675,6 +686,8 @@ public class SeatingPlanService {
                     .places(draft.getPlaces())
                     .capacity(draft.getCapacity())
                     .placeCount(draft.getPlaceCount())
+                    .zoneName(draft.getZoneName())
+                    .zoneShape(draft.getZoneShape())
                     .build());
         }
         if (written.isEmpty()) {
@@ -699,6 +712,8 @@ public class SeatingPlanService {
                 .places(b.places())
                 .capacity(b.countBlock() ? b.capacity() : null)
                 .placeCount(b.placeCount())
+                .zoneName(b.zoneName())
+                .zoneShape(b.zoneShape())
                 .build();
     }
 

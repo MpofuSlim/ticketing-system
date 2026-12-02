@@ -5240,6 +5240,57 @@ that sells, counts or prices reads it.
 - **Deploy:** booking-service alone; V44 is one nullable column. Rollback is
   clean (the previous image ignores the column).
 
+## An event's own features and standing zones on its plan (booking-service V48, TIC-141)
+
+**An event's seating plan may draw its own `features` (this show's stage, its
+screens, a bar in the field) and name and outline ZONES inside an approved
+standing section ("Golden Circle" in front of the stage, "General Floor"
+behind it).** Asked for by the Foundry portal ("Inside the venue", 2026-12-02):
+a concert's stage moves between shows at one venue, decided the week of the
+show, and a new layout plus review for every stage position doesn't work.
+Display only: nothing that sells, counts or prices reads either.
+
+- **No new sellable sections per event (owner decision, 2026-12-02).** The
+  portal asked for `extraSections`; they would sell standing capacity nobody
+  approved for the venue. A zone SUBDIVIDES a reviewed standing section
+  instead: it is a count block (`zoneName`, `zoneShape`), and the count blocks
+  on one standing section still add up to no more than its approved capacity
+  (the existing rule). So every place sold is inside approved capacity. Don't
+  add a sellable shape that is not on the approved map.
+- **Features** (`seating_plans.features`, a JSON array in TEXT,
+  `PlanFeaturesConverter`) follow event-service's layout feature rules
+  (`LayoutValidator.features`, TIC-138), copied into `SeatingPlanValidator`
+  because the services share no code: the same 20 types (`PlanFeature.TYPES`,
+  **change both lists together**), LABEL = name + `at`, every other type a
+  `shape` (3 to 200 points) with an optional name, at most 200. Types are
+  stored upper case and `above: false` as absent. **Left out on a save, the plan
+  keeps its features; `[]` removes them** (as `categoryColours`). They are the
+  EVENT's, kept apart from the layout's own (which stay on the approved map at
+  `mapPath`): clients draw the layout's, then the plan's, then sections and
+  zones, then anything `above`.
+- **Zones** (`seating_plan_blocks.zone_name` VARCHAR(100), `zone_shape` TEXT):
+  only on a block of a STANDING section (any other is 400 "Only a block on a
+  standing section has a zone."). `zoneName` 1 to 100 characters; `zoneShape`
+  3 to 200 points that lie INSIDE the section's outline (`PlanGeometry.inside`:
+  every corner inside or on the edge, and no edge properly crossing the
+  outline, so a zone can't cut across the notch of an L-shaped section). A
+  section the map gives no outline can't take a zone shape. booking-service
+  reads each section's `shape` from the approved map for this
+  (`SeatingMap.outlineOf`); nothing else uses it.
+- **Blocks are sent whole on every save**, so a block sent without its zone
+  loses it. A zone may change on a block with places taken (display only).
+- **Where they show:** the plan read (`features`, and `zoneName` / `zoneShape`
+  on each block, NON_NULL) and the public `/seating-plans/events/{id}/public`
+  (same). Series: the copy and apply-to-dates carry both (zones need no
+  mapping; features are the template's).
+- **No review:** the zones sit inside a reviewed section and sell nothing the
+  plan did not already sell; the features are drawn only.
+- **Deploy:** booking-service alone, after TIC-138 (so the portal offers the
+  same types on the layout and the plan). V48 is three nullable columns.
+  Rollback is clean: the previous image ignores them.
+- Pinned by `SeatingPlanZonesAndFeaturesTest`, `PlanGeometryTest` and
+  `SeatingPlanPostgresIT.featuresAndZones_areSavedReadBackKeptAndCopiedToADate`.
+
 ## Vehicle layouts: a bus's seat grid (event-service, booking-service V45, TIC-74)
 
 **A layout of `kind: VEHICLE` is a bus (or minibus, or coach) drawn as a seat

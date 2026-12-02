@@ -65,6 +65,15 @@ public class SeatingPlanBlock {
     @Column(name = "place_count", nullable = false)
     private int placeCount;
 
+    /** A standing zone's name (TIC-141, V48), e.g. "Golden Circle"; null when none. Display only. */
+    @Column(name = "zone_name", length = 100)
+    private String zoneName;
+
+    /** A standing zone's outline, inside its section (TIC-141, V48); null when none. Display only. */
+    @Convert(converter = com.innbucks.bookingservice.entity.ZoneShapeConverter.class)
+    @Column(name = "zone_shape", columnDefinition = "TEXT")
+    private List<SeatingMapContent.Point> zoneShape;
+
     public boolean isCountBlock() {
         return sellMode == SellMode.BY_COUNT;
     }

@@ -32,10 +32,20 @@ public final class SeatingPlanDtos {
             @Schema(description = "Conditional: required for UNITS, and only for UNITS. Unit codes.",
                     example = "[\"T1\"]") List<String> units,
             @Schema(description = "Optional, standing sections only: places this block sells. Left out: the whole "
-                    + "section.", example = "300") Integer capacity) {
+                    + "section.", example = "300") Integer capacity,
+            @Schema(description = "Optional, standing sections only (TIC-141): the zone's name, 1 to 100 "
+                    + "characters.", example = "Golden Circle") String zoneName,
+            @Schema(description = "Optional, standing sections only (TIC-141): the zone's outline, 3 to 200 points "
+                    + "from 0 to 1, inside the section's outline.") List<SeatingMapContent.Point> zoneShape) {
+
+        public BlockRequest(UUID id, UUID categoryId, PlanBlockKind kind, SellMode sellMode, String sectionCode,
+                            List<String> rows, List<String> seats, List<String> units, Integer capacity) {
+            this(id, categoryId, kind, sellMode, sectionCode, rows, seats, units, capacity, null, null);
+        }
 
         PlanRequest.Block toBlock() {
-            return new PlanRequest.Block(id, categoryId, kind, sectionCode, rows, seats, units, capacity, sellMode);
+            return new PlanRequest.Block(id, categoryId, kind, sectionCode, rows, seats, units, capacity, sellMode,
+                    zoneName, zoneShape);
         }
     }
 
@@ -49,15 +59,22 @@ public final class SeatingPlanDtos {
             @Schema(description = "Optional. A colour per ticket type on the plan: category id to #rrggbb "
                     + "(TIC-133). Left out, the plan keeps its colours; {} removes them all.",
                     example = "{\"8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11\":\"#3b82f6\"}")
-            Map<UUID, String> categoryColours) {
+            Map<UUID, String> categoryColours,
+            @Schema(description = "Optional (TIC-141): this event's own features, e.g. its stage. Left out, the "
+                    + "plan keeps its features; [] removes them all.") List<PlanFeature> features) {
 
         public PlanBody(Long revision, UUID layoutVersionId, List<BlockRequest> blocks) {
-            this(revision, layoutVersionId, blocks, null);
+            this(revision, layoutVersionId, blocks, null, null);
+        }
+
+        public PlanBody(Long revision, UUID layoutVersionId, List<BlockRequest> blocks,
+                        Map<UUID, String> categoryColours) {
+            this(revision, layoutVersionId, blocks, categoryColours, null);
         }
 
         PlanRequest toRequest() {
             return new PlanRequest(layoutVersionId, blocks == null ? null
-                    : blocks.stream().map(b -> b == null ? null : b.toBlock()).toList(), categoryColours);
+                    : blocks.stream().map(b -> b == null ? null : b.toBlock()).toList(), categoryColours, features);
         }
     }
 
@@ -67,7 +84,11 @@ public final class SeatingPlanDtos {
                             String sectionCode, List<String> rows, List<String> seats, List<String> units,
                             Integer capacity,
                             @Schema(description = "How many places it sells.") int placeCount,
-                            @Schema(description = "How many are held, sold or kept off sale.") long placesTaken) {
+                            @Schema(description = "How many are held, sold or kept off sale.") long placesTaken,
+                            @Schema(description = "A standing zone's name (TIC-141); absent when none.")
+                            String zoneName,
+                            @Schema(description = "A standing zone's outline (TIC-141); absent when none.")
+                            List<SeatingMapContent.Point> zoneShape) {
 
         static BlockView of(SeatingPlanBlock b, long taken) {
             List<String> places = b.getPlaces();
@@ -76,7 +97,7 @@ public final class SeatingPlanDtos {
                     b.getKind() == PlanBlockKind.ROWS ? places : null,
                     b.getKind() == PlanBlockKind.SEATS ? places : null,
                     b.getKind() == PlanBlockKind.UNITS ? places : null,
-                    b.getCapacity(), b.getPlaceCount(), taken);
+                    b.getCapacity(), b.getPlaceCount(), taken, b.getZoneName(), b.getZoneShape());
         }
     }
 
@@ -93,7 +114,9 @@ public final class SeatingPlanDtos {
                            @Schema(description = "The series template it was copied from.") UUID copiedFromEventId,
                            int totalPlaces, LocalDateTime updatedAt, String updatedBy, List<BlockView> blocks,
                            @Schema(description = "A colour per ticket type: category id to #rrggbb (TIC-133). "
-                                   + "Empty when none are set.") Map<UUID, String> categoryColours) {
+                                   + "Empty when none are set.") Map<UUID, String> categoryColours,
+                           @Schema(description = "This event's own features (TIC-141). Empty when none.")
+                           List<PlanFeature> features) {
 
         static PlanView of(SeatingPlanService.PlanView view, boolean staff) {
             SeatingPlan p = view.plan();
@@ -103,7 +126,8 @@ public final class SeatingPlanDtos {
                     staff ? p.getUpdatedBy() : null,
                     view.blocks().stream()
                             .map(b -> BlockView.of(b, view.takenByBlock().getOrDefault(b.getId(), 0L))).toList(),
-                    p.getCategoryColours() == null ? Map.of() : p.getCategoryColours());
+                    p.getCategoryColours() == null ? Map.of() : p.getCategoryColours(),
+                    p.getFeatures() == null ? List.of() : p.getFeatures());
         }
     }
 

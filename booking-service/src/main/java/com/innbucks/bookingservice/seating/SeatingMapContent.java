@@ -48,17 +48,28 @@ public record SeatingMapContent(Integer schemaVersion, List<Gate> gates, List<Se
     public record Section(String code, String name, String type, Integer capacity,
                           List<Row> rows, List<Unit> units, List<String> gates,
                           // The stand (TIC-132) and the tier (TIC-139): labels, printed on the ticket.
-                          String group, String level) {
+                          String group, String level,
+                          // The outline on the map (TIC-141: a standing zone must lie inside it).
+                          List<Point> shape) {
 
         public Section(String code, String name, String type, Integer capacity, List<Row> rows, List<Unit> units) {
-            this(code, name, type, capacity, rows, units, null, null, null);
+            this(code, name, type, capacity, rows, units, null, null, null, null);
         }
 
         public Section(String code, String name, String type, Integer capacity, List<Row> rows, List<Unit> units,
                        List<String> gates) {
-            this(code, name, type, capacity, rows, units, gates, null, null);
+            this(code, name, type, capacity, rows, units, gates, null, null, null);
+        }
+
+        public Section(String code, String name, String type, Integer capacity, List<Row> rows, List<Unit> units,
+                       List<String> gates, String group, String level) {
+            this(code, name, type, capacity, rows, units, gates, group, level, null);
         }
     }
+
+    /** A point on the map: fractions of the image, 0 to 1 from the top left. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Point(Double x, Double y) { }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Row(String label, Integer seatFrom, Integer seatTo, String numbering,
