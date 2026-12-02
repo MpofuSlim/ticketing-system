@@ -190,9 +190,11 @@ the rules are below.
 8. **After the merge.**
    - **Check every run on the merge commit:**
      `gh api "repos/MpofuSlim/ticketing-system/actions/runs?head_sha=<merge sha>"`.
-   - **Green:** give Tawanda the deploy commands at once, without being asked
-     (owner rule, 2026-12-02, every repo), and move a Task or Story to Done. A
-     Bug waits for Tawanda's staging test.
+   - **Green:** deploy to STAGING yourself at once, with no need for Tawanda
+     (owner rule, 2026-12-02: "run it on staging from now on...no need for my
+     intervention"), then tell Tawanda what was deployed, the rollback pin and
+     the checks; give Tawanda the PRODUCTION commands to run. Move a Task or
+     Story to Done. A Bug waits for Tawanda's staging test.
    - **Red:** fix forward in a new PR.
      - A red image scan on a new OS CVE is fixed by raising that package's
        minimum version in the Dockerfile, with the CVE named in the comment above
@@ -212,8 +214,13 @@ the rules are below.
    A change with no client surface needs no guide; say so. A Markdown file
    Tawanda asks for directly (a process doc, a summary) is sent as asked.
 10. **Deploy:** the k3s cell runs pinned images; note the pins, `set image` each changed service to `sha-<full merge sha>` in the documented order, `rollout status`, and check Flyway where there is a migration ("Deploying to the EC2 k3s cell after a merge").
-    - Staging first, with the functional checks the PR lists.
-    - Production at a quiet time, never during a live event or a big on-sale.
+    - **Staging: Claude runs it** (owner rule, 2026-12-02), with the functional
+      checks the PR lists. The box is reached from Tawanda's Mac through the
+      attached Remote Control folder, as `ssh -o BatchMode=yes innbucks-ticketing-staging
+      '<command>'`; nothing else on that box changes without Tawanda's yes, and no
+      secret is ever printed.
+    - **Production: Tawanda runs it**, from the commands Claude hands over, at a
+      quiet time, never during a live event or a big on-sale.
     - New features stay switched off in production until staging has proved
       them.
 
@@ -6391,9 +6398,10 @@ together.
 ## Deploying to the EC2 k3s cell after a merge
 
 > [!IMPORTANT]
-> **Every time a PR merges to `master`, output the exact deploy commands for the
-> service(s) whose code changed.** This is a standing expectation — don't make
-> the operator ask.
+> **Every time a PR merges to `master` and its runs are green, deploy the
+> changed service(s) to STAGING yourself and output the exact PRODUCTION deploy
+> commands.** Standing expectation (owner rule, 2026-12-02): staging needs no
+> go from Tawanda; production is Tawanda's to run.
 
 The ZW cell runs on single-node **k3s** on the EC2 box (`10.0.146.246`), so
 **deploys are manual via `kubectl`**. The Release workflow ends at build → scan →
