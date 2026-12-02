@@ -61,12 +61,17 @@ FROM eclipse-temurin:21-jre-alpine AS runtime
 #   CVE-2026-111497 (HIGH) — out-of-bounds write in the Brotli decoder. The
 #   alpine 3.24.3 base ships 1.2.0-r1; failed the Release Trivy gate for all
 #   six images on the #729 merge.
+# busybox / busybox-binsh / ssl_client >= 1.37.0-r32
+#   CVE-2026-140044 (HIGH) — information disclosure through an unconfigured
+#   HTTP daemon document root. The alpine 3.24.4 base ships 1.37.0-r31; failed
+#   the Release Trivy gate for all six images on the #897 / #898 merges.
 RUN apk update \
  && apk add --no-cache --upgrade \
       'libssl3>=3.5.9-r2' 'libcrypto3>=3.5.9-r2' 'openssl>=3.5.9-r2' \
       'p11-kit>=0.26.2-r0' 'p11-kit-trust>=0.26.2-r0' \
       'libexpat>=2.10.0-r0' \
       'brotli-libs>=1.2.1-r0' \
+      'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
  && addgroup -S app && adduser -S -G app app
 WORKDIR /app
 USER app
