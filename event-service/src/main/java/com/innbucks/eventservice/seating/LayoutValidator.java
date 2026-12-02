@@ -1,12 +1,16 @@
 package com.innbucks.eventservice.seating;
 
 import com.innbucks.eventservice.exception.FieldErrorsException;
+import com.innbucks.eventservice.seating.LayoutContent.Cell;
+import com.innbucks.eventservice.seating.LayoutContent.CellType;
+import com.innbucks.eventservice.seating.LayoutContent.Deck;
 import com.innbucks.eventservice.seating.LayoutContent.Gate;
 import com.innbucks.eventservice.seating.LayoutContent.Numbering;
 import com.innbucks.eventservice.seating.LayoutContent.Point;
 import com.innbucks.eventservice.seating.LayoutContent.Row;
 import com.innbucks.eventservice.seating.LayoutContent.Section;
 import com.innbucks.eventservice.seating.LayoutContent.Unit;
+import com.innbucks.eventservice.seating.LayoutContent.Vehicle;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -44,9 +48,21 @@ public final class LayoutValidator {
     public static final int MAX_SHAPE_POINTS = 200;
     public static final int MAX_NAME_LENGTH = 100;
 
+    /** A vehicle (TIC-74): 1 or 2 decks, each at most 30 rows by 7 columns, at most 120 seats. */
+    public static final int MAX_DECKS = 2;
+    public static final int MAX_GRID_ROWS = 30;
+    public static final int MAX_GRID_COLUMNS = 7;
+    public static final int MAX_VEHICLE_SEATS = 120;
+    /** The lower deck, and the only deck of a one-deck vehicle. */
+    public static final String LOWER_DECK = "L";
+    public static final String UPPER_DECK = "U";
+
     /** Section, gate and unit codes: they become part of seat keys, so no separator and no spaces. */
     static final Pattern CODE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]{0,15}");
     static final Pattern ROW_LABEL = Pattern.compile("[A-Za-z0-9]{1,8}");
+
+    /** A vehicle seat number, as the operator typed it: it is printed on the ticket. */
+    static final Pattern SEAT_NUMBER = Pattern.compile("[A-Za-z0-9]{1,4}");
 
     static final String CODE_RULE = "Use 1 to 16 letters, digits or hyphens, starting with a letter or digit.";
     static final String ROW_RULE = "Use 1 to 8 letters or digits.";
@@ -72,9 +88,131 @@ public final class LayoutValidator {
         if (content.schemaVersion() != null && content.schemaVersion() != LayoutContent.SCHEMA_VERSION) {
             errors.add("schemaVersion", "Only version " + LayoutContent.SCHEMA_VERSION + " is supported.");
         }
+        if (content.vehicle() != null) {
+            if (content.gates() != null) {
+                errors.add("gates", "A vehicle layout has no gates.");
+            }
+            if (content.sections() != null) {
+                errors.add("sections", "A vehicle layout has decks, not sections.");
+            }
+            vehicle(content.vehicle(), errors);
+            return errors.map;
+        }
         Set<String> gateCodes = gates(content.gates(), errors);
         sections(content.sections(), gateCodes, errors);
         return errors.map;
+    }
+
+    /**
+     * A vehicle (TIC-74): one deck {@code L}, or {@code L} and {@code U}; each
+     * a grid of 1 to 30 rows by 1 to 7 columns; each listed cell inside the
+     * grid, one per place; every seat numbered, the numbers unique in the
+     * vehicle ignoring case. A cell not listed is the aisle.
+     */
+    private static void vehicle(Vehicle vehicle, Errors errors) {
+        String base = "vehicle";
+        if (vehicle.type() == null) {
+            errors.add(base + ".type", "Choose BUS, MINIBUS or COACH.");
+        }
+        List<Deck> decks = vehicle.decks();
+        if (decks == null || decks.isEmpty() || decks.size() > MAX_DECKS) {
+            errors.add(base + ".decks", "A vehicle has one or two decks.");
+            return;
+        }
+        Set<String> deckCodes = new HashSet<>();
+        Set<String> numbers = new HashSet<>();
+        int seats = 0;
+        for (int d = 0; d < decks.size() && !errors.full(); d++) {
+            String path = base + ".decks[" + d + "]";
+            Deck deck = decks.get(d);
+            if (deck == null) {
+                errors.add(path, "A deck is required.");
+                continue;
+            }
+            if (!LOWER_DECK.equals(deck.code()) && !UPPER_DECK.equals(deck.code())) {
+                errors.add(path + ".code", "Use L for the lower (or only) deck and U for the upper deck.");
+            } else if (!deckCodes.add(deck.code())) {
+                errors.add(path + ".code", "Another deck already uses this code.");
+            } else if (decks.size() == 1 && !LOWER_DECK.equals(deck.code())) {
+                errors.add(path + ".code", "A vehicle with one deck uses L.");
+            }
+            if (deck.name() != null) {
+                name(deck.name(), path + ".name", errors);
+            }
+            seats += cells(deck, path, numbers, errors);
+        }
+        if (seats == 0 && !errors.full()) {
+            errors.add(base + ".decks", "A vehicle needs at least one seat.");
+        } else if (seats > MAX_VEHICLE_SEATS) {
+            errors.add(base + ".decks", "A vehicle can have at most " + MAX_VEHICLE_SEATS + " seats; this one has "
+                    + seats + ".");
+        }
+    }
+
+    /** Returns the deck's seat count. {@code numbers} collects the seat numbers seen so far, upper-cased. */
+    private static int cells(Deck deck, String deckPath, Set<String> numbers, Errors errors) {
+        boolean rowsOk = deck.rows() != null && deck.rows() >= 1 && deck.rows() <= MAX_GRID_ROWS;
+        boolean columnsOk = deck.columns() != null && deck.columns() >= 1 && deck.columns() <= MAX_GRID_COLUMNS;
+        if (!rowsOk) {
+            errors.add(deckPath + ".rows", "A deck has between 1 and " + MAX_GRID_ROWS + " rows.");
+        }
+        if (!columnsOk) {
+            errors.add(deckPath + ".columns", "A deck has between 1 and " + MAX_GRID_COLUMNS + " columns.");
+        }
+        List<Cell> cells = deck.cells();
+        if (cells == null || cells.isEmpty()) {
+            errors.add(deckPath + ".cells", "A deck needs at least one cell.");
+            return 0;
+        }
+        if (cells.size() > MAX_GRID_ROWS * MAX_GRID_COLUMNS
+                || (rowsOk && columnsOk && cells.size() > deck.rows() * deck.columns())) {
+            errors.add(deckPath + ".cells", "A deck has more cells listed than its grid holds.");
+            return 0;
+        }
+        Set<Integer> places = new HashSet<>();
+        int seats = 0;
+        for (int c = 0; c < cells.size() && !errors.full(); c++) {
+            String path = deckPath + ".cells[" + c + "]";
+            Cell cell = cells.get(c);
+            if (cell == null) {
+                errors.add(path, "A cell is required.");
+                continue;
+            }
+            boolean rowOk = cell.row() != null && cell.row() >= 1 && (!rowsOk || cell.row() <= deck.rows())
+                    && cell.row() <= MAX_GRID_ROWS;
+            boolean colOk = cell.col() != null && cell.col() >= 1 && (!columnsOk || cell.col() <= deck.columns())
+                    && cell.col() <= MAX_GRID_COLUMNS;
+            if (!rowOk) {
+                errors.add(path + ".row", "The row must be between 1 and the deck's number of rows.");
+            }
+            if (!colOk) {
+                errors.add(path + ".col", "The column must be between 1 and the deck's number of columns.");
+            }
+            if (rowOk && colOk && !places.add(cell.row() * 100 + cell.col())) {
+                errors.add(path, "Another cell is already at row " + cell.row() + ", column " + cell.col() + ".");
+            }
+            if (cell.type() == null) {
+                errors.add(path + ".type", "Choose SEAT, DRIVER, DOOR, STAIRS, TOILET or LUGGAGE.");
+                continue;
+            }
+            if (cell.type() != CellType.SEAT) {
+                if (cell.number() != null) {
+                    errors.add(path + ".number", "Only a seat has a number.");
+                }
+                if (cell.flags() != null) {
+                    errors.add(path + ".flags", "Only a seat has flags.");
+                }
+                continue;
+            }
+            seats++;
+            if (cell.number() == null || !SEAT_NUMBER.matcher(cell.number()).matches()) {
+                errors.add(path + ".number", "The seat number is missing or invalid. Use 1 to 4 letters or digits.");
+            } else if (!numbers.add(upper(cell.number()))) {
+                errors.add(path + ".number", "Another seat already has number " + cell.number() + ".");
+            }
+            noDuplicates(cell.flags(), path + ".flags", errors);
+        }
+        return seats;
     }
 
     private static Set<String> gates(List<Gate> gates, Errors errors) {

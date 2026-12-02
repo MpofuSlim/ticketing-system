@@ -63,7 +63,8 @@ import java.util.stream.Collectors;
  *   <li>An approved version is public by its id ({@link #approved}) and never
  *       changes, so it can be cached for good.</li>
  * </ul>
- * Vehicle layouts are refused until their seat-grid rules ship (TIC-74).
+ * A VEHICLE layout (TIC-74) is a seat grid ({@link LayoutContent.Vehicle}) and
+ * belongs to no venue; a layout's map always matches its kind.
  * Submit and approve are {@link SeatingLayoutReviewService} (TIC-12).
  */
 @Service
@@ -84,20 +85,31 @@ public class SeatingLayoutService {
 
     @Transactional
     public LayoutDTO create(SeatingCaller caller, CreateLayoutRequestDTO request) {
-        requireVenueKind(request.getKind());
+        SeatingLayout.Kind kind = request.getKind() == null ? SeatingLayout.Kind.VENUE : request.getKind();
         LayoutContent content = LayoutContentCodec.parse(request.getContent(), "content");
+        requireContentFits(kind, content);
         UUID owner = caller.ownerOfNew();
-        Venue venue = venueFor(caller, request.getVenueId(), owner, "venueId");
+        Venue venue = null;
+        if (kind == SeatingLayout.Kind.VEHICLE) {
+            if (request.getVenueId() != null) {
+                throw new FieldErrorsException(Map.of("venueId", "A vehicle layout belongs to no venue. Leave it out."));
+            }
+        } else {
+            if (request.getVenueId() == null) {
+                throw new FieldErrorsException(Map.of("venueId", "Pick the venue this layout belongs to."));
+            }
+            venue = venueFor(caller, request.getVenueId(), owner, "venueId");
+        }
         SeatingLayout layout = layouts.save(SeatingLayout.builder()
                 .layoutId(UUID.randomUUID())
-                .kind(SeatingLayout.Kind.VENUE)
-                .venueId(venue.getVenueId())
+                .kind(kind)
+                .venueId(venue == null ? null : venue.getVenueId())
                 .name(request.getName().trim())
                 .ownerOrganizerUuid(owner)
                 .build());
         newVersion(layout.getLayoutId(), 1, content);
-        log.info("Seating layout created layoutId={} venueId={} shared={}", layout.getLayoutId(),
-                venue.getVenueId(), owner == null);
+        log.info("Seating layout created layoutId={} kind={} venueId={} shared={}", layout.getLayoutId(), kind,
+                layout.getVenueId(), owner == null);
         return detail(caller, layout, venue);
     }
 
@@ -110,16 +122,22 @@ public class SeatingLayoutService {
         if (!maySeeVersion(caller, sourceLayout, source.getStatus())) {
             throw new NotFoundException(VERSION_NOT_FOUND);
         }
-        requireVenueKind(sourceLayout.getKind());
         UUID owner = caller.ownerOfNew();
-        UUID venueId = request.getVenueId() != null ? request.getVenueId() : sourceLayout.getVenueId();
-        Venue venue = venueFor(caller, venueId, owner, "venueId");
+        Venue venue = null;
+        if (sourceLayout.getKind() == SeatingLayout.Kind.VEHICLE) {
+            if (request.getVenueId() != null) {
+                throw new FieldErrorsException(Map.of("venueId", "A vehicle layout belongs to no venue. Leave it out."));
+            }
+        } else {
+            UUID venueId = request.getVenueId() != null ? request.getVenueId() : sourceLayout.getVenueId();
+            venue = venueFor(caller, venueId, owner, "venueId");
+        }
         String name = request.getName() != null && !request.getName().isBlank() ? request.getName().trim()
                 : copyName(sourceLayout.getName());
         SeatingLayout layout = layouts.save(SeatingLayout.builder()
                 .layoutId(UUID.randomUUID())
-                .kind(SeatingLayout.Kind.VENUE)
-                .venueId(venue.getVenueId())
+                .kind(sourceLayout.getKind())
+                .venueId(venue == null ? null : venue.getVenueId())
                 .name(name)
                 .ownerOrganizerUuid(owner)
                 .copiedFromVersionId(source.getVersionId())
@@ -130,7 +148,7 @@ public class SeatingLayoutService {
     }
 
     @Transactional(readOnly = true)
-    public Page<LayoutDTO> list(SeatingCaller caller, UUID venueId, int page, int size) {
+    public Page<LayoutDTO> list(SeatingCaller caller, UUID venueId, SeatingLayout.Kind kind, int page, int size) {
         if (!caller.staffReader() && caller.organizerUuid() == null) {
             throw new ForbiddenException("Your session has no organizer account. Sign in again.");
         }
@@ -139,6 +157,9 @@ public class SeatingLayoutService {
             where.add(cb.isNull(root.get("deletedAt")));
             if (venueId != null) {
                 where.add(cb.equal(root.get("venueId"), venueId));
+            }
+            if (kind != null) {
+                where.add(cb.equal(root.get("kind"), kind));
             }
             if (!caller.staffReader()) {
                 where.add(cb.or(cb.isNull(root.get("ownerOrganizerUuid")),
@@ -153,7 +174,9 @@ public class SeatingLayoutService {
                 rows.stream().map(SeatingLayout::getLayoutId).toList());
         Map<UUID, String> venueNames = venueNames(rows.stream().map(SeatingLayout::getVenueId)
                 .filter(Objects::nonNull).collect(Collectors.toSet()));
-        return found.map(layout -> toDto(caller, layout, venueNames.get(layout.getVenueId()),
+        // A vehicle layout has no venue (TIC-74): never look a null id up (Map.of() refuses it).
+        return found.map(layout -> toDto(caller, layout,
+                layout.getVenueId() == null ? null : venueNames.get(layout.getVenueId()),
                 byLayout.getOrDefault(layout.getLayoutId(), List.of()), false));
     }
 
@@ -188,7 +211,7 @@ public class SeatingLayoutService {
      */
     @Transactional
     public LayoutDTO startDraft(SeatingCaller caller, UUID layoutId, Object content) {
-        changeable(caller, layoutId);
+        SeatingLayout.Kind kind = changeable(caller, layoutId).getKind();
         SeatingLayout layout = layouts.lockById(layoutId).orElseThrow(() -> new NotFoundException(NOT_FOUND));
         versions.findOpenVersion(layoutId).ifPresent(open -> {
             throw new ApiProblemException(HttpStatus.CONFLICT, "OPEN_VERSION_EXISTS",
@@ -201,6 +224,7 @@ public class SeatingLayoutService {
         LayoutContent map;
         if (content != null) {
             map = LayoutContentCodec.parse(content, "content");
+            requireContentFits(kind, map);
         } else {
             map = versions.findFirstByLayoutIdOrderByNumberDesc(layoutId)
                     .map(SeatingLayoutVersion::layout)
@@ -226,7 +250,7 @@ public class SeatingLayoutService {
     @Transactional
     public LayoutVersionDTO saveDraft(SeatingCaller caller, UUID layoutId, int number, long revision,
                                       Object content) {
-        changeable(caller, layoutId);
+        SeatingLayout.Kind kind = changeable(caller, layoutId).getKind();
         SeatingLayoutVersion version = versions.lockByLayoutIdAndNumber(layoutId, number)
                 .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
         requireDraft(version);
@@ -237,7 +261,9 @@ public class SeatingLayoutService {
                     "Someone else saved this draft after you opened it. Reload it and make your change again.",
                     Map.of("revision", current));
         }
-        version.setContent(checked(LayoutContentCodec.parse(content, "content")));
+        LayoutContent map = LayoutContentCodec.parse(content, "content");
+        requireContentFits(kind, map);
+        version.setContent(checked(map));
         SeatingLayoutVersion saved = versions.saveAndFlush(version);
         return toDto(saved, true, caller.staffReader());
     }
@@ -314,9 +340,15 @@ public class SeatingLayoutService {
         }
     }
 
-    static void requireVenueKind(SeatingLayout.Kind kind) {
-        if (kind == SeatingLayout.Kind.VEHICLE) {
-            throw new FieldErrorsException(Map.of("kind", "Vehicle layouts are not available yet."));
+    /** A vehicle layout holds a vehicle; a venue layout holds sections, never a vehicle (TIC-74). */
+    static void requireContentFits(SeatingLayout.Kind kind, LayoutContent content) {
+        if (kind == SeatingLayout.Kind.VEHICLE && content.vehicle() == null) {
+            throw new FieldErrorsException(Map.of("content.vehicle",
+                    "A vehicle layout needs its vehicle: its decks and their cells."));
+        }
+        if (kind != SeatingLayout.Kind.VEHICLE && content.vehicle() != null) {
+            throw new FieldErrorsException(Map.of("content.vehicle",
+                    "A venue layout has gates and sections, not a vehicle. Create a VEHICLE layout instead."));
         }
     }
 

@@ -11,18 +11,35 @@ import java.util.Map;
  *
  * <p>Only what selling needs: sections, rows, units, the CREW flag, the
  * gates that serve each section (printed on the ticket), and the aisles in a
- * row (TIC-132), which decide which seats are next to each other. Enum
+ * row (TIC-132), which decide which seats are next to each other, and a
+ * vehicle's decks of grid cells (TIC-74). Enum
  * values are read as text, so a section type or flag a later event-service
  * adds never makes the map unreadable here; {@link SeatingMap} decides what a
  * value means and refuses a section type it does not know. Services share no
  * code, so a change to the map document is made in both places.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
-public record SeatingMapContent(Integer schemaVersion, List<Gate> gates, List<Section> sections) {
+public record SeatingMapContent(Integer schemaVersion, List<Gate> gates, List<Section> sections, Vehicle vehicle) {
+
+    public SeatingMapContent(Integer schemaVersion, List<Gate> gates, List<Section> sections) {
+        this(schemaVersion, gates, sections, null);
+    }
 
     public SeatingMapContent(Integer schemaVersion, List<Section> sections) {
-        this(schemaVersion, null, sections);
+        this(schemaVersion, null, sections, null);
     }
+
+    /** A vehicle's seats (TIC-74): one deck {@code L}, or {@code L} and {@code U}. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Vehicle(String type, List<Deck> decks) { }
+
+    /** A deck's grid: row 1 is the front, column 1 the driver's side; a cell not listed is the aisle. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Deck(String code, String name, Integer rows, Integer columns, List<Cell> cells) { }
+
+    /** A grid cell; only a SEAT is sold, by its {@code number} as the operator typed it. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Cell(Integer row, Integer col, String type, String number, List<String> flags) { }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Gate(String code, String name) { }

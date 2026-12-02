@@ -184,6 +184,48 @@ class SeatingLayoutApiPostgresIT extends PostgresIntegrationTestBase {
     }
 
     @Test
+    void aVehicleLayout_hasNoVenue_isListedByKind_andIsReviewedLikeAVenue() throws Exception {
+        String body = "{\"kind\":\"VEHICLE\",\"name\":\"Minibus " + tag + "\",\"content\":"
+                + JSON.writeValueAsString(LayoutFixtures.bus()) + "}";
+        JsonNode created = data(mvc.perform(post("/seating-layouts").with(me()).contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.kind").value("VEHICLE"))
+                .andExpect(jsonPath("$.data.venueId").doesNotExist())
+                .andExpect(jsonPath("$.data.openVersion.seatCount").value(8))
+                .andExpect(jsonPath("$.data.openVersion.totalCapacity").value(7))
+                .andReturn());
+        String layoutId = created.get("layoutId").asText();
+        String versionId = created.get("openVersion").get("versionId").asText();
+
+        mvc.perform(get("/seating-layouts").with(me()).param("kind", "VEHICLE"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[?(@.layoutId == '" + layoutId + "')]").exists());
+        mvc.perform(get("/seating-layouts").with(me()).param("kind", "VENUE"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content[?(@.layoutId == '" + layoutId + "')]").doesNotExist());
+
+        // A venue map is refused on a vehicle layout's draft, keyed for the editor.
+        mvc.perform(put("/seating-layouts/" + layoutId + "/versions/1").with(me())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0,\"content\":" + JSON.writeValueAsString(LayoutFixtures.stadium())
+                                + "}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data['content.vehicle']").exists());
+
+        mvc.perform(post("/seating-layouts/" + layoutId + "/versions/1/submit").with(me())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":0}"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/seating-layouts/" + layoutId + "/versions/1/approve").with(staff()))
+                .andExpect(status().isOk());
+        mvc.perform(get("/seating-layouts/approved/" + versionId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.content.vehicle.decks[0].code").value("L"))
+                .andExpect(jsonPath("$.data.content.vehicle.decks[0].cells[2].number").value("1"))
+                .andExpect(jsonPath("$.data.content.sections").doesNotExist());
+    }
+
+    @Test
     void anApprovedVersion_isPublic_cachedForGood_andNeverEditable() throws Exception {
         String venueId = venue(staff(), "Arena " + tag);
         JsonNode created = layout(staff(), venueId, "Concert");

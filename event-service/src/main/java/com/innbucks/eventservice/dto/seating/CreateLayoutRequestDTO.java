@@ -3,7 +3,6 @@ package com.innbucks.eventservice.dto.seating;
 import com.innbucks.eventservice.entity.SeatingLayout;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -19,11 +18,11 @@ import java.util.UUID;
 public class CreateLayoutRequestDTO {
 
     @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, defaultValue = "VENUE",
-            description = "VENUE (the default). VEHICLE is refused until vehicle layouts ship (TIC-74).")
+            description = "VENUE (the default) or VEHICLE (a bus's seat grid, TIC-74).")
     private SeatingLayout.Kind kind;
 
-    @NotNull(message = "Pick the venue this layout belongs to.")
-    @Schema(requiredMode = Schema.RequiredMode.REQUIRED, example = "3f6c1a2b-8d4e-4f0a-9b1c-2d3e4f5a6b7c")
+    @Schema(requiredMode = Schema.RequiredMode.NOT_REQUIRED, example = "3f6c1a2b-8d4e-4f0a-9b1c-2d3e4f5a6b7c",
+            description = "Conditional: required for a VENUE layout; must be left out for a VEHICLE layout.")
     private UUID venueId;
 
     @NotBlank(message = "Give the layout a name.")
@@ -32,6 +31,7 @@ public class CreateLayoutRequestDTO {
     private String name;
 
     @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
-            description = "The map document (schema version 1): gates and sections. See the integration guide.")
+            description = "The map document (schema version 1): gates and sections for a VENUE layout, `vehicle` "
+                    + "(decks of cells) for a VEHICLE layout. See the integration guide.")
     private Object content;
 }

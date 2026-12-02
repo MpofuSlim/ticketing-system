@@ -27,6 +27,8 @@ public record PlanRequest(UUID layoutVersionId, List<Block> blocks, Map<UUID, St
      *   <li>{@code kind} and the list it uses: {@code rows} for ROWS (row labels),
      *       {@code seats} for SEATS (seat keys), {@code units} for UNITS (unit
      *       codes), none for SECTION.</li>
+     *   <li>A vehicle's deck (TIC-74) takes SECTION (the whole deck) or SEATS
+     *       ({@code L:12}).</li>
      *   <li>{@code sellMode}: left out, a standing section sells BY_COUNT and every
      *       other section BY_SEAT. A seated block may sell BY_COUNT (unreserved
      *       seating: its seats, none named).</li>

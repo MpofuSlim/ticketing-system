@@ -102,13 +102,98 @@ class SeatingLayoutServiceTest {
     }
 
     @Test
-    void aVehicleLayout_isRefused_untilItsRulesShip() {
+    void aVehicleLayout_hasNoVenue_andHoldsAVehicle() {
+        var created = service.create(organizer, new CreateLayoutRequestDTO(SeatingLayout.Kind.VEHICLE, null,
+                "Minibus 18", tree(LayoutFixtures.bus())));
+        assertThat(created.getKind()).isEqualTo(SeatingLayout.Kind.VEHICLE);
+        assertThat(created.getVenueId()).isNull();
+        assertThat(created.getVenueName()).isNull();
+        verify(versions).saveAndFlush(any(SeatingLayoutVersion.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aPageOfOnlyVehicleLayouts_listsWithNoVenue_andIsNot500() {
+        SeatingLayout bus = SeatingLayout.builder().layoutId(UUID.randomUUID()).kind(SeatingLayout.Kind.VEHICLE)
+                .name("Minibus").ownerOrganizerUuid(ORGANIZER).build();
+        when(layouts.findAll(any(org.springframework.data.jpa.domain.Specification.class),
+                any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(bus)));
+
+        var page = service.list(organizer, null, SeatingLayout.Kind.VEHICLE, 0, 20);
+
+        assertThat(page.getContent()).singleElement().satisfies(dto -> {
+            assertThat(dto.getKind()).isEqualTo(SeatingLayout.Kind.VEHICLE);
+            assertThat(dto.getVenueName()).isNull();
+        });
+    }
+
+    @Test
+    void aVehicleLayout_withAVenue_orWithAVenueMap_isRefused() {
         Venue shared = venue(null);
         assertThatThrownBy(() -> service.create(organizer, new CreateLayoutRequestDTO(SeatingLayout.Kind.VEHICLE,
-                shared.getVenueId(), "60-seater", tree(LayoutFixtures.stadium()))))
+                shared.getVenueId(), "Minibus 18", tree(LayoutFixtures.bus()))))
                 .isInstanceOf(FieldErrorsException.class)
                 .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors())
-                        .containsEntry("kind", "Vehicle layouts are not available yet."));
+                        .containsEntry("venueId", "A vehicle layout belongs to no venue. Leave it out."));
+        assertThatThrownBy(() -> service.create(organizer, new CreateLayoutRequestDTO(SeatingLayout.Kind.VEHICLE,
+                null, "Minibus 18", tree(LayoutFixtures.stadium()))))
+                .isInstanceOf(FieldErrorsException.class)
+                .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors())
+                        .containsEntry("content.vehicle", "A vehicle layout needs its vehicle: its decks and their cells."));
+        verify(layouts, never()).save(any());
+    }
+
+    @Test
+    void aVenueLayout_needsAVenue_andCannotHoldAVehicle() {
+        assertThatThrownBy(() -> service.create(organizer, new CreateLayoutRequestDTO(null, null, "Football",
+                tree(LayoutFixtures.stadium()))))
+                .isInstanceOf(FieldErrorsException.class)
+                .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors())
+                        .containsEntry("venueId", "Pick the venue this layout belongs to."));
+        Venue shared = venue(null);
+        assertThatThrownBy(() -> service.create(organizer, new CreateLayoutRequestDTO(null, shared.getVenueId(),
+                "Football", tree(LayoutFixtures.bus()))))
+                .isInstanceOf(FieldErrorsException.class)
+                .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors()).containsEntry("content.vehicle",
+                        "A venue layout has gates and sections, not a vehicle. Create a VEHICLE layout instead."));
+    }
+
+    @Test
+    void aSharedVehicleLayout_isCopiedIntoAVehicleLayoutOfItsOwn_withNoVenue() {
+        SeatingLayout shared = SeatingLayout.builder().layoutId(UUID.randomUUID()).kind(SeatingLayout.Kind.VEHICLE)
+                .name("65-seater coach").build();
+        when(layouts.findById(shared.getLayoutId())).thenReturn(Optional.of(shared));
+        SeatingLayoutVersion approved = SeatingLayoutVersion.builder().versionId(UUID.randomUUID())
+                .layoutId(shared.getLayoutId()).number(1).status(SeatingLayoutVersion.Status.APPROVED).build();
+        approved.setContent(LayoutFixtures.bus());
+        when(versions.findById(approved.getVersionId())).thenReturn(Optional.of(approved));
+
+        var copy = service.copy(organizer, new CopyLayoutRequestDTO(approved.getVersionId(), null, null));
+        assertThat(copy.getKind()).isEqualTo(SeatingLayout.Kind.VEHICLE);
+        assertThat(copy.getVenueId()).isNull();
+        assertThat(copy.getName()).isEqualTo("65-seater coach (copy)");
+
+        assertThatThrownBy(() -> service.copy(organizer,
+                new CopyLayoutRequestDTO(approved.getVersionId(), null, UUID.randomUUID())))
+                .isInstanceOf(FieldErrorsException.class)
+                .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors())
+                        .containsEntry("venueId", "A vehicle layout belongs to no venue. Leave it out."));
+    }
+
+    @Test
+    void aVehicleDraft_cannotBeSavedWithAVenueMap() {
+        SeatingLayout layout = SeatingLayout.builder().layoutId(UUID.randomUUID()).kind(SeatingLayout.Kind.VEHICLE)
+                .name("Minibus").ownerOrganizerUuid(ORGANIZER).build();
+        when(layouts.findById(layout.getLayoutId())).thenReturn(Optional.of(layout));
+        SeatingLayoutVersion draft = SeatingLayoutVersion.builder().versionId(UUID.randomUUID())
+                .layoutId(layout.getLayoutId()).number(1).status(SeatingLayoutVersion.Status.DRAFT).revision(0L).build();
+        draft.setContent(LayoutFixtures.bus());
+        when(versions.lockByLayoutIdAndNumber(layout.getLayoutId(), 1)).thenReturn(Optional.of(draft));
+        assertThatThrownBy(() -> service.saveDraft(organizer, layout.getLayoutId(), 1, 0L,
+                tree(LayoutFixtures.stadium())))
+                .isInstanceOf(FieldErrorsException.class)
+                .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors()).containsKey("content.vehicle"));
     }
 
     @Test

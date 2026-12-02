@@ -184,12 +184,15 @@ the rules are below.
      disable or quarantine a test.
    - **Review comments:** do the small asks; take design asks to Tawanda as a
      proposal.
-   - **Merge:** squash only, on Tawanda's go.
+   - **Merge:** squash only, and automatically: as soon as every check on the
+     PR's head is green, merge it, with no need to wait for Tawanda's go (owner
+     rule, 2026-12-02, every repo).
 8. **After the merge.**
    - **Check every run on the merge commit:**
      `gh api "repos/MpofuSlim/ticketing-system/actions/runs?head_sha=<merge sha>"`.
-   - **Green:** move a Task or Story to Done. A Bug waits for Tawanda's staging
-     test.
+   - **Green:** give Tawanda the deploy commands at once, without being asked
+     (owner rule, 2026-12-02, every repo), and move a Task or Story to Done. A
+     Bug waits for Tawanda's staging test.
    - **Red:** fix forward in a new PR.
      - A red image scan on a new OS CVE is fixed by raising that package's
        minimum version in the Dockerfile, with the CVE named in the comment above
@@ -4809,8 +4812,9 @@ visible in production.
     approved capacity.
   - **Bounds:** at most 500 sections, 300 rows a section, 1,000 seats a row,
     150,000 seats and 500,000 capacity per layout.
-  - **Not yet checked:** the vehicle rule (seat count = licensed seats) arrives
-    with the grid in TIC-74.
+  - **Vehicles** are a grid, not sections (TIC-74, "Vehicle layouts" below).
+    The licensed-seat rule (seat count = the vehicle's licensed seats) moved to
+    BE-U2 Fleet (TIC-77): there is no vehicle record to compare with yet.
 - Pinned by `LayoutValidatorTest`, and by `SeatingLayoutPostgresIT`: the
   trigger whoever asks, one open version, the CHECKs, and the venue list being
   "mine plus InnBucks'".
@@ -4890,8 +4894,8 @@ layout until TIC-6. That switch belongs on TIC-6.
     `copiedFromVersionId` set. Copying a venue is not needed: an organizer adds
     its own layouts to a shared venue.
   - Deleting is soft. A venue with layouts left is `409 VENUE_IN_USE`.
-- **Vehicle layouts are refused** (`400 kind`) until TIC-74 brings the seat
-  grid and the licensed-seat rule.
+- **Vehicle layouts** (`kind: VEHICLE`, TIC-74) have no venue and hold a seat
+  grid; see "Vehicle layouts" below. `GET /seating-layouts?kind=` filters by kind.
 - **The public read** is `GET /seating-layouts/approved/{versionId}`, the one
   anonymous path (`SecurityConfig`). It answers APPROVED versions only, with
   `Cache-Control: public, max-age=31536000, immutable` and an ETag (the
@@ -5182,6 +5186,66 @@ that sells, counts or prices reads it.
 - **Deploy:** booking-service alone; V44 is one nullable column. Rollback is
   clean (the previous image ignores the column).
 
+## Vehicle layouts: a bus's seat grid (event-service, booking-service V45, TIC-74)
+
+**A layout of `kind: VEHICLE` is a bus (or minibus, or coach) drawn as a seat
+grid, with no venue. It is reviewed and approved like a venue layout, and a
+seating plan sells it with the same plans, booking, public map and
+availability.** Asked for by the Foundry portal (A1 to A4, 2026-12-01). Owner
+decisions (2026-12-02): the kind stays `VEHICLE` ("Transport" is a screen
+label only); decks are `L` (lower, and the only deck of a one-deck bus) and
+`U` (upper).
+
+- **The document** (`LayoutContent.vehicle`, event-service): `type` (BUS,
+  MINIBUS, COACH, a label) and 1 or 2 `decks`. A deck is `code`, an optional
+  `name`, `rows` (1 to 30, row 1 the front), `columns` (1 to 7, column 1 the
+  driver's side) and `cells`. A cell is `row`, `col`, `type` (SEAT, DRIVER,
+  DOOR, STAIRS, TOILET, LUGGAGE), and for a SEAT a `number` and optional
+  `flags`. A cell not listed is the aisle.
+- **Validation** (`LayoutValidator.vehicle`): one deck `L`, or `L` and `U`;
+  every cell inside its grid, one per place; every seat numbered with 1 to 4
+  letters or digits, unique in the vehicle ignoring case, across decks; only a
+  seat has a number or flags; at least 1 and at most 120 seats. A vehicle
+  document has no `gates` or `sections`, a venue document no `vehicle`, and a
+  layout's map always matches its kind (`requireContentFits`, on create, draft,
+  save and submit: 400 `content.vehicle`). Every problem is keyed like the
+  venue ones (`content.vehicle.decks[0].cells[3].number`).
+- **No venue:** `venueId` is refused on a VEHICLE create and on its copy (400
+  `venueId`); a VENUE layout must still name one (now checked in the service,
+  not by `@NotNull`). The database CHECK from V28 holds the same rule.
+- **Seat keys** are `<deck>:<number>`, the number as typed (`L:12`, `U:3A`).
+  The counts: decks as `sectionCount`, every seat in `seatCount`, and the seats
+  that can be sold (not CREW) in `totalCapacity`.
+- **booking-service** reads the vehicle into one `SectionType.DECK` section per
+  deck (`SeatingMap.Section.ofDeck`): its seats by number, each with its grid
+  row and column, capacity = seats less crew. A plan sells a deck with a
+  `SECTION` block (BY_SEAT, or BY_COUNT for free seating) or a `SEATS` block
+  (`L:1`, any letter case); ROWS and UNITS are refused, a crew seat is never
+  sold.
+- **Together means neighbouring columns in one grid row.** `SeatingSale.rows`
+  splits a deck into runs at every gap: the aisle, a door, a crew seat. Best
+  available then seats a group in one run, as for venues. `nearby` sorts by the
+  grid (row, then the same run, then the column; `SeatAllocator.Stock.grid`).
+- **The ticket prints the label kept at the sale** (`booking_items.seat_label`,
+  V45): "Seat 12", "Upper deck, Seat 12" on a two-deck vehicle, "Any seat" when
+  sold by count (`SeatingMap.placeLabel`). A vehicle key has a unit key's shape
+  (`VIP:T4`), and whether the bus has two decks is known only from the map, so
+  the label is stored rather than worked out again. `BookingItem.placeText`
+  prints it, so every surface (ticket page, emails, WhatsApp captions, scan and
+  guest list `seatLabel`) reads "Seat 12". Vehicles have no gates, so the gate
+  check (TIC-44) never applies.
+- **Not built:** the licensed-seat rule (TIC-77), several fares for one seat
+  (portal ask A5), trips and stops (epic U). A bus is sold as an event or a
+  series date until then.
+- **Deploy order:** booking-service, then event-service. An older
+  booking-service reads a vehicle map as having no sections, so a plan on it is
+  refused, never sold wrong; an older event-service refuses VEHICLE. V45 is one
+  nullable column. Rollback is clean while no vehicle ticket is sold; after one
+  is, the old image prints it "Section L, 12".
+- Pinned by `VehicleLayoutTest`, `SeatingLayoutServiceTest`,
+  `SeatingLayoutApiPostgresIT` (event-service), `VehicleSeatingTest` and
+  `VehicleBookingPostgresIT` (booking-service).
+
 ## Ticket types on a seating plan count the plan (seat-service, booking-service, TIC-38)
 
 **A ticket type (seat category) that a seating plan sells shows the plan's
@@ -5354,7 +5418,7 @@ Owner's go 2026-12-01.
   `SEATING_PUBLIC_RATE_LIMIT_*` 10/s burst 50) sits ahead of the bearer-keyed
   `booking-seating-plans-route` (`GatewayRouteTableTest`).
 - **Not built:** image sizes (TIC-2), per-stretch state and exact seats left
-  on trips (TIC-74, epic U). seat-service's public `availableSeats` keeps its
+  on trips (epic U). seat-service's public `availableSeats` keeps its
   exact count (an existing field, unchanged).
 - Pinned by `SeatingPublicViewTest` and `SeatedBookingPostgresIT`.
 

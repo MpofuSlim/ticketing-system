@@ -201,14 +201,89 @@ public final class SeatingPlanValidator {
         }
         if (section.type() != SeatingMap.SectionType.STANDING && block.capacity() != null) {
             errors.add(path + ".capacity", "Only a block on a standing section takes a capacity; this block sells "
-                    + (section.type() == SeatingMap.SectionType.SEATED ? "its seats." : "its units."));
+                    + (section.type() == SeatingMap.SectionType.UNITS ? "its units." : "its seats."));
             ok = false;
         }
         return switch (section.type()) {
             case STANDING -> standing(i, block, section, ok, errors);
             case SEATED -> seated(i, block, section, ok, placeOwner, errors);
             case UNITS -> units(i, block, section, ok, placeOwner, errors);
+            case DECK -> deck(i, block, section, ok, placeOwner, errors);
         };
+    }
+
+    /**
+     * A vehicle's deck (TIC-74): sold whole (SECTION) or by the seats listed
+     * (SEATS, keys like {@code L:12}); BY_SEAT unless asked BY_COUNT (free
+     * seating). Crew seats are never sold.
+     */
+    private static CheckedPlan.Block deck(int i, PlanRequest.Block block, SeatingMap.Section section, boolean ok,
+                                          Map<String, Integer> placeOwner, Errors errors) {
+        String path = "blocks[" + i + "]";
+        if (block.kind() == PlanBlockKind.ROWS || block.kind() == PlanBlockKind.UNITS) {
+            errors.add(path + ".kind", "Deck " + section.code() + " is sold whole or by seat: use a SECTION or "
+                    + "SEATS block.");
+            return null;
+        }
+        if (block.kind() == PlanBlockKind.SECTION) {
+            List<String> keys = section.sellableDeckKeys();
+            if (keys.isEmpty()) {
+                errors.add(path, "This block has no seat to sell.");
+                return null;
+            }
+            if (claimedElsewhere(keys, i, placeOwner, path, errors)) {
+                ok = false;
+            }
+            return ok ? seatedBlock(i, block, section, null, keys.size()) : null;
+        }
+        if (block.seats() == null || block.seats().isEmpty()) {
+            errors.add(path + ".seats", "List at least one seat.");
+            return null;
+        }
+        List<String> places = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (int j = 0; j < block.seats().size(); j++) {
+            String at = path + ".seats[" + j + "]";
+            String key = deckSeatKey(block.seats().get(j), section, at, errors);
+            if (key == null) {
+                ok = false;
+            } else if (!seen.add(key)) {
+                errors.add(at, "Seat " + key + " is listed twice.");
+                ok = false;
+            } else if (claimedElsewhere(key, i, placeOwner, at, errors)) {
+                ok = false;
+            } else {
+                places.add(key);
+            }
+        }
+        if (ok && places.isEmpty()) {
+            errors.add(path, "This block has no seat to sell.");
+        }
+        return ok && !places.isEmpty() ? seatedBlock(i, block, section, List.copyOf(places), places.size()) : null;
+    }
+
+    /** A typed vehicle seat key ({@code l:12a}) as the map spells it, or null (with the reason recorded). */
+    private static String deckSeatKey(String typed, SeatingMap.Section section, String at, Errors errors) {
+        String[] parts = typed == null ? new String[0] : typed.trim().split(":", -1);
+        if (parts.length != 2) {
+            errors.add(at, "Write a seat as deck:number, like " + section.code() + ":12.");
+            return null;
+        }
+        if (!SeatingMap.upper(parts[0]).equals(SeatingMap.upper(section.code()))) {
+            errors.add(at, "Seat " + typed.trim() + " isn't on deck " + section.code() + ".");
+            return null;
+        }
+        SeatingMap.DeckSeat seat = section.deckSeat(parts[1]);
+        if (seat == null) {
+            errors.add(at, "Deck " + section.code() + " has no seat \"" + parts[1].trim() + "\".");
+            return null;
+        }
+        String key = SeatingMap.deckSeatKey(section.code(), seat.number());
+        if (seat.crew()) {
+            errors.add(at, "Seat " + key + " is for crew and is never sold.");
+            return null;
+        }
+        return key;
     }
 
     private static CheckedPlan.Block standing(int i, PlanRequest.Block block, SeatingMap.Section section,
@@ -386,6 +461,15 @@ public final class SeatingPlanValidator {
         SeatingMap.Section section = map.section(parts[0]);
         if (section == null || !section.code().equals(block.sectionCode())) {
             return false;
+        }
+        if (section.type() == SeatingMap.SectionType.DECK) {
+            if (parts.length != 2) {
+                return false;
+            }
+            SeatingMap.DeckSeat seat = section.deckSeat(parts[1]);
+            return seat != null && !seat.crew() && (block.kind() == PlanBlockKind.SECTION
+                    || (block.kind() == PlanBlockKind.SEATS
+                    && block.places().contains(SeatingMap.deckSeatKey(section.code(), seat.number()))));
         }
         if (section.type() == SeatingMap.SectionType.UNITS) {
             if (parts.length != 2) {

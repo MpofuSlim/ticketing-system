@@ -108,10 +108,14 @@ public class SeatingSale {
      * Where one ticket goes: its block, its section, its seat or unit (null when
      * sold by count), and the gates that serve the section (TIC-43).
      */
-    public record Seat(UUID blockId, String sectionCode, String seatKey, List<SeatingGateDTO> gates) {
+    public record Seat(UUID blockId, String sectionCode, String seatKey, List<SeatingGateDTO> gates, String label) {
+
+        public Seat(UUID blockId, String sectionCode, String seatKey, List<SeatingGateDTO> gates) {
+            this(blockId, sectionCode, seatKey, gates, null);
+        }
 
         public Seat(UUID blockId, String sectionCode, String seatKey) {
-            this(blockId, sectionCode, seatKey, List.of());
+            this(blockId, sectionCode, seatKey, List.of(), null);
         }
 
         /** What {@code booking_items.row_label} holds: the seat's row, the unit, or "GA" when by count. */
@@ -283,7 +287,7 @@ public class SeatingSale {
                 stocks.add(SeatAllocator.Stock.count(b.getId(), b.getCategoryId(), b.getSectionCode(), free));
             } else {
                 stocks.add(SeatAllocator.Stock.seats(b.getId(), b.getCategoryId(), b.getSectionCode(),
-                        rows(plan.map(), b), taken));
+                        rows(plan.map(), b), taken, grid(plan.map(), b)));
             }
         }
         List<SeatAllocator.Want> asked = new ArrayList<>(wants.size());
@@ -311,7 +315,8 @@ public class SeatingSale {
         SortedMap<UUID, Integer> held = new TreeMap<>(StockLedger.CATEGORY_ORDER);
         List<Seat> seats = new ArrayList<>(placed.length);
         for (SeatAllocator.Placement p : placed) {
-            seats.add(new Seat(p.blockId(), p.sectionCode(), p.placeKey(), plan.map().gatesOf(p.sectionCode())));
+            seats.add(new Seat(p.blockId(), p.sectionCode(), p.placeKey(), plan.map().gatesOf(p.sectionCode()),
+                    plan.map().placeLabel(p.sectionCode(), p.placeKey())));
             if (p.placeKey() == null) {
                 held.merge(p.blockId(), 1, Integer::sum);
             }
@@ -507,6 +512,10 @@ public class SeatingSale {
         if (section == null) {
             return null;
         }
+        if (section.type() == SeatingMap.SectionType.DECK) {
+            SeatingMap.DeckSeat seat = parts.length == 2 ? section.deckSeat(parts[1]) : null;
+            return seat == null || seat.crew() ? null : SeatingMap.deckSeatKey(section.code(), seat.number());
+        }
         if (section.type() == SeatingMap.SectionType.UNITS) {
             SeatingMap.Unit unit = parts.length == 2 ? section.unit(parts[1]) : null;
             return unit == null || unit.crew() ? null : SeatingMap.unitKey(section.code(), unit.code());
@@ -528,12 +537,38 @@ public class SeatingSale {
     /**
      * A block's sellable places, run by run, as the map spells their keys: a
      * seated row is split wherever an aisle falls (TIC-132), so a run holds
-     * only seats that are next to each other; a units block is one run.
+     * only seats that are next to each other; a units block is one run. A
+     * vehicle deck (TIC-74) is split by grid row, and within a row wherever
+     * two sellable seats are not in neighbouring columns (an aisle, a door, a
+     * crew seat between them).
      */
     static List<List<String>> rows(SeatingMap map, SeatingPlanBlock block) {
         SeatingMap.Section section = map.section(block.getSectionCode());
         if (section == null) {
             return List.of();
+        }
+        if (section.type() == SeatingMap.SectionType.DECK) {
+            Set<String> chosen = block.getKind() == PlanBlockKind.SEATS ? upper(block.getPlaces()) : null;
+            List<List<String>> out = new ArrayList<>();
+            List<String> run = new ArrayList<>();
+            SeatingMap.DeckSeat previous = null;
+            for (SeatingMap.DeckSeat seat : section.seats().values()) {
+                String key = SeatingMap.deckSeatKey(section.code(), seat.number());
+                if (seat.crew() || (chosen != null && !chosen.contains(upper(key)))) {
+                    continue;
+                }
+                boolean nextTo = previous != null && previous.row() == seat.row() && previous.col() + 1 == seat.col();
+                if (!nextTo && !run.isEmpty()) {
+                    out.add(run);
+                    run = new ArrayList<>();
+                }
+                run.add(key);
+                previous = seat;
+            }
+            if (!run.isEmpty()) {
+                out.add(run);
+            }
+            return out;
         }
         if (section.type() == SeatingMap.SectionType.UNITS) {
             Set<String> chosen = block.getKind() == PlanBlockKind.SECTION ? null : upper(block.getPlaces());
@@ -573,6 +608,19 @@ public class SeatingSale {
             }
         }
         return out;
+    }
+
+    /** A vehicle deck's seats' grid places (TIC-74), key to {row, column}; empty on every other section. */
+    static Map<String, int[]> grid(SeatingMap map, SeatingPlanBlock block) {
+        SeatingMap.Section section = map.section(block.getSectionCode());
+        if (section == null || section.type() != SeatingMap.SectionType.DECK) {
+            return Map.of();
+        }
+        Map<String, int[]> places = new java.util.HashMap<>();
+        for (SeatingMap.DeckSeat seat : section.seats().values()) {
+            places.put(SeatingMap.deckSeatKey(section.code(), seat.number()), new int[] {seat.row(), seat.col()});
+        }
+        return places;
     }
 
     /** A seat or unit is still sold by the block it was sold from (resurrect). */

@@ -1,6 +1,7 @@
 package com.innbucks.eventservice.controller;
 
 import com.innbucks.eventservice.dto.ApiResult;
+import com.innbucks.eventservice.entity.SeatingLayout;
 import com.innbucks.eventservice.dto.seating.CopyLayoutRequestDTO;
 import com.innbucks.eventservice.dto.seating.CreateLayoutRequestDTO;
 import com.innbucks.eventservice.dto.seating.LayoutCheckDTO;
@@ -77,6 +78,12 @@ public class SeatingLayoutController {
                     An organizer's layout is its own, on its own venue or a shared one. A layout created by
                     SUPER_ADMIN or PRODUCT_MANAGER joins InnBucks' shared catalogue and must be on a shared venue.
 
+                    `kind: VEHICLE` (TIC-74) is a bus's seat grid: no `venueId`, and `content.vehicle` holds one
+                    deck (`L`) or two (`L` and `U`), each a grid of up to 30 rows by 7 columns, with the cells that
+                    are a seat, the driver, a door, stairs, a toilet or luggage. Every seat carries the number the
+                    operator typed (1 to 4 letters or digits, unique in the vehicle ignoring case); its key is
+                    `L:12`. At most 120 seats.
+
                     The map is checked in full: every problem comes back at once, keyed by its place in the body
                     (`content.sections[0].rows[1].seatTo`). A field the map does not have is refused, never
                     dropped. Body at most 5 MB.""")
@@ -88,7 +95,11 @@ public class SeatingLayoutController {
                     @ExampleObject(name = "Map", value = SeatingExamples.VALIDATION_400),
                     @ExampleObject(name = "Vehicle", value = """
                             {"code":"400 BAD_REQUEST","message":"Validation failed",
-                             "data":{"kind":"Vehicle layouts are not available yet."}}"""),
+                             "data":{"content.vehicle.decks[0].cells[3].number":"Another seat already has number 2.",
+                                     "content.vehicle.decks[0].cells[7].col":"The column must be between 1 and the deck's number of columns."}}"""),
+                    @ExampleObject(name = "Vehicle with a venue", value = """
+                            {"code":"400 BAD_REQUEST","message":"Validation failed",
+                             "data":{"venueId":"A vehicle layout belongs to no venue. Leave it out."}}"""),
                     @ExampleObject(name = "Venue", value = """
                             {"code":"400 BAD_REQUEST","message":"Validation failed",
                              "data":{"venueId":"Venue not found."}}""")})),
@@ -108,7 +119,8 @@ public class SeatingLayoutController {
             description = """
                     Copies a version the caller can see (one of its own, or an APPROVED version of InnBucks'
                     shared catalogue) into a new layout owned by the caller, as version 1, a DRAFT.
-                    `copiedFromVersionId` records where it came from. `venueId` defaults to the source's venue.""")
+                    `copiedFromVersionId` records where it came from. `venueId` defaults to the source's venue; a
+                    VEHICLE layout's copy has no venue, so leave `venueId` out.""")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "Copied", content = @Content(examples =
             @ExampleObject(value = "{\"code\":\"201 CREATED\",\"message\":\"Layout copied\",\"data\":"
@@ -144,7 +156,8 @@ public class SeatingLayoutController {
             description = """
                     An organizer gets its own layouts and InnBucks' shared ones; staff get every layout. Each
                     carries its newest approved version and its open draft, without the map. On a shared
-                    layout an organizer sees approved versions only. Filter by `venueId`.""")
+                    layout an organizer sees approved versions only. Filter by `venueId` and by `kind`
+                    (`VENUE` or `VEHICLE`).""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "A page of layouts", content = @Content(examples =
             @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Layouts retrieved\",\"data\":{\"content\":["
@@ -153,11 +166,12 @@ public class SeatingLayoutController {
     })
     public ResponseEntity<ApiResult<Page<LayoutDTO>>> list(
             @RequestParam(required = false) UUID venueId,
+            @RequestParam(required = false) SeatingLayout.Kind kind,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size,
             Authentication authentication) {
         return ResponseEntity.ok(ApiResult.ok("Layouts retrieved",
-                layouts.list(SeatingCaller.of(authentication), venueId, page, size)));
+                layouts.list(SeatingCaller.of(authentication), venueId, kind, page, size)));
     }
 
     @GetMapping("/{layoutId}")
