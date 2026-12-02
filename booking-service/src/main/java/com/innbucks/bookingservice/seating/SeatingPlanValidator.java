@@ -118,10 +118,144 @@ public final class SeatingPlanValidator {
             }
         }
         Map<UUID, String> colours = colours(request == null ? null : request.categoryColours(), checked, errors);
+        List<PlanFeature> features = features(request == null ? null : request.features(), errors);
         if (!errors.isEmpty()) {
             throw errors.failure();
         }
-        return new CheckedPlan(versionId, List.copyOf(checked), colours);
+        return new CheckedPlan(versionId, List.copyOf(checked), colours, features);
+    }
+
+    public static final int MAX_FEATURES = 200;
+    static final int MIN_SHAPE_POINTS = 3;
+    static final int MAX_SHAPE_POINTS = 200;
+    static final int MAX_NAME_LENGTH = 100;
+
+    /**
+     * The event's own features (TIC-141), checked by the rules a layout's
+     * features follow in event-service ({@code LayoutValidator.features}):
+     * keep the two in step. Null when none were sent (the plan keeps its own).
+     * Types are stored upper case; names trimmed.
+     */
+    private static List<PlanFeature> features(List<PlanFeature> sent, Errors errors) {
+        if (sent == null) {
+            return null;
+        }
+        if (sent.size() > MAX_FEATURES) {
+            errors.add("features", "A plan can have at most " + MAX_FEATURES + " features.");
+            return null;
+        }
+        List<PlanFeature> out = new ArrayList<>();
+        for (int i = 0; i < sent.size(); i++) {
+            String path = "features[" + i + "]";
+            PlanFeature f = sent.get(i);
+            if (f == null) {
+                errors.add(path, "A feature is required.");
+                continue;
+            }
+            String type = f.type() == null ? null : f.type().trim().toUpperCase(java.util.Locale.ROOT);
+            if (type == null || type.isEmpty()) {
+                errors.add(path + ".type", "Choose the feature's type, e.g. PITCH, STAGE or LABEL.");
+                continue;
+            }
+            if (!PlanFeature.TYPES.contains(type)) {
+                errors.add(path + ".type", "Unknown value \"" + f.type().trim() + "\". Use one of: "
+                        + PlanFeature.TYPE_LIST + ".");
+                continue;
+            }
+            boolean ok = true;
+            if (PlanFeature.LABEL.equals(type)) {
+                ok &= name(f.name(), path + ".name", errors);
+                if (f.at() == null) {
+                    errors.add(path + ".at", "A label needs the point its text sits at.");
+                    ok = false;
+                } else {
+                    ok &= point(f.at(), path + ".at", errors);
+                }
+                if (f.shape() != null) {
+                    errors.add(path + ".shape", "A label is a point: use at, not shape.");
+                    ok = false;
+                }
+            } else {
+                if (f.name() != null) {
+                    ok &= name(f.name(), path + ".name", errors);
+                }
+                ok &= shape(f.shape(), path + ".shape", errors);
+                if (f.at() != null) {
+                    errors.add(path + ".at", "Only a label has at; this feature is drawn by its shape.");
+                    ok = false;
+                }
+            }
+            if (ok) {
+                out.add(new PlanFeature(type, f.name() == null ? null : f.name().trim(),
+                        f.shape() == null ? null : List.copyOf(f.shape()), f.at(),
+                        Boolean.TRUE.equals(f.above()) ? Boolean.TRUE : null));
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static boolean shape(List<SeatingMapContent.Point> shape, String path, Errors errors) {
+        if (shape == null || shape.size() < MIN_SHAPE_POINTS || shape.size() > MAX_SHAPE_POINTS) {
+            errors.add(path, "A shape needs " + MIN_SHAPE_POINTS + " to " + MAX_SHAPE_POINTS + " points.");
+            return false;
+        }
+        for (int i = 0; i < shape.size(); i++) {
+            if (!point(shape.get(i), path + "[" + i + "]", errors)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean point(SeatingMapContent.Point point, String path, Errors errors) {
+        if (!SeatingMap.onMap(point)) {
+            errors.add(path, "A point needs x and y between 0 and 1.");
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean name(String name, String path, Errors errors) {
+        if (name == null || name.isBlank()) {
+            errors.add(path, "A name is required.");
+            return false;
+        }
+        if (name.trim().length() > MAX_NAME_LENGTH) {
+            errors.add(path, "Use at most " + MAX_NAME_LENGTH + " characters.");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * A standing zone (TIC-141): a name and an outline that lies inside its
+     * section, on a block selling by count on a standing section. Null zone
+     * fields are fine; problems are recorded.
+     */
+    private static boolean zone(int i, PlanRequest.Block block, SeatingMap map, SeatingMap.Section section,
+                                Errors errors) {
+        if (block.zoneName() == null && block.zoneShape() == null) {
+            return true;
+        }
+        String path = "blocks[" + i + "]";
+        boolean ok = true;
+        if (block.zoneName() != null) {
+            ok = name(block.zoneName(), path + ".zoneName", errors);
+        }
+        if (block.zoneShape() != null && shape(block.zoneShape(), path + ".zoneShape", errors)) {
+            List<SeatingMapContent.Point> outline = map.outlineOf(section.code());
+            if (outline.size() < MIN_SHAPE_POINTS) {
+                errors.add(path + ".zoneShape", "Section " + section.code() + " has no outline on the map, so a "
+                        + "zone can't be drawn in it.");
+                ok = false;
+            } else if (!PlanGeometry.inside(block.zoneShape(), outline)) {
+                errors.add(path + ".zoneShape", "The zone must lie inside section " + section.code() + ".");
+                ok = false;
+            }
+        } else if (block.zoneShape() != null) {
+            ok = false;
+        }
+        return ok;
     }
 
     /**
@@ -199,13 +333,19 @@ public final class SeatingPlanValidator {
         if (section == null || block.kind() == null) {
             return null;
         }
+        if (section.type() != SeatingMap.SectionType.STANDING
+                && (block.zoneName() != null || block.zoneShape() != null)) {
+            errors.add(path + (block.zoneName() != null ? ".zoneName" : ".zoneShape"),
+                    "Only a block on a standing section has a zone.");
+            ok = false;
+        }
         if (section.type() != SeatingMap.SectionType.STANDING && block.capacity() != null) {
             errors.add(path + ".capacity", "Only a block on a standing section takes a capacity; this block sells "
                     + (section.type() == SeatingMap.SectionType.UNITS ? "its units." : "its seats."));
             ok = false;
         }
         return switch (section.type()) {
-            case STANDING -> standing(i, block, section, ok, errors);
+            case STANDING -> standing(i, block, map, section, ok, errors);
             case SEATED -> seated(i, block, section, ok, placeOwner, errors);
             case UNITS -> units(i, block, section, ok, placeOwner, errors);
             case DECK -> deck(i, block, section, ok, placeOwner, errors);
@@ -286,8 +426,8 @@ public final class SeatingPlanValidator {
         return key;
     }
 
-    private static CheckedPlan.Block standing(int i, PlanRequest.Block block, SeatingMap.Section section,
-                                              boolean ok, Errors errors) {
+    private static CheckedPlan.Block standing(int i, PlanRequest.Block block, SeatingMap map,
+                                              SeatingMap.Section section, boolean ok, Errors errors) {
         String path = "blocks[" + i + "]";
         if (block.sellMode() == SellMode.BY_SEAT) {
             errors.add(path + ".sellMode", "Section " + section.code() + " is standing and has no seats, so it is "
@@ -309,8 +449,11 @@ public final class SeatingPlanValidator {
                     + " places, so a block on it can't sell " + capacity + ".");
             return null;
         }
+        ok &= zone(i, block, map, section, errors);
         return ok ? new CheckedPlan.Block(i, block.id(), block.categoryId(), PlanBlockKind.SECTION,
-                SellMode.BY_COUNT, section.code(), null, capacity, capacity) : null;
+                SellMode.BY_COUNT, section.code(), null, capacity, capacity,
+                block.zoneName() == null ? null : block.zoneName().trim(),
+                block.zoneShape() == null ? null : List.copyOf(block.zoneShape())) : null;
     }
 
     private static CheckedPlan.Block seated(int i, PlanRequest.Block block, SeatingMap.Section section, boolean ok,

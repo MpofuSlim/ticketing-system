@@ -10,11 +10,17 @@ import java.util.UUID;
  * {@link SeatingPlanValidator} hands it back: every code spelled as the map
  * spells it, and each block's places counted.
  */
-public record CheckedPlan(UUID layoutVersionId, List<Block> blocks, Map<UUID, String> categoryColours) {
+public record CheckedPlan(UUID layoutVersionId, List<Block> blocks, Map<UUID, String> categoryColours,
+                          // The event's own features (TIC-141); null when none were sent (the plan keeps its own).
+                          List<PlanFeature> features) {
 
-    /** A plan whose colours were not sent: the stored ones are kept. */
+    /** A plan whose colours and features were not sent: the stored ones are kept. */
     public CheckedPlan(UUID layoutVersionId, List<Block> blocks) {
-        this(layoutVersionId, blocks, null);
+        this(layoutVersionId, blocks, null, null);
+    }
+
+    public CheckedPlan(UUID layoutVersionId, List<Block> blocks, Map<UUID, String> categoryColours) {
+        this(layoutVersionId, blocks, categoryColours, null);
     }
 
     /**
@@ -24,7 +30,14 @@ public record CheckedPlan(UUID layoutVersionId, List<Block> blocks, Map<UUID, St
      * BY_COUNT block only. {@code placeCount} is how many places it sells.
      */
     public record Block(int position, UUID id, UUID categoryId, PlanBlockKind kind, SellMode sellMode,
-                        String sectionCode, List<String> places, Integer capacity, int placeCount) {
+                        String sectionCode, List<String> places, Integer capacity, int placeCount,
+                        // A standing zone (TIC-141): display only, null when none.
+                        String zoneName, List<SeatingMapContent.Point> zoneShape) {
+
+        public Block(int position, UUID id, UUID categoryId, PlanBlockKind kind, SellMode sellMode,
+                     String sectionCode, List<String> places, Integer capacity, int placeCount) {
+            this(position, id, categoryId, kind, sellMode, sectionCode, places, capacity, placeCount, null, null);
+        }
 
         public boolean countBlock() {
             return sellMode == SellMode.BY_COUNT;

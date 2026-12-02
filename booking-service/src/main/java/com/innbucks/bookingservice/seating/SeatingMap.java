@@ -46,11 +46,20 @@ public final class SeatingMap {
     private final Map<String, Section> sections;
     /** How many decks the vehicle has; 0 on a venue map. */
     private final int decks;
+    /** Each venue section's outline, by upper-cased code (TIC-141). */
+    private final Map<String, List<SeatingMapContent.Point>> outlines;
 
-    private SeatingMap(UUID versionId, Map<String, Section> sections, int decks) {
+    private SeatingMap(UUID versionId, Map<String, Section> sections, int decks,
+                       Map<String, List<SeatingMapContent.Point>> outlines) {
         this.versionId = versionId;
         this.sections = sections;
         this.decks = decks;
+        this.outlines = outlines;
+    }
+
+    /** The outline of the section with this code; empty when the map has none (a deck, an older map). */
+    public List<SeatingMapContent.Point> outlineOf(String sectionCode) {
+        return sectionCode == null ? List.of() : outlines.getOrDefault(upper(sectionCode), List.of());
     }
 
     /** A vehicle's map (TIC-74). */
@@ -151,6 +160,7 @@ public final class SeatingMap {
             }
         }
         Map<String, Section> sections = new LinkedHashMap<>();
+        Map<String, List<SeatingMapContent.Point>> outlines = new HashMap<>();
         int decks = 0;
         if (content != null && content.vehicle() != null && content.vehicle().decks() != null) {
             for (SeatingMapContent.Deck d : content.vehicle().decks()) {
@@ -173,9 +183,21 @@ public final class SeatingMap {
                             + s.type());
                 }
                 sections.put(upper(s.code()), Section.of(s, type, gateNames));
+                if (s.shape() != null && s.shape().stream().allMatch(SeatingMap::onMap)) {
+                    outlines.put(upper(s.code()), List.copyOf(s.shape()));
+                }
             }
         }
-        return new SeatingMap(versionId, Collections.unmodifiableMap(sections), decks);
+        return new SeatingMap(versionId, Collections.unmodifiableMap(sections), decks,
+                Collections.unmodifiableMap(outlines));
+    }
+
+    static boolean onMap(SeatingMapContent.Point p) {
+        return p != null && fraction(p.x()) && fraction(p.y());
+    }
+
+    private static boolean fraction(Double v) {
+        return v != null && !v.isNaN() && v >= 0 && v <= 1;
     }
 
     /** A map this build can't sell on (a section type it does not know). */

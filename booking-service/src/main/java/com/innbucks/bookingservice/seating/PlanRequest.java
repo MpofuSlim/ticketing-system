@@ -11,10 +11,16 @@ import java.util.UUID;
  * colours, empty = none). Checked against the map by
  * {@link SeatingPlanValidator}; nothing here is trusted until then.
  */
-public record PlanRequest(UUID layoutVersionId, List<Block> blocks, Map<UUID, String> categoryColours) {
+public record PlanRequest(UUID layoutVersionId, List<Block> blocks, Map<UUID, String> categoryColours,
+                          // The event's own features (TIC-141): null = keep the plan's, empty = none.
+                          List<PlanFeature> features) {
 
     public PlanRequest(UUID layoutVersionId, List<Block> blocks) {
-        this(layoutVersionId, blocks, null);
+        this(layoutVersionId, blocks, null, null);
+    }
+
+    public PlanRequest(UUID layoutVersionId, List<Block> blocks, Map<UUID, String> categoryColours) {
+        this(layoutVersionId, blocks, categoryColours, null);
     }
 
     /**
@@ -34,16 +40,26 @@ public record PlanRequest(UUID layoutVersionId, List<Block> blocks, Map<UUID, St
      *       seating: its seats, none named).</li>
      *   <li>{@code capacity}: for a block on a standing section only; left out, the
      *       block sells the whole section.</li>
+     *   <li>{@code zoneName} and {@code zoneShape} (TIC-141): for a block on a
+     *       standing section only, a name and an outline inside the section, so
+     *       one approved standing section can be sold as zones ("Golden
+     *       Circle" in front of this show's stage). Display only.</li>
      * </ul>
      */
     public record Block(UUID id, UUID categoryId, PlanBlockKind kind, String sectionCode,
                         List<String> rows, List<String> seats, List<String> units, Integer capacity,
-                        SellMode sellMode) {
+                        SellMode sellMode, String zoneName, List<SeatingMapContent.Point> zoneShape) {
+
+        public Block(UUID id, UUID categoryId, PlanBlockKind kind, String sectionCode,
+                     List<String> rows, List<String> seats, List<String> units, Integer capacity,
+                     SellMode sellMode) {
+            this(id, categoryId, kind, sectionCode, rows, seats, units, capacity, sellMode, null, null);
+        }
 
         /** A new block, sold the way its section sells. */
         public Block(UUID categoryId, PlanBlockKind kind, String sectionCode,
                      List<String> rows, List<String> seats, List<String> units, Integer capacity) {
-            this(null, categoryId, kind, sectionCode, rows, seats, units, capacity, null);
+            this(null, categoryId, kind, sectionCode, rows, seats, units, capacity, null, null, null);
         }
     }
 }
