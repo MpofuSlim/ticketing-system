@@ -166,10 +166,12 @@ public class BookingItem {
 
     /**
      * Where a ticket sold on a vehicle's plan sits, as printed: "Seat 12",
-     * "Upper deck, Seat 12" (V45, TIC-74). Written once at the sale; null on
-     * every other ticket, which prints its place from the key.
+     * "Upper deck, Seat 12" (V45, TIC-74); or a venue seat whose section names
+     * its stand or tier, "East Stand, Upper, Section N1, Row A, Seat 12" (V47,
+     * TIC-139). Written once at the sale; null on every other ticket, which
+     * prints its place from the key.
      */
-    @Column(name = "seat_label", length = 80, updatable = false)
+    @Column(name = "seat_label", length = 400, updatable = false)
     private String seatLabel;
 
     /**

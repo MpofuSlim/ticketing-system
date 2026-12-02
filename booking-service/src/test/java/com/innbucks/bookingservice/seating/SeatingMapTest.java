@@ -57,6 +57,34 @@ class SeatingMapTest {
         });
     }
 
+    @Test
+    void aSectionWithAStandOrTier_printsThemBeforeThePlace() {
+        SeatingMap map = SeatingMap.of(SeatingMaps.VERSION, new SeatingMapContent(1, List.of(
+                new SeatingMapContent.Section("N1", "North 1", "SEATED", 20, List.of(
+                        new SeatingMapContent.Row("A", 1, 10, null, null, null)), null, null,
+                        " East  Stand ", "Upper"),
+                new SeatingMapContent.Section("VIP", "VIP", "UNITS", 30, null, List.of(
+                        new SeatingMapContent.Unit("T4", "Table 4", 6, null)), null, "East Stand", null),
+                new SeatingMapContent.Section("GA", "Floor", "STANDING", 500, null, null, null, null, "Lower"),
+                new SeatingMapContent.Section("S", "South", "STANDING", 10, null, null, null, " ", null))));
+
+        assertThat(map.placeLabel("n1", "N1:A:12")).isEqualTo("East Stand, Upper, Section N1, Row A, Seat 12");
+        assertThat(map.placeLabel("VIP", "VIP:T4")).isEqualTo("East Stand, Section VIP, T4");
+        assertThat(map.placeLabel("GA", null)).isEqualTo("Lower, Section GA");
+        assertThat(map.placeLabel("S", null)).as("blank names nothing: printed from the key as before").isNull();
+        assertThat(SeatingMaps.map().placeLabel("N1", "N1:A:1")).as("a map with neither").isNull();
+    }
+
+    @Test
+    void aLabelPastTheColumn_isLeftToTheKey() {
+        String hundred = "x".repeat(100);
+        SeatingMap map = SeatingMap.of(SeatingMaps.VERSION, new SeatingMapContent(1, List.of(
+                new SeatingMapContent.Section("N1", "North 1", "STANDING", 20, null, null, null, hundred, hundred))));
+
+        assertThat(map.placeLabel("N1", null)).hasSizeLessThanOrEqualTo(SeatingMap.MAX_LABEL);
+        assertThat(map.placeLabel("N1", "N1:" + "y".repeat(300))).isNull();
+    }
+
     /** Row 1 is seats 1-8 with an aisle after 4; row 2 is seats 1-6 with seat 4 removed and an aisle after it. */
     private static SeatingMap aisleMap() {
         return SeatingMap.of(SeatingMaps.VERSION, new SeatingMapContent(1, List.of(

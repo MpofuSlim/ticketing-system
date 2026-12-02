@@ -46,10 +46,17 @@ public record SeatingMapContent(Integer schemaVersion, List<Gate> gates, List<Se
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Section(String code, String name, String type, Integer capacity,
-                          List<Row> rows, List<Unit> units, List<String> gates) {
+                          List<Row> rows, List<Unit> units, List<String> gates,
+                          // The stand (TIC-132) and the tier (TIC-139): labels, printed on the ticket.
+                          String group, String level) {
 
         public Section(String code, String name, String type, Integer capacity, List<Row> rows, List<Unit> units) {
-            this(code, name, type, capacity, rows, units, null);
+            this(code, name, type, capacity, rows, units, null, null, null);
+        }
+
+        public Section(String code, String name, String type, Integer capacity, List<Row> rows, List<Unit> units,
+                       List<String> gates) {
+            this(code, name, type, capacity, rows, units, gates, null, null);
         }
     }
 
