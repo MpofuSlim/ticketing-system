@@ -13,12 +13,14 @@ import com.innbucks.eventservice.exception.ApiProblemException;
 import com.innbucks.eventservice.exception.FieldErrorsException;
 import com.innbucks.eventservice.exception.ForbiddenException;
 import com.innbucks.eventservice.exception.NotFoundException;
+import com.innbucks.eventservice.repository.SeatingLayoutImageRepository;
 import com.innbucks.eventservice.repository.SeatingLayoutRepository;
 import com.innbucks.eventservice.repository.SeatingLayoutVersionRepository;
 import com.innbucks.eventservice.repository.SeatingLayoutVersionRow;
 import com.innbucks.eventservice.repository.VenueRepository;
 import com.innbucks.eventservice.seating.LayoutContent;
 import com.innbucks.eventservice.seating.LayoutContentCodec;
+import com.innbucks.eventservice.seating.LayoutImages;
 import com.innbucks.eventservice.seating.LayoutSummary;
 import com.innbucks.eventservice.seating.LayoutValidator;
 import jakarta.persistence.criteria.Predicate;
@@ -31,6 +33,8 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -80,6 +84,7 @@ public class SeatingLayoutService {
     private final SeatingLayoutVersionRepository versions;
     private final VenueRepository venueRepository;
     private final VenueService venueService;
+    private final SeatingLayoutImageRepository images;
 
     // ---------------------------------------------------------------- layouts
 
@@ -107,7 +112,7 @@ public class SeatingLayoutService {
                 .name(request.getName().trim())
                 .ownerOrganizerUuid(owner)
                 .build());
-        newVersion(layout.getLayoutId(), 1, content);
+        newVersion(layout.getLayoutId(), 1, content, null);
         log.info("Seating layout created layoutId={} kind={} venueId={} shared={}", layout.getLayoutId(), kind,
                 layout.getVenueId(), owner == null);
         return detail(caller, layout, venue);
@@ -142,7 +147,7 @@ public class SeatingLayoutService {
                 .ownerOrganizerUuid(owner)
                 .copiedFromVersionId(source.getVersionId())
                 .build());
-        newVersion(layout.getLayoutId(), 1, source.layout());
+        newVersion(layout.getLayoutId(), 1, source.layout(), source);
         log.info("Seating layout copied layoutId={} fromVersionId={}", layout.getLayoutId(), source.getVersionId());
         return detail(caller, layout, venue);
     }
@@ -221,17 +226,20 @@ public class SeatingLayoutService {
                             + "before starting a new draft.",
                     Map.of("number", open.getNumber(), "status", open.getStatus().name()));
         });
+        // The newest version: the map to start from when none is sent, and the
+        // image (TIC-2) the new draft keeps either way.
+        SeatingLayoutVersion newest = versions.findFirstByLayoutIdOrderByNumberDesc(layoutId).orElse(null);
         LayoutContent map;
         if (content != null) {
             map = LayoutContentCodec.parse(content, "content");
             requireContentFits(kind, map);
+        } else if (newest != null) {
+            map = newest.layout();
         } else {
-            map = versions.findFirstByLayoutIdOrderByNumberDesc(layoutId)
-                    .map(SeatingLayoutVersion::layout)
-                    .orElseThrow(() -> new FieldErrorsException(Map.of("content",
-                            "This layout has no version to start from. Send the map.")));
+            throw new FieldErrorsException(Map.of("content",
+                    "This layout has no version to start from. Send the map."));
         }
-        newVersion(layoutId, versions.nextNumber(layoutId), map);
+        newVersion(layoutId, versions.nextNumber(layoutId), map, newest);
         return detail(caller, layout, null);
     }
 
@@ -275,6 +283,21 @@ public class SeatingLayoutService {
                 .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
         requireDraft(version);
         versions.delete(version);
+        String image = version.getImageKey();
+        if (image != null) {
+            // After the commit, best-effort: an image nothing names any more
+            // goes (TIC-2). A failure leaves an unused image, nothing worse.
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    try {
+                        images.deleteIfUnused(image);
+                    } catch (RuntimeException e) {
+                        log.warn("Unused layout image not removed key={} error={}", image, e.toString());
+                    }
+                }
+            });
+        }
     }
 
     /** Checks a map without saving it. */
@@ -321,12 +344,16 @@ public class SeatingLayoutService {
         }
     }
 
-    private void newVersion(UUID layoutId, int number, LayoutContent content) {
+    /** A new DRAFT holding {@code content}, with {@code imageFrom}'s image (TIC-2) when given. */
+    private void newVersion(UUID layoutId, int number, LayoutContent content, SeatingLayoutVersion imageFrom) {
         SeatingLayoutVersion version = SeatingLayoutVersion.builder()
                 .versionId(UUID.randomUUID())
                 .layoutId(layoutId)
                 .number(number)
                 .status(SeatingLayoutVersion.Status.DRAFT)
+                .imageKey(imageFrom == null ? null : imageFrom.getImageKey())
+                .imageWidth(imageFrom == null ? null : imageFrom.getImageWidth())
+                .imageHeight(imageFrom == null ? null : imageFrom.getImageHeight())
                 .build();
         version.setContent(checked(content));
         versions.saveAndFlush(version);
@@ -474,6 +501,7 @@ public class SeatingLayoutService {
                 .rejectionReason(r.rejectionReason())
                 .createdAt(r.createdAt())
                 .updatedAt(r.updatedAt())
+                .image(LayoutImages.view(r.imageKey(), r.imageWidth(), r.imageHeight()))
                 .build();
     }
 
@@ -513,6 +541,7 @@ public class SeatingLayoutService {
                 .rejectionReason(withWorkFields ? v.getRejectionReason() : null)
                 .createdAt(withWorkFields ? v.getCreatedAt() : null)
                 .updatedAt(withWorkFields ? v.getUpdatedAt() : null)
+                .image(LayoutImages.view(v.getImageKey(), v.getImageWidth(), v.getImageHeight()))
                 .content(v.layout())
                 .build();
     }

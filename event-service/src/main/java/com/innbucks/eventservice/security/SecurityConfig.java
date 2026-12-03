@@ -97,6 +97,9 @@ public class SecurityConfig {
                         // changes and carries no owner. Exactly this path; every other
                         // /venues and /seating-layouts call needs a session.
                         .requestMatchers(HttpMethod.GET, "/seating-layouts/approved/*").permitAll()
+                        // A layout image file (TIC-2): its address is the hash of
+                        // the upload, never guessable, and it never changes.
+                        .requestMatchers(HttpMethod.GET, "/seating-layouts/images/*/*").permitAll()
                         // Internal: booking-service decrements availability on confirm.
                         .requestMatchers(HttpMethod.PATCH, "/events/*/availability/consume").permitAll()
                         // Internal: booking-service restores availability on reverse of a

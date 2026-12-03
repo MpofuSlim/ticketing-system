@@ -44,4 +44,6 @@ public class LayoutVersionSummaryDTO {
     private String rejectionReason;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+    @Schema(description = "The version's backdrop image (TIC-2); absent when it has none.")
+    private LayoutImageDTO image;
 }

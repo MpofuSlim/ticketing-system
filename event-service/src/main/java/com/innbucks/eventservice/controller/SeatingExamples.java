@@ -56,6 +56,19 @@ final class SeatingExamples {
              "unitCount":0,"standingCapacity":500,"totalCapacity":540,"createdAt":"2026-11-30T10:10:00+02:00",
              "updatedAt":"2026-11-30T10:25:00+02:00","content":""" + MAP + "}";
 
+    static final String IMAGE = """
+            {"url":"/seating-layouts/images/9f2c41d0b7e85a3c6d1f4e2a8b0c7d5e9f3a1b6c4d8e2f0a7b5c3d1e9f8a6b4c/2048.jpg",
+             "width":2048,"height":1366,
+             "sizes":[{"width":1024,"height":683,"url":"/seating-layouts/images/9f2c41d0b7e85a3c6d1f4e2a8b0c7d5e9f3a1b6c4d8e2f0a7b5c3d1e9f8a6b4c/1024.jpg"},
+                      {"width":2048,"height":1366,"url":"/seating-layouts/images/9f2c41d0b7e85a3c6d1f4e2a8b0c7d5e9f3a1b6c4d8e2f0a7b5c3d1e9f8a6b4c/2048.jpg"}]}""";
+
+    static final String VERSION_WITH_IMAGE = """
+            {"layoutId":"5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d","versionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+             "number":1,"status":"DRAFT","revision":1,"schemaVersion":1,"sectionCount":2,"seatCount":40,
+             "unitCount":0,"standingCapacity":500,"totalCapacity":540,"createdAt":"2026-11-30T10:10:00+02:00",
+             "updatedAt":"2026-11-30T10:30:00+02:00","image":""" + IMAGE + """
+            ,"content":""" + MAP + "}";
+
     static final String APPROVED_VERSION = """
             {"layoutId":"5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d","versionId":"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
              "number":1,"status":"APPROVED","schemaVersion":1,"sectionCount":2,"seatCount":40,"unitCount":0,
