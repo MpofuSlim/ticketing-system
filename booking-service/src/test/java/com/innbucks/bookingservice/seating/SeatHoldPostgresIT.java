@@ -283,4 +283,101 @@ class SeatHoldPostgresIT extends BookingStockPostgresTestBase {
             }
         }
     }
+
+    // ------------------------------------------------- count blocks (step 2)
+
+    private UUID floorBlock() {
+        return jdbc.queryForObject("""
+                SELECT b.id FROM seating_plan_blocks b JOIN seating_plans p ON p.id = b.plan_id
+                WHERE p.event_id = ? AND b.section_code = 'F'""", UUID.class, eventId);
+    }
+
+    private MvcResult setBlock(String auth, UUID blockId, String body) throws Exception {
+        return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .put("/seating-plans/events/" + eventId + "/holds/blocks/" + blockId).header("Authorization", auth)
+                .contentType(MediaType.APPLICATION_JSON).content(body)).andReturn();
+    }
+
+    private MvcResult bookFloor(String phone, int n) throws Exception {
+        StringBuilder seats = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            seats.append(i == 0 ? "" : ",").append("{\"categoryId\":\"").append(floor).append("\"}");
+        }
+        return mvc.perform(post("/bookings").contentType(MediaType.APPLICATION_JSON).content("""
+                {"eventId":"%s","customerName":"Rufaro Moyo","phoneNumber":"%s","seats":[%s]}
+                """.formatted(eventId, phone, seats))).andReturn();
+    }
+
+    @Test
+    void aCountBlocksPlacesKeptOffSale_areNeverSold_andMustFitBesideWhatIsSold() throws Exception {
+        UUID block = floorBlock();
+        MvcResult set = setBlock(organizerBearer(organizer), block, "{\"places\":399,\"reason\":\"Sponsors\"}");
+        assertThat(set.getResponse().getStatus()).as(set.getResponse().getContentAsString()).isEqualTo(200);
+        JsonNode view = body(set).path("data");
+        assertThat(view.path("keptOffSale").asInt()).isEqualTo(399);
+        assertThat(view.path("free").asInt()).isEqualTo(1);
+        assertThat(view.path("heldBy").asText()).isEqualTo("You");
+
+        // One place left: two tickets are sold out, one sells.
+        MvcResult two = bookFloor("+263771234567", 2);
+        assertThat(two.getResponse().getStatus()).isEqualTo(409);
+        assertThat(bookFloor("+263771234568", 1).getResponse().getStatus()).isEqualTo(201);
+
+        // Keeping all 400 off sale no longer fits beside the one held for a buyer.
+        MvcResult tooMany = setBlock(organizerBearer(organizer), block, "{\"places\":400,\"reason\":\"All\"}");
+        assertThat(tooMany.getResponse().getStatus()).isEqualTo(409);
+        assertThat(body(tooMany).path("data").path("errorCode").asText()).isEqualTo(SeatHoldService.NOT_ENOUGH_PLACES);
+        assertThat(body(tooMany).path("data").path("mostYouCanKeep").asInt()).isEqualTo(399);
+        assertThat(jdbc.queryForObject("SELECT blocked FROM seating_count_stock WHERE block_id = ?", Integer.class,
+                block)).isEqualTo(399);
+
+        // The same number again changes nothing; a reason is required above 0.
+        assertThat(setBlock(organizerBearer(organizer), block, "{\"places\":399,\"reason\":\"Sponsors\"}")
+                .getResponse().getStatus()).isEqualTo(200);
+        assertThat(body(setBlock(organizerBearer(organizer), block, "{\"places\":10}")).path("data")
+                .path("errorCode").asText()).isEqualTo("REASON_REQUIRED");
+
+        // The list shows it; 0 puts them all back, and the record has both.
+        assertThat(body(mvc.perform(get("/seating-plans/events/" + eventId + "/holds")
+                        .header("Authorization", organizerBearer(organizer))).andReturn())
+                .path("data").path("blocks").get(0).path("keptOffSale").asInt()).isEqualTo(399);
+        JsonNode cleared = body(setBlock(staffBearer(), block, "{\"places\":0}")).path("data");
+        assertThat(cleared.path("keptOffSale").asInt()).isZero();
+        assertThat(cleared.path("free").asInt()).isEqualTo(399);
+        assertThat(jdbc.queryForList("SELECT action || ' ' || places FROM seating_hold_events WHERE event_id = ? "
+                + "ORDER BY at", String.class, eventId)).containsExactly("SET 399", "SET 0");
+        assertThat(bookFloor("+263771234569", 2).getResponse().getStatus()).isEqualTo(201);
+    }
+
+    @Test
+    void aPlanCantShrinkACountBlockBelowWhatIsKeptOffSale_andOnlyCountBlocksTakeANumber() throws Exception {
+        UUID block = floorBlock();
+        setBlock(organizerBearer(organizer), block, "{\"places\":300,\"reason\":\"Sponsors\"}");
+        long revision = jdbc.queryForObject("SELECT revision FROM seating_plans WHERE event_id = ?", Long.class,
+                eventId);
+        Throwable shrink = catchThrowableOf(() -> plans.save(eventId, revision, new PlanRequest(SeatingMaps.VERSION,
+                List.of(
+                        new PlanRequest.Block(block, floor, PlanBlockKind.SECTION, "F", null, null, null, 200,
+                                SellMode.BY_COUNT),
+                        new PlanRequest.Block(general, PlanBlockKind.ROWS, "N1", List.of("A"), null, null, null),
+                        new PlanRequest.Block(vip, PlanBlockKind.UNITS, "VIP", null, null, List.of("T1", "T2"),
+                                null))),
+                SeatingMaps.map(), Set.of(floor, general, vip), "organizer@example.com"));
+        assertThat(shrink).isInstanceOf(com.innbucks.bookingservice.exception.ApiProblemException.class);
+        assertThat(((com.innbucks.bookingservice.exception.ApiProblemException) shrink).getErrorCode())
+                .isEqualTo("SEATING_PLAN_INVALID");
+        assertThat(jdbc.queryForObject("SELECT capacity FROM seating_count_stock WHERE block_id = ?", Integer.class,
+                block)).isEqualTo(400);
+
+        UUID seatBlock = jdbc.queryForObject("""
+                SELECT b.id FROM seating_plan_blocks b JOIN seating_plans p ON p.id = b.plan_id
+                WHERE p.event_id = ? AND b.section_code = 'N1'""", UUID.class, eventId);
+        MvcResult notCount = setBlock(organizerBearer(organizer), seatBlock, "{\"places\":1,\"reason\":\"x\"}");
+        assertThat(notCount.getResponse().getStatus()).isEqualTo(404);
+        assertThat(body(notCount).path("data").path("errorCode").asText()).isEqualTo(SeatHoldService.BLOCK_NOT_FOUND);
+    }
+
+    private static Throwable catchThrowableOf(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        return org.assertj.core.api.Assertions.catchThrowable(call);
+    }
 }

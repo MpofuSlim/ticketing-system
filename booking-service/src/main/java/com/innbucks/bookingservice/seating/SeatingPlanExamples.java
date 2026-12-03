@@ -150,7 +150,11 @@ final class SeatingPlanExamples {
               "heldAt":"2026-12-03T12:30:00+02:00"},
              {"seatKey":"N1:A:13","sectionCode":"N1","blockId":"3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607",
               "categoryId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","reason":"Camera position","heldBy":"You",
-              "heldAt":"2026-12-03T12:30:00+02:00"}]}}""";
+              "heldAt":"2026-12-03T12:30:00+02:00"}],
+             "blocks":[{"blockId":"8a7b6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d","sectionCode":"F",
+              "categoryId":"1b2c3d4e-5f60-4718-92a3-b4c5d6e7f809","capacity":400,"sold":120,"held":4,
+              "keptOffSale":20,"free":256,"reason":"Sponsor allocation","heldBy":"You",
+              "heldAt":"2026-12-03T13:00:00+02:00"}]}}""";
 
     static final String HOLD_200 = """
             {"code":"200 OK","message":"Seats kept off sale","data":{"held":[
@@ -177,4 +181,18 @@ final class SeatingPlanExamples {
             {"code":"200 OK","message":"Seat holds history retrieved","data":[
              {"seatKey":"N1:A:12","action":"RELEASE","reason":"Camera moved","by":"InnBucks","at":"2026-12-03T15:00:00+02:00"},
              {"seatKey":"N1:A:12","action":"HOLD","reason":"Camera position","by":"You","at":"2026-12-03T12:30:00+02:00"}]}""";
+
+    static final String BLOCK_HOLD_200 = """
+            {"code":"200 OK","message":"Places kept off sale","data":{"blockId":"8a7b6c5d-4e3f-4a2b-9c1d-0e9f8a7b6c5d",
+             "sectionCode":"F","categoryId":"1b2c3d4e-5f60-4718-92a3-b4c5d6e7f809","capacity":400,"sold":120,"held":4,
+             "keptOffSale":20,"free":256,"reason":"Sponsor allocation","heldBy":"You",
+             "heldAt":"2026-12-03T13:00:00+02:00"}}""";
+
+    static final String BLOCK_HOLD_NOT_ENOUGH_409 = """
+            {"code":"409 CONFLICT","message":"Only 276 of section F's places can be kept off sale: the rest are sold or held for buyers. Nothing was changed.",
+             "data":{"errorCode":"NOT_ENOUGH_PLACES","mostYouCanKeep":276,"places":300}}""";
+
+    static final String BLOCK_NOT_FOUND_404 = """
+            {"code":"404 NOT_FOUND","message":"This plan has no block sold by count with that id.",
+             "data":{"errorCode":"BLOCK_NOT_FOUND"}}""";
 }

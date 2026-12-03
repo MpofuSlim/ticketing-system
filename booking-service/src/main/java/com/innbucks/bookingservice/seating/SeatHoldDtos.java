@@ -46,8 +46,40 @@ public final class SeatHoldDtos {
 
     @Schema(name = "SeatHolds")
     public record HoldsView(
-            @Schema(description = "How many seats are kept off sale.", example = "2") int count,
-            List<HeldSeatView> seats) { }
+            @Schema(description = "How many seats and units are kept off sale.", example = "2") int count,
+            List<HeldSeatView> seats,
+            @Schema(description = "Blocks sold by count (standing, unreserved) with places kept off sale.")
+            List<BlockHoldView> blocks) { }
+
+    @Schema(name = "BlockHoldRequest")
+    public record BlockHoldBody(
+            @Schema(description = "Required. How many of the block's places to keep off sale, 0 or more: the "
+                    + "new total, not an addition. 0 puts them all back on sale.", example = "20") Integer places,
+            @Schema(description = "Conditional: required when places is above 0, 1 to 200 characters.",
+                    example = "Sponsor allocation") String reason) { }
+
+    @Schema(name = "BlockHold")
+    public record BlockHoldView(
+            UUID blockId,
+            @Schema(example = "F") String sectionCode,
+            UUID categoryId,
+            @Schema(description = "The block's places.", example = "400") int capacity,
+            @Schema(example = "120") int sold,
+            @Schema(description = "Held for buyers paying now.", example = "4") int held,
+            @Schema(description = "Kept off sale.", example = "20") int keptOffSale,
+            @Schema(description = "What buyers can still get: capacity - sold - held - keptOffSale.",
+                    example = "256") int free,
+            @Schema(example = "Sponsor allocation") String reason,
+            @Schema(description = "As for seats: \"You\", \"InnBucks\", or the account for staff.",
+                    example = "You") String heldBy,
+            LocalDateTime heldAt) {
+
+        static BlockHoldView of(SeatHoldService.BlockHold h, SeatingPlanEndpoints.Caller caller) {
+            return new BlockHoldView(h.blockId(), h.sectionCode(), h.categoryId(), h.capacity(), h.sold(), h.held(),
+                    h.keptOffSale(), h.free(), h.reason(), h.heldBy() == null ? null : who(h.heldBy(), caller),
+                    h.heldAt());
+        }
+    }
 
     @Schema(name = "SeatHoldResult")
     public record HoldView(
@@ -64,14 +96,17 @@ public final class SeatHoldDtos {
     @Schema(name = "SeatHoldEvent")
     public record HistoryEntry(
             @Schema(example = "N1:A:12") String seatKey,
-            @Schema(description = "HOLD or RELEASE.", example = "HOLD") String action,
+            @Schema(description = "HOLD or RELEASE for a seat; SET for a count block, whose seatKey is its "
+                    + "section code.", example = "HOLD") String action,
+            @Schema(description = "SET only: how many of the block's places are now kept off sale.")
+            Integer places,
             @Schema(example = "Camera position") String reason,
             @Schema(description = "Who did it, as for heldBy.", example = "You") String by,
             LocalDateTime at) {
 
         static HistoryEntry of(SeatHoldEvent e, SeatingPlanEndpoints.Caller caller) {
-            return new HistoryEntry(e.getPlaceKey(), e.getAction().name(), e.getReason(), who(e.getActor(), caller),
-                    e.getAt());
+            return new HistoryEntry(e.getPlaceKey(), e.getAction().name(), e.getPlaces(), e.getReason(),
+                    who(e.getActor(), caller), e.getAt());
         }
     }
 

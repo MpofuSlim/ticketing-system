@@ -334,6 +334,34 @@ public class SeatingPlanController {
                 endpoints.release(eventId, body, caller(authentication))));
     }
 
+    @PutMapping("/events/{eventId}/holds/blocks/{blockId}")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Keep a number of a count block's places off sale",
+            description = """
+                    For a block sold by count (standing, unreserved), which has no seats to name: sets how many of
+                    its places are kept off sale. `places` is the new total, so sending it twice changes nothing; 0
+                    puts them all back on sale. It must fit beside what is sold and held (409 NOT_ENOUGH_PLACES,
+                    `data.mostYouCanKeep`). A reason is required above 0. The plan and its revision don't change.
+                    Recorded in the history as SET.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    SeatingPlanExamples.BLOCK_HOLD_200))),
+            @ApiResponse(responseCode = "400", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.HOLD_REASON_400))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = {
+                    @ExampleObject(name = "No such count block", value = SeatingPlanExamples.BLOCK_NOT_FOUND_404),
+                    @ExampleObject(name = "Not your event, or unknown", value = SeatingPlanExamples.EVENT_404)})),
+            @ApiResponse(responseCode = "409", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.BLOCK_HOLD_NOT_ENOUGH_409)))
+    })
+    public ResponseEntity<ApiResult<SeatHoldDtos.BlockHoldView>> setBlockHold(
+            @PathVariable UUID eventId, @PathVariable UUID blockId,
+            @RequestBody(required = false) SeatHoldDtos.BlockHoldBody body, Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Places kept off sale",
+                endpoints.setBlockHold(eventId, blockId, body, caller(authentication))));
+    }
+
     @GetMapping("/events/{eventId}/holds/history")
     @PreAuthorize(READERS)
     @Operation(summary = "Who kept which seats off sale, and when",

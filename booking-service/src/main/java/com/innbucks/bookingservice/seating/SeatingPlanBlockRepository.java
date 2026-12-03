@@ -28,8 +28,9 @@ public interface SeatingPlanBlockRepository extends JpaRepository<SeatingPlanBlo
             + "group by b.categoryId")
     List<CategoryCount> claimsByCategory(@Param("ids") Collection<UUID> ids);
 
-    /** Places sold or held on count blocks (standing, unreserved), per ticket type. */
-    @Query("select new com.innbucks.bookingservice.seating.CategoryCount(b.categoryId, sum(s.sold + s.held)) "
+    /** Places sold, held or kept off sale on count blocks (standing, unreserved), per ticket type. */
+    @Query("select new com.innbucks.bookingservice.seating.CategoryCount(b.categoryId, "
+            + "sum(s.sold + s.held + s.blocked)) "
             + "from SeatingCountStock s, SeatingPlanBlock b where b.id = s.blockId and b.categoryId in :ids "
             + "group by b.categoryId")
     List<CategoryCount> countStockByCategory(@Param("ids") Collection<UUID> ids);

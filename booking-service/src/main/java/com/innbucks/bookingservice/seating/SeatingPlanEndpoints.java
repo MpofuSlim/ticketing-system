@@ -192,7 +192,16 @@ public class SeatingPlanEndpoints {
         requireEvent(eventId, caller);
         List<SeatHoldDtos.HeldSeatView> seatsHeld = holds.held(eventId).stream()
                 .map(s -> SeatHoldDtos.HeldSeatView.of(s, caller)).toList();
-        return new SeatHoldDtos.HoldsView(seatsHeld.size(), seatsHeld);
+        List<SeatHoldDtos.BlockHoldView> blocksHeld = holds.heldBlocks(eventId).stream()
+                .map(h -> SeatHoldDtos.BlockHoldView.of(h, caller)).toList();
+        return new SeatHoldDtos.HoldsView(seatsHeld.size(), seatsHeld, blocksHeld);
+    }
+
+    public SeatHoldDtos.BlockHoldView setBlockHold(UUID eventId, UUID blockId, SeatHoldDtos.BlockHoldBody body,
+                                                   Caller caller) {
+        requireEvent(eventId, caller);
+        return SeatHoldDtos.BlockHoldView.of(holds.setBlockHold(eventId, blockId, body == null ? null : body.places(),
+                body == null ? null : body.reason(), caller.actor()), caller);
     }
 
     public SeatHoldDtos.HoldView hold(UUID eventId, SeatHoldDtos.HoldBody body, Caller caller) {

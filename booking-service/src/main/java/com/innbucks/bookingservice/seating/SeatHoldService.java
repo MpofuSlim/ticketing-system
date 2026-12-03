@@ -50,17 +50,20 @@ public class SeatHoldService {
     private final SeatingPlanRepository plans;
     private final SeatingPlanBlockRepository blocks;
     private final SeatingClaimRepository claims;
+    private final SeatingCountStockRepository countStock;
     private final SeatHoldEventRepository events;
     private final SeatingMapReader maps;
     private final TransactionTemplate write;
     private final TransactionTemplate read;
 
     public SeatHoldService(SeatingPlanRepository plans, SeatingPlanBlockRepository blocks,
-                           SeatingClaimRepository claims, SeatHoldEventRepository events, SeatingMapReader maps,
+                           SeatingClaimRepository claims, SeatingCountStockRepository countStock,
+                           SeatHoldEventRepository events, SeatingMapReader maps,
                            PlatformTransactionManager transactions) {
         this.plans = plans;
         this.blocks = blocks;
         this.claims = claims;
+        this.countStock = countStock;
         this.events = events;
         this.maps = maps;
         this.write = new TransactionTemplate(transactions);
@@ -77,6 +80,85 @@ public class SeatHoldService {
 
     /** What a release did: the seats back on sale, and those that were not kept off sale (left as they are). */
     public record ReleaseOutcome(List<String> released, List<String> notHeld) { }
+
+    /** A count block's places kept off sale, beside what is sold and held and what a buyer can still get. */
+    public record BlockHold(UUID blockId, String sectionCode, UUID categoryId, int capacity, int sold, int held,
+                            int keptOffSale, int free, String reason, String heldBy, LocalDateTime heldAt) {
+
+        static BlockHold of(SeatingCountStock s, SeatingPlanBlock b) {
+            return new BlockHold(b.getId(), b.getSectionCode(), b.getCategoryId(), s.getCapacity(), s.getSold(),
+                    s.getHeld(), s.getBlocked(), s.free(), s.getBlockedReason(), s.getBlockedBy(), s.getBlockedAt());
+        }
+    }
+
+    public static final String BLOCK_NOT_FOUND = "BLOCK_NOT_FOUND";
+    public static final String NOT_ENOUGH_PLACES = "NOT_ENOUGH_PLACES";
+
+    /**
+     * Sets how many of a count block's places are kept off sale (TIC-7, step 2):
+     * an absolute number, so sending it twice changes nothing; 0 puts them all
+     * back on sale. It must fit beside what is sold and held, else 409
+     * {@value #NOT_ENOUGH_PLACES} with {@code data.mostYouCanKeep}. A reason is
+     * required above 0.
+     */
+    public BlockHold setBlockHold(UUID eventId, UUID blockId, Integer places, String reason, String actor) {
+        if (places == null || places < 0) {
+            throw new ApiProblemException(HttpStatus.BAD_REQUEST, "PLACES_REQUIRED",
+                    "Say how many places to keep off sale: 0 or more.");
+        }
+        String why = places > 0 ? cleanReason(reason, true) : cleanReason(reason, false);
+        plans.findByEventId(eventId).orElseThrow(() -> new NotFoundException("Seating plan not found"));
+        return write.execute(status -> {
+            plans.lockEventShared(eventId);
+            SeatingPlan plan = plans.findByEventId(eventId)
+                    .orElseThrow(() -> new NotFoundException("Seating plan not found"));
+            SeatingPlanBlock block = blocks.findById(blockId)
+                    .filter(b -> b.getPlanId().equals(plan.getId()) && b.isCountBlock())
+                    .orElseThrow(() -> new ApiProblemException(HttpStatus.NOT_FOUND, BLOCK_NOT_FOUND,
+                            "This plan has no block sold by count with that id."));
+            lockTypes(List.of(block.getCategoryId()));
+            SeatingCountStock before = countStock.findById(blockId)
+                    .orElseThrow(() -> new IllegalStateException("Count block " + blockId + " has no stock"));
+            if (before.getBlocked() == places && (places == 0 || java.util.Objects.equals(before.getBlockedReason(),
+                    why))) {
+                return BlockHold.of(before, block);
+            }
+            LocalDateTime at = LocalDateTime.now(ZoneOffset.UTC);
+            int changed = countStock.setBlocked(blockId, places, places == 0 ? null : why,
+                    places == 0 ? null : actor, places == 0 ? null : at);
+            if (changed == 0) {
+                int most = Math.max(0, before.getCapacity() - before.getSold() - before.getHeld());
+                throw new ApiProblemException(HttpStatus.CONFLICT, NOT_ENOUGH_PLACES,
+                        "Only " + most + " of section " + block.getSectionCode() + "'s places can be kept off sale: "
+                                + "the rest are sold or held for buyers. Nothing was changed.",
+                        Map.<String, Object>of("mostYouCanKeep", most, "places", places));
+            }
+            events.save(SeatHoldEvent.builder().id(UUID.randomUUID()).eventId(eventId)
+                    .placeKey(block.getSectionCode()).blockId(blockId).action(SeatHoldEvent.Action.SET)
+                    .places(places).reason(why).actor(actor).at(at).build());
+            log.info("Count block places kept off sale eventId={} blockId={} from={} to={}", eventId, blockId,
+                    before.getBlocked(), places);
+            // Built from what was written: the entity in this transaction is the one read before the UPDATE.
+            return new BlockHold(blockId, block.getSectionCode(), block.getCategoryId(), before.getCapacity(),
+                    before.getSold(), before.getHeld(), places,
+                    Math.max(0, before.getCapacity() - before.getSold() - before.getHeld() - places),
+                    places == 0 ? null : why, places == 0 ? null : actor, places == 0 ? null : at);
+        });
+    }
+
+    /** The count blocks with places kept off sale. */
+    public List<BlockHold> heldBlocks(UUID eventId) {
+        return read.execute(status -> {
+            List<SeatingCountStock> stocks = countStock.findByEventId(eventId).stream()
+                    .filter(s -> s.getBlocked() > 0).toList();
+            Map<UUID, SeatingPlanBlock> byId = new HashMap<>();
+            blocks.findAllById(stocks.stream().map(SeatingCountStock::getBlockId).toList())
+                    .forEach(b -> byId.put(b.getId(), b));
+            return stocks.stream().filter(s -> byId.containsKey(s.getBlockId()))
+                    .map(s -> BlockHold.of(s, byId.get(s.getBlockId())))
+                    .sorted(java.util.Comparator.comparing(BlockHold::sectionCode)).toList();
+        });
+    }
 
     /** Keeps seats off sale. All or nothing: any seat refused refuses the call. */
     public HoldOutcome hold(UUID eventId, List<String> seatKeys, String reason, String actor) {

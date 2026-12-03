@@ -200,7 +200,7 @@ public class SeatingPublicView {
             List<String> unavailable = null;
             if (b.isCountBlock()) {
                 SeatingCountStock s = counts.get(b.getId());
-                free = s == null ? 0 : Math.max(0, s.getCapacity() - s.getSold() - s.getHeld());
+                free = s == null ? 0 : s.free();
             } else {
                 held = new ArrayList<>();
                 sold = new ArrayList<>();

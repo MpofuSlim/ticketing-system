@@ -14,7 +14,9 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 /**
- * One seat kept off sale or put back on sale (TIC-7, V49). Append-only: the
+ * One seat kept off sale or put back on sale, or a count block's number of
+ * kept-off-sale places set (TIC-7, V49). For a count block, {@code placeKey}
+ * is the section code. Append-only: the
  * entity is immutable, the repository only saves and reads, and a trigger
  * refuses UPDATE and DELETE.
  */
@@ -27,7 +29,7 @@ import java.util.UUID;
 @AllArgsConstructor
 public class SeatHoldEvent {
 
-    public enum Action { HOLD, RELEASE }
+    public enum Action { HOLD, RELEASE, SET }
 
     @Id
     private UUID id;
@@ -44,6 +46,9 @@ public class SeatHoldEvent {
     @Column(nullable = false, length = 8)
     @jakarta.persistence.Enumerated(jakarta.persistence.EnumType.STRING)
     private Action action;
+
+    /** SET on a count block: how many of its places are now kept off sale. */
+    private Integer places;
 
     @Column(length = 200)
     private String reason;
