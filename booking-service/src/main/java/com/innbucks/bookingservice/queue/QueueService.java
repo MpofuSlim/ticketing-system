@@ -6,6 +6,7 @@ import com.innbucks.bookingservice.util.MsisdnMasking;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -74,6 +75,7 @@ public class QueueService {
     private final Map<Refusal, Counter> refusals = new EnumMap<>(Refusal.class);
     private final Counter admitted;
 
+    @Autowired
     public QueueService(QueueStore store, MeterRegistry registry,
                         @Value("${app.booking.queue.pass-ttl:PT10M}") Duration passTtl,
                         @Value("${app.booking.queue.key-ttl:P7D}") Duration keyTtl) {
