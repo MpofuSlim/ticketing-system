@@ -140,4 +140,41 @@ final class SeatingPlanExamples {
 
     static final String PUBLIC_503 = """
             {"code":"503 SERVICE_UNAVAILABLE","message":"We're having trouble reaching part of the system right now. Please try again in a moment.","data":null}""";
+
+    // ------------------------------------------------- seats kept off sale (TIC-7)
+
+    static final String HOLDS_200 = """
+            {"code":"200 OK","message":"Seats kept off sale retrieved","data":{"count":2,"seats":[
+             {"seatKey":"N1:A:12","sectionCode":"N1","blockId":"3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607",
+              "categoryId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","reason":"Camera position","heldBy":"You",
+              "heldAt":"2026-12-03T12:30:00+02:00"},
+             {"seatKey":"N1:A:13","sectionCode":"N1","blockId":"3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607",
+              "categoryId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","reason":"Camera position","heldBy":"You",
+              "heldAt":"2026-12-03T12:30:00+02:00"}]}}""";
+
+    static final String HOLD_200 = """
+            {"code":"200 OK","message":"Seats kept off sale","data":{"held":[
+             {"seatKey":"N1:A:12","sectionCode":"N1","blockId":"3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607",
+              "categoryId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","reason":"Camera position","heldBy":"You",
+              "heldAt":"2026-12-03T12:30:00+02:00"}],"alreadyHeld":["N1:A:13"]}}""";
+
+    static final String HOLD_SEAT_NOT_ON_PLAN_400 = """
+            {"code":"400 BAD_REQUEST","message":"Seat N1:Z:99 isn't sold by seat on this plan, so there's nothing to keep off sale.",
+             "data":{"errorCode":"SEAT_NOT_ON_PLAN","seatKeys":{"N1:Z:99":"Seat N1:Z:99 isn't sold by seat on this plan, so there's nothing to keep off sale."}}}""";
+
+    static final String HOLD_REASON_400 = """
+            {"code":"400 BAD_REQUEST","message":"Say why these seats are kept off sale, e.g. Camera position.",
+             "data":{"errorCode":"REASON_REQUIRED"}}""";
+
+    static final String HOLD_SEAT_TAKEN_409 = """
+            {"code":"409 CONFLICT","message":"Seat N1:A:7 is held for a buyer or sold, so can't be kept off sale. Nothing was changed.",
+             "data":{"errorCode":"SEAT_TAKEN","seatKeys":["N1:A:7"]}}""";
+
+    static final String RELEASE_200 = """
+            {"code":"200 OK","message":"Seats back on sale","data":{"released":["N1:A:12"],"notHeld":["N1:A:7"]}}""";
+
+    static final String HOLD_HISTORY_200 = """
+            {"code":"200 OK","message":"Seat holds history retrieved","data":[
+             {"seatKey":"N1:A:12","action":"RELEASE","reason":"Camera moved","by":"InnBucks","at":"2026-12-03T15:00:00+02:00"},
+             {"seatKey":"N1:A:12","action":"HOLD","reason":"Camera position","by":"You","at":"2026-12-03T12:30:00+02:00"}]}""";
 }

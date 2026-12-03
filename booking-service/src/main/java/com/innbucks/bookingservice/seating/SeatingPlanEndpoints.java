@@ -45,12 +45,14 @@ public class SeatingPlanEndpoints {
     private final SeatingMapReader maps;
     private final EventServiceClient events;
     private final SeatServiceClient seats;
+    private final SeatHoldService holds;
     private final String internalToken;
 
     public SeatingPlanEndpoints(SeatingPlanService service, SeatingMapReader maps, EventServiceClient events,
-                                SeatServiceClient seats,
+                                SeatServiceClient seats, SeatHoldService holds,
                                 @Value("${innbucks.internal-api-token:}") String internalToken) {
         this.service = service;
+        this.holds = holds;
         this.maps = maps;
         this.events = events;
         this.seats = seats;
@@ -182,6 +184,35 @@ public class SeatingPlanEndpoints {
         log.info("Seating plan applied to series dates templateEventId={} dates={}", templateEventId,
                 outcomes.size());
         return new SeatingPlanDtos.ApplyView(templateEventId, outcomes);
+    }
+
+    // ------------------------------------------------- seats kept off sale (TIC-7)
+
+    public SeatHoldDtos.HoldsView holds(UUID eventId, Caller caller) {
+        requireEvent(eventId, caller);
+        List<SeatHoldDtos.HeldSeatView> seatsHeld = holds.held(eventId).stream()
+                .map(s -> SeatHoldDtos.HeldSeatView.of(s, caller)).toList();
+        return new SeatHoldDtos.HoldsView(seatsHeld.size(), seatsHeld);
+    }
+
+    public SeatHoldDtos.HoldView hold(UUID eventId, SeatHoldDtos.HoldBody body, Caller caller) {
+        requireEvent(eventId, caller);
+        SeatHoldService.HoldOutcome outcome = holds.hold(eventId, body == null ? null : body.seatKeys(),
+                body == null ? null : body.reason(), caller.actor());
+        return new SeatHoldDtos.HoldView(outcome.held().stream()
+                .map(s -> SeatHoldDtos.HeldSeatView.of(s, caller)).toList(), outcome.alreadyHeld());
+    }
+
+    public SeatHoldDtos.ReleaseView release(UUID eventId, SeatHoldDtos.ReleaseBody body, Caller caller) {
+        requireEvent(eventId, caller);
+        SeatHoldService.ReleaseOutcome outcome = holds.release(eventId, body == null ? null : body.seatKeys(),
+                body == null ? null : body.reason(), caller.actor());
+        return new SeatHoldDtos.ReleaseView(outcome.released(), outcome.notHeld());
+    }
+
+    public List<SeatHoldDtos.HistoryEntry> holdHistory(UUID eventId, Caller caller) {
+        requireEvent(eventId, caller);
+        return holds.history(eventId).stream().map(e -> SeatHoldDtos.HistoryEntry.of(e, caller)).toList();
     }
 
     private EventLookupDTO requireEvent(UUID eventId, Caller caller) {

@@ -5639,6 +5639,48 @@ its own: `bookings.seating.enabled=false` makes a plan event 409
   release, resurrect, races that never sell a place twice, tiers, add-ons,
   promo codes, numbers).
 
+## Keeping single seats off sale (booking-service V49, TIC-7)
+
+**The event's organizer, SUPER_ADMIN or PRODUCT_MANAGER keeps seats or units
+off sale with `POST /seating-plans/events/{eventId}/holds` (`seatKeys`, a
+required `reason`) and puts them back with `POST .../holds/release`; `GET
+.../holds` lists them, `GET .../holds/history` the record.** Owner's go
+2026-12-03, brought forward from the bus launch for the Foundry portal's 3D
+map. A kept-off-sale seat is a BLOCKED `seating_claims` row (V38), which a
+sale already treats as taken and the public availability shows as
+`unavailable`.
+
+- **Never through the plan.** Works on a draft or published plan, with sales
+  or without; the plan and its `revision` never change. A plan save already
+  refuses to drop a place that is kept off sale.
+- **Only places sold by seat**: a key the plan sells in a BY_SEAT block (any
+  letter case, stored as the map spells it). A count block, a crew seat, a
+  seat in no block or an unknown section is 400 `SEAT_NOT_ON_PLAN`
+  (`data.seatKeys` = key to reason). Holding a number of places in a count
+  block is the second step of TIC-7, not built.
+- **All or nothing**: a seat held for a buyer or sold is 409 `SEAT_TAKEN`
+  (`data.seatKeys`) and nothing changes. A seat already kept off sale is left
+  as it was, reason unchanged (`alreadyHeld`). Release touches only BLOCKED
+  claims; anything else is listed in `notHeld` and left alone, so a sold seat
+  is never released.
+- **Locks, the sale's order** (`SeatHoldService`): the map read first, with no
+  transaction; then the event's seating lock (shared), the plan re-read (a
+  changed plan is 409 `SEATING_PLAN_CHANGED`), then the ticket types' locks,
+  ascending. A hold and a booking of one seat queue; `uq_seating_claims_place`
+  is the backstop.
+- **The record**: `seating_claims.hold_reason` / `held_by` on the claim, and
+  every hold and release in `seating_hold_events` (append-only: immutable
+  entity, save-and-read repository, trigger). An organizer sees `heldBy`
+  "You" for their own and "InnBucks" for staff's; staff see the account.
+- **Release is a POST**, not DELETE with a body, which some proxies drop.
+- No gateway change (`booking-seating-plans-route` covers it). Off with the
+  seating switch like every plan endpoint.
+- **Deploy:** booking-service alone; V49 adds two nullable columns and a
+  table. Rollback is clean: the previous image ignores them, and BLOCKED claims
+  keep blocking sales.
+- Pinned by `SeatHoldPostgresIT` (holds on a plan with sales, refusals, release,
+  the record, who, a hold racing a booking) and `SeatHoldServiceTest`.
+
 ## The public seat map and availability (booking-service, TIC-41)
 
 **Two public, unauthenticated reads let a buyer app draw the seating plan and

@@ -42,4 +42,10 @@ public interface SeatingClaimRepository extends JpaRepository<SeatingClaim, UUID
     @Query("select new com.innbucks.bookingservice.seating.ClaimState("
             + "c.blockId, c.placeKey, c.status) from SeatingClaim c where c.eventId = :eventId")
     List<ClaimState> statesOnEvent(@Param("eventId") UUID eventId);
+
+    /** These places' claims on the event (TIC-7: what a hold or a release finds). */
+    List<SeatingClaim> findByEventIdAndPlaceKeyIn(UUID eventId, Collection<String> placeKeys);
+
+    /** The seats kept off sale on the event (TIC-7), by place. */
+    List<SeatingClaim> findByEventIdAndStatusOrderByPlaceKey(UUID eventId, SeatingClaim.Status status);
 }
