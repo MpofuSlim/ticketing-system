@@ -130,7 +130,7 @@ public class SeatingLayoutReviewService {
         });
         log.info("Seating layout submitted layoutId={} number={}", layoutId, number);
         tellStaff(change);
-        return SeatingLayoutService.toDto(change.version(), true, caller.staffReader());
+        return layoutService.versionDto(change.version(), true, caller.staffReader());
     }
 
     // ---------------------------------------------------------------- withdraw
@@ -146,7 +146,7 @@ public class SeatingLayoutReviewService {
             return new Change(layout, versions.saveAndFlush(version));
         });
         log.info("Seating layout withdrawn layoutId={} number={}", layoutId, number);
-        return SeatingLayoutService.toDto(change.version(), true, caller.staffReader());
+        return layoutService.versionDto(change.version(), true, caller.staffReader());
     }
 
     // ---------------------------------------------------------------- decision
@@ -167,7 +167,7 @@ public class SeatingLayoutReviewService {
             organizerNotifications.notifyLayoutApproved(change.layout().getOwnerOrganizerUuid(), layoutId, number,
                     change.layout().getName());
         }
-        return SeatingLayoutService.toDto(change.version(), true, caller.staffReader());
+        return layoutService.versionDto(change.version(), true, caller.staffReader());
     }
 
     public LayoutVersionDTO reject(SeatingCaller caller, UUID layoutId, int number, String reason) {
@@ -191,7 +191,7 @@ public class SeatingLayoutReviewService {
             organizerNotifications.notifyLayoutRejected(change.layout().getOwnerOrganizerUuid(), layoutId, number,
                     change.layout().getName(), cleaned);
         }
-        return SeatingLayoutService.toDto(change.version(), true, caller.staffReader());
+        return layoutService.versionDto(change.version(), true, caller.staffReader());
     }
 
     // ------------------------------------------------------------------- queue

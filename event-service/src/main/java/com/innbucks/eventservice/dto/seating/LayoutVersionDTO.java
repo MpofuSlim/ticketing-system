@@ -45,6 +45,11 @@ public class LayoutVersionDTO {
             + "Points in the map are fractions of this image, 0 to 1 from its top left.")
     private LayoutImageDTO image;
 
+    @Schema(description = "Photos of the view from sections (TIC-145), by section code as the map spells it; "
+            + "absent when there are none. Kept beside the map, never inside content, so a map save never "
+            + "sends them back.")
+    private java.util.Map<String, LayoutImageDTO> viewPhotos;
+
     @Schema(description = "The map document.")
     private LayoutContent content;
 }

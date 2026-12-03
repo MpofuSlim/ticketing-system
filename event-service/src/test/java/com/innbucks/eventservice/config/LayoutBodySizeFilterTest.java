@@ -49,6 +49,13 @@ class LayoutBodySizeFilterTest {
         filter.doFilter(banner, new MockHttpServletResponse(), chain);
         assertThat(chain.getRequest()).isSameAs(banner);
 
+        MockHttpServletRequest photo = new MockHttpServletRequest("POST",
+                "/seating-layouts/x/versions/1/sections/N1/view-photo");
+        photo.setContent(new byte[(int) LayoutBodySizeFilter.MAX_BYTES + 1]);
+        MockFilterChain photoChain = new MockFilterChain();
+        filter.doFilter(photo, new MockHttpServletResponse(), photoChain);
+        assertThat(photoChain.getRequest()).isSameAs(photo);
+
         MockHttpServletRequest read = new MockHttpServletRequest("GET", "/seating-layouts/x");
         MockFilterChain readChain = new MockFilterChain();
         filter.doFilter(read, new MockHttpServletResponse(), readChain);
