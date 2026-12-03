@@ -38,9 +38,11 @@ public class LayoutBodySizeFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
         boolean write = HttpMethod.POST.matches(method) || HttpMethod.PUT.matches(method)
                 || HttpMethod.PATCH.matches(method);
-        // An image upload (TIC-2) is multipart, bounded by the multipart limit
-        // (10 MB a file) and the image processor's own checks.
-        return !write || path == null || !path.startsWith("/seating-layouts") || path.endsWith("/image");
+        // An image upload (TIC-2) or a section's view photo (TIC-145) is
+        // multipart, bounded by the multipart limit (10 MB a file) and the
+        // image processor's own checks.
+        return !write || path == null || !path.startsWith("/seating-layouts") || path.endsWith("/image")
+                || path.endsWith("/view-photo");
     }
 
     @Override

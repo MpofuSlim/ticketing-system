@@ -72,9 +72,7 @@ public class SeatingLayoutImageService {
     /** Gives a draft its image, replacing any it had. */
     public LayoutVersionDTO upload(SeatingCaller caller, UUID layoutId, int number, byte[] upload) {
         readOnly.executeWithoutResult(status -> requireImageableDraft(caller, layoutId, number, false));
-        LayoutImageProcessor.requireAcceptable(upload);
-        String key = storedKey(LayoutImageProcessor.hash(upload))
-                .orElseGet(() -> store(caller, processor.process(upload)));
+        String key = imageKey(caller, upload);
         Change change = write.execute(status -> {
             SeatingLayoutVersion version = requireImageableDraft(caller, layoutId, number, true);
             String previous = version.getImageKey();
@@ -95,6 +93,49 @@ public class SeatingLayoutImageService {
             String previous = version.getImageKey();
             if (previous != null) {
                 versions.clearImage(version.getVersionId(), now(), caller.actor());
+            }
+            return new Change(reloaded(caller, version.getVersionId()), previous);
+        });
+        removeIfUnused(change.previous(), null);
+        return change.version();
+    }
+
+    /**
+     * Gives one section of a draft a photo of its view (TIC-145), replacing
+     * any it had. Stored and re-encoded like the backdrop. The section is
+     * named by its code in any letter case and kept as the map spells it.
+     */
+    public LayoutVersionDTO uploadViewPhoto(SeatingCaller caller, UUID layoutId, int number, String sectionCode,
+                                            byte[] upload) {
+        readOnly.executeWithoutResult(status -> section(requireImageableDraft(caller, layoutId, number, false),
+                sectionCode));
+        String key = imageKey(caller, upload);
+        Change change = write.execute(status -> {
+            SeatingLayoutVersion version = requireImageableDraft(caller, layoutId, number, true);
+            String code = section(version, sectionCode);
+            String previous = images.findSectionPhotoKey(version.getVersionId(), code).stream().findFirst()
+                    .orElse(null);
+            Integer[] size = images.findById(key).map(i -> new Integer[]{i.getWidth(), i.getHeight()})
+                    .orElseThrow(() -> new IllegalStateException("Image " + key + " vanished before use"));
+            images.deleteSectionPhoto(version.getVersionId(), code);
+            images.insertSectionPhoto(version.getVersionId(), code, key, size[0], size[1], now(), caller.actor());
+            return new Change(reloaded(caller, version.getVersionId()), previous);
+        });
+        removeIfUnused(change.previous(), key);
+        log.info("Section view photo set layoutId={} number={} section={} key={}", layoutId, number,
+                sectionCode, key);
+        return change.version();
+    }
+
+    /** Removes a section's photo. A section with none is answered as it is. */
+    public LayoutVersionDTO removeViewPhoto(SeatingCaller caller, UUID layoutId, int number, String sectionCode) {
+        Change change = write.execute(status -> {
+            SeatingLayoutVersion version = requireImageableDraft(caller, layoutId, number, true);
+            String code = section(version, sectionCode);
+            String previous = images.findSectionPhotoKey(version.getVersionId(), code).stream().findFirst()
+                    .orElse(null);
+            if (previous != null) {
+                images.deleteSectionPhoto(version.getVersionId(), code);
             }
             return new Change(reloaded(caller, version.getVersionId()), previous);
         });
@@ -150,6 +191,25 @@ public class SeatingLayoutImageService {
         return version;
     }
 
+    /**
+     * The section of the draft's map with this code (any letter case), as the
+     * map spells it; else 404 {@code SECTION_NOT_FOUND}.
+     */
+    private static String section(SeatingLayoutVersion version, String sectionCode) {
+        String wanted = sectionCode == null ? "" : sectionCode.trim();
+        return SeatingLayoutService.sectionCodes(version.layout()).stream()
+                .filter(code -> code.equalsIgnoreCase(wanted))
+                .findFirst()
+                .orElseThrow(() -> new ApiProblemException(HttpStatus.NOT_FOUND, "SECTION_NOT_FOUND",
+                        "This draft has no section with that code. Save the map with the section first."));
+    }
+
+    /** The stored image for these bytes: an existing one with the same content, else processed and stored now. */
+    private String imageKey(SeatingCaller caller, byte[] upload) {
+        LayoutImageProcessor.requireAcceptable(upload);
+        return storedKey(LayoutImageProcessor.hash(upload)).orElseGet(() -> store(caller, processor.process(upload)));
+    }
+
     /** The key an image with these bytes is already stored under, if any. */
     private Optional<String> storedKey(String hash) {
         List<String> found = readOnly.execute(status -> images.findExistingKeys(
@@ -172,7 +232,7 @@ public class SeatingLayoutImageService {
     private LayoutVersionDTO reloaded(SeatingCaller caller, UUID versionId) {
         SeatingLayoutVersion version = versions.findById(versionId)
                 .orElseThrow(() -> new NotFoundException(SeatingLayoutService.VERSION_NOT_FOUND));
-        return SeatingLayoutService.toDto(version, true, caller.staffReader());
+        return layouts.versionDto(version, true, caller.staffReader());
     }
 
     private static LocalDateTime now() {

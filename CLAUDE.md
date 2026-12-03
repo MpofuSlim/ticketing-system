@@ -5088,6 +5088,46 @@ The `url` a client gets is opaque, so moving to S3 later needs no app change.
 - Pinned by `LayoutImageProcessorTest`, `SeatingLayoutImagePostgresIT` and
   `GatewayRouteTableTest`.
 
+## A photo of the view from a section (event-service V33, TIC-145)
+
+**A DRAFT venue layout version takes one photo per section
+(`POST /seating-layouts/{layoutId}/versions/{n}/sections/{code}/view-photo`,
+multipart part `image`; `DELETE` removes it), so buyer apps can show "your
+view".** Asked for by the Foundry portal ("See your seat before the day",
+2026-12-03); owner's go the same day.
+
+- **Beside the map, never inside it.** The portal asked for a `viewPhotoPath`
+  in `content`. Refused: an upload writing into `content` would force every map
+  save to send it back untouched (the strict codec refuses unknown fields, so
+  echoing a read-only field breaks the save), and one stale save would wipe it.
+  Photos live in `seating_layout_section_photos` (version, section code as the
+  map spells it); every version read carries `viewPhotos: {"<code>": {url,
+  width, height, sizes}}` (`SeatingLayoutService.versionDto`, the one builder:
+  use it, never the static `toDto`, for a version answer). A photo does not move
+  the draft's `revision`.
+- **Same storage and checks as the backdrop** (TIC-2): `LayoutImageProcessor`,
+  one image row per content hash, served at `/seating-layouts/images/...`.
+  `deleteIfUnused` counts photos as users of an image; replacing, removing, a
+  map save that drops the section, and a draft delete each try to remove the
+  images nothing names any more, after the commit, best-effort.
+- **Section codes:** any letter case in the path, kept as the map spells it;
+  an unknown one is 404 `SECTION_NOT_FOUND`. A map save that removes a section
+  removes its photo (`dropPhotosOfRemovedSections`), so a section re-added later
+  does not get an old photo back. Reads leave out a photo whose section is gone.
+- **Frozen once submitted, by trigger** (`seating_layout_section_photos_guard`):
+  a row changes only while its version is a DRAFT, whoever asks; a row whose
+  version is gone is being deleted with a draft. A new draft and a copy keep the
+  photos (`copySectionPhotos` in `newVersion`). InnBucks sees them in review.
+- **Not copied into booking-service:** buyer apps read them on the approved map
+  at `mapPath`. `LayoutBodySizeFilter` skips `/view-photo` (the multipart limit
+  and the processor bound it).
+- **Deploy:** event-service alone; V33 is a new table, an index and a trigger.
+  Rollback is clean: the previous image ignores the table (and its
+  `deleteIfUnused` may then try to remove an image a photo names, which the
+  foreign key refuses and the catch logs).
+- Pinned by `SeatingLayoutImagePostgresIT` (the photo cases) and
+  `LayoutBodySizeFilterTest`.
+
 ## Seating plans: blocks on an approved map, and their stock (booking-service V38, TIC-6)
 
 **A seating plan puts an event's tickets on an APPROVED layout version: a list

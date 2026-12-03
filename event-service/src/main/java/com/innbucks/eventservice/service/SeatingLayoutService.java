@@ -4,6 +4,7 @@ import com.innbucks.eventservice.dto.seating.CopyLayoutRequestDTO;
 import com.innbucks.eventservice.dto.seating.CreateLayoutRequestDTO;
 import com.innbucks.eventservice.dto.seating.LayoutCheckDTO;
 import com.innbucks.eventservice.dto.seating.LayoutDTO;
+import com.innbucks.eventservice.dto.seating.LayoutImageDTO;
 import com.innbucks.eventservice.dto.seating.LayoutVersionDTO;
 import com.innbucks.eventservice.dto.seating.LayoutVersionSummaryDTO;
 import com.innbucks.eventservice.entity.SeatingLayout;
@@ -251,7 +252,7 @@ public class SeatingLayoutService {
         if (!maySeeVersion(caller, layout, version.getStatus())) {
             throw new NotFoundException(VERSION_NOT_FOUND);
         }
-        return toDto(version, true, caller.staffReader());
+        return versionDto(version, true, caller.staffReader());
     }
 
     /** Saves a draft's map. The revision must be the one the caller loaded. */
@@ -273,7 +274,8 @@ public class SeatingLayoutService {
         requireContentFits(kind, map);
         version.setContent(checked(map));
         SeatingLayoutVersion saved = versions.saveAndFlush(version);
-        return toDto(saved, true, caller.staffReader());
+        dropPhotosOfRemovedSections(saved);
+        return versionDto(saved, true, caller.staffReader());
     }
 
     @Transactional
@@ -282,22 +284,15 @@ public class SeatingLayoutService {
         SeatingLayoutVersion version = versions.lockByLayoutIdAndNumber(layoutId, number)
                 .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
         requireDraft(version);
+        // The draft's section photos (TIC-145) go with it (ON DELETE CASCADE);
+        // their images, and the backdrop, may then be unused.
+        List<String> unused = new java.util.ArrayList<>();
+        images.findSectionPhotos(version.getVersionId()).forEach(p -> unused.add(p.getImageKey()));
+        unused.add(version.getImageKey());
         versions.delete(version);
-        String image = version.getImageKey();
-        if (image != null) {
-            // After the commit, best-effort: an image nothing names any more
-            // goes (TIC-2). A failure leaves an unused image, nothing worse.
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    try {
-                        images.deleteIfUnused(image);
-                    } catch (RuntimeException e) {
-                        log.warn("Unused layout image not removed key={} error={}", image, e.toString());
-                    }
-                }
-            });
-        }
+        // After the commit, best-effort: an image nothing names any more goes
+        // (TIC-2). A failure leaves an unused image, nothing worse.
+        removeImagesAfterCommit(unused);
     }
 
     /** Checks a map without saving it. */
@@ -322,7 +317,7 @@ public class SeatingLayoutService {
         SeatingLayoutVersion version = versions.findById(versionId)
                 .filter(v -> v.getStatus() == SeatingLayoutVersion.Status.APPROVED)
                 .orElseThrow(() -> new NotFoundException(VERSION_NOT_FOUND));
-        return toDto(version, false, false);
+        return versionDto(version, false, false);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -344,6 +339,77 @@ public class SeatingLayoutService {
         }
     }
 
+    /**
+     * A version's answer with its section photos (TIC-145). A photo whose
+     * section the map no longer has is left out (a save removes those rows;
+     * this covers the moment in between), and the key is the map's own spelling.
+     */
+    public LayoutVersionDTO versionDto(SeatingLayoutVersion v, boolean withWorkFields, boolean staff) {
+        LayoutVersionDTO dto = toDto(v, withWorkFields, staff);
+        List<SeatingLayoutImageRepository.SectionPhotoRow> rows = images.findSectionPhotos(v.getVersionId());
+        if (rows.isEmpty()) {
+            return dto;
+        }
+        Map<String, String> spelled = new java.util.HashMap<>();
+        for (String code : sectionCodes(v.layout())) {
+            spelled.put(code.toUpperCase(java.util.Locale.ROOT), code);
+        }
+        Map<String, LayoutImageDTO> photos = new java.util.TreeMap<>();
+        for (SeatingLayoutImageRepository.SectionPhotoRow row : rows) {
+            String code = spelled.get(row.getSectionCode().toUpperCase(java.util.Locale.ROOT));
+            if (code != null) {
+                photos.put(code, LayoutImages.view(row.getImageKey(), row.getWidth(), row.getHeight()));
+            }
+        }
+        dto.setViewPhotos(photos.isEmpty() ? null : photos);
+        return dto;
+    }
+
+    /** The codes of a map's sections; none for a vehicle. */
+    static List<String> sectionCodes(LayoutContent map) {
+        if (map == null || map.sections() == null) {
+            return List.of();
+        }
+        return map.sections().stream().filter(java.util.Objects::nonNull)
+                .map(LayoutContent.Section::code).filter(java.util.Objects::nonNull).toList();
+    }
+
+    /** After a map save: the photos of sections it no longer has go, and so may their images, after commit. */
+    private void dropPhotosOfRemovedSections(SeatingLayoutVersion version) {
+        List<String> codes = sectionCodes(version.layout()).stream()
+                .map(c -> c.toUpperCase(java.util.Locale.ROOT)).distinct().toList();
+        if (codes.isEmpty()) {
+            return;
+        }
+        List<String> gone = images.findSectionPhotoKeysNotIn(version.getVersionId(), codes);
+        if (gone.isEmpty()) {
+            return;
+        }
+        images.deleteSectionPhotosNotIn(version.getVersionId(), codes);
+        removeImagesAfterCommit(gone);
+    }
+
+    /** Best-effort, after the commit: images nothing names any more go (TIC-2). */
+    private void removeImagesAfterCommit(java.util.Collection<String> keys) {
+        java.util.Set<String> distinct = new java.util.LinkedHashSet<>(keys);
+        distinct.remove(null);
+        if (distinct.isEmpty()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                for (String key : distinct) {
+                    try {
+                        images.deleteIfUnused(key);
+                    } catch (RuntimeException e) {
+                        log.warn("Unused layout image not removed key={} error={}", key, e.toString());
+                    }
+                }
+            }
+        });
+    }
+
     /** A new DRAFT holding {@code content}, with {@code imageFrom}'s image (TIC-2) when given. */
     private void newVersion(UUID layoutId, int number, LayoutContent content, SeatingLayoutVersion imageFrom) {
         SeatingLayoutVersion version = SeatingLayoutVersion.builder()
@@ -357,6 +423,9 @@ public class SeatingLayoutService {
                 .build();
         version.setContent(checked(content));
         versions.saveAndFlush(version);
+        if (imageFrom != null) {
+            images.copySectionPhotos(imageFrom.getVersionId(), version.getVersionId());
+        }
     }
 
     private static void requireDraft(SeatingLayoutVersion version) {

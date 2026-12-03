@@ -571,6 +571,85 @@ public class SeatingLayoutController {
                 images.remove(SeatingCaller.of(authentication), layoutId, number)));
     }
 
+    // ------------------------------------------------- section view photos (TIC-145)
+
+    @PostMapping(value = "/{layoutId}/versions/{number}/sections/{code}/view-photo",
+            consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Give a section a photo of its view",
+            description = """
+                    Multipart, one part named `image`, with the backdrop's rules: PNG, JPEG or WebP, at most 10 MB,
+                    25 megapixels and 16384 pixels a side, at least 512 pixels wide, never SVG. Re-encoded the
+                    same way (location data and anything hidden in the file dropped) and served 1024 and 2048
+                    wide.
+
+                    `code` is a section of the draft's map, in any letter case; the photo is kept under the map's
+                    own spelling. It replaces the section's photo. The answer is the version, whose `viewPhotos`
+                    maps each section code to its photo. Photos sit beside the map, never inside `content`, so a
+                    map save never sends them back, and the draft's `revision` does not change.
+
+                    A DRAFT of a venue layout only. A map save that removes a section removes its photo. A new
+                    draft and a copy keep the photos; once submitted, they never change. InnBucks sees them when
+                    reviewing the version.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The version with its photos", content = @Content(
+                    examples = @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"View photo saved\","
+                            + "\"data\":" + SeatingExamples.VERSION_WITH_VIEW_PHOTO + "}"))),
+            @ApiResponse(responseCode = "400", description = "Not an image we accept", content = @Content(examples = {
+                    @ExampleObject(name = "Type", value = """
+                            {"code":"400 BAD_REQUEST","message":"Upload a PNG, JPEG or WebP image. SVG and other types aren't accepted.",
+                             "data":{"errorCode":"IMAGE_TYPE"}}"""),
+                    @ExampleObject(name = "Too small", value = """
+                            {"code":"400 BAD_REQUEST","message":"The image is 300 pixels wide. Send at least 512; about 2048 is best.",
+                             "data":{"errorCode":"IMAGE_TOO_SMALL","width":300,"height":200}}""")})),
+            @ApiResponse(responseCode = "403", description = "A shared layout", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.SHARED_LAYOUT_403))),
+            @ApiResponse(responseCode = "404", description = "A layout, version or section the caller can't see",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Version", value = SeatingExamples.VERSION_404),
+                            @ExampleObject(name = "Section", value = SeatingExamples.SECTION_404)})),
+            @ApiResponse(responseCode = "409", description = "Not a draft", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.NOT_DRAFT_409))),
+            @ApiResponse(responseCode = "503", description = "Another image is being processed", content = @Content(
+                    examples = @ExampleObject(value = """
+                            {"code":"503 SERVICE_UNAVAILABLE","message":"Another image is being processed. Try again in a moment.",
+                             "data":{"errorCode":"IMAGE_BUSY"}}""")))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> uploadViewPhoto(
+            @PathVariable UUID layoutId, @PathVariable int number, @PathVariable String code,
+            @RequestParam(value = "image", required = false) MultipartFile image,
+            Authentication authentication) throws java.io.IOException {
+        byte[] bytes = image == null ? null : image.getBytes();
+        return ResponseEntity.ok(ApiResult.ok("View photo saved",
+                images.uploadViewPhoto(SeatingCaller.of(authentication), layoutId, number, code, bytes)));
+    }
+
+    @DeleteMapping("/{layoutId}/versions/{number}/sections/{code}/view-photo")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Remove a section's view photo",
+            description = "A DRAFT only. The answer is the version without that photo. A section with none is "
+                    + "answered as it is.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The version", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"View photo removed\",\"data\":"
+                    + SeatingExamples.VERSION + "}"))),
+            @ApiResponse(responseCode = "403", description = "A shared layout", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.SHARED_LAYOUT_403))),
+            @ApiResponse(responseCode = "404", description = "A layout, version or section the caller can't see",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Version", value = SeatingExamples.VERSION_404),
+                            @ExampleObject(name = "Section", value = SeatingExamples.SECTION_404)})),
+            @ApiResponse(responseCode = "409", description = "Not a draft", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.NOT_DRAFT_409)))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> removeViewPhoto(@PathVariable UUID layoutId,
+                                                                       @PathVariable int number,
+                                                                       @PathVariable String code,
+                                                                       Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("View photo removed",
+                images.removeViewPhoto(SeatingCaller.of(authentication), layoutId, number, code)));
+    }
+
     @GetMapping("/images/{hash:[0-9a-f]+}/{width:[0-9]+}.{extension:jpg|png}")
     @SecurityRequirements
     @Operation(summary = "A layout image file, for anyone",
