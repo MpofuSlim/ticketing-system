@@ -34,7 +34,7 @@ public final class LayoutContentCodec {
     /** The stored form of a valid layout, stamped with the current schema version. */
     public static String write(LayoutContent content) {
         LayoutContent stamped = new LayoutContent(LayoutContent.SCHEMA_VERSION, content.gates(), content.sections(),
-                content.vehicle(), content.features());
+                content.vehicle(), content.features(), content.scale());
         try {
             return JSON.writeValueAsString(stamped);
         } catch (JsonProcessingException e) {

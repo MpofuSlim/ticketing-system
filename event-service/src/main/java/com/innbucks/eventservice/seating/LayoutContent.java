@@ -23,6 +23,12 @@ import java.util.Map;
  * TIC-139), and a row may curve through a third point ({@code via}, TIC-140).
  * None of them changes what is sold or a seat's key.
  *
+ * <p>For clients that draw the venue in 3D (TIC-144), a venue layout may say
+ * how many metres its width covers ({@code scale}), a section how high it
+ * starts and how much each row rises ({@code rake}), and a feature how tall it
+ * is and how high it starts ({@code heightMetres}, {@code baseMetres}). They
+ * are figures the organiser types: drawn only, never read by a sale.
+ *
  * <p>A VEHICLE layout (TIC-74) holds a {@link Vehicle} instead: one or two
  * decks, each a grid of cells. It has no gates, sections or features, and a
  * venue layout has no vehicle.
@@ -39,7 +45,9 @@ public record LayoutContent(
         // VEHICLE layouts only (TIC-74).
         Vehicle vehicle,
         // Venue layouts only (TIC-138): drawn, never sold.
-        List<Feature> features) {
+        List<Feature> features,
+        // Venue layouts only (TIC-144): the real size, for 3D.
+        Scale scale) {
 
     /** The document shape this build writes. */
     public static final int SCHEMA_VERSION = 1;
@@ -51,8 +59,26 @@ public record LayoutContent(
 
     /** A layout with no features (the shape before TIC-138). */
     public LayoutContent(Integer schemaVersion, List<Gate> gates, List<Section> sections, Vehicle vehicle) {
-        this(schemaVersion, gates, sections, vehicle, null);
+        this(schemaVersion, gates, sections, vehicle, null, null);
     }
+
+    /** A layout with no scale (the shape before TIC-144). */
+    public LayoutContent(Integer schemaVersion, List<Gate> gates, List<Section> sections, Vehicle vehicle,
+                         List<Feature> features) {
+        this(schemaVersion, gates, sections, vehicle, features, null);
+    }
+
+    /** How many metres the map's full width (x from 0 to 1) covers; height follows from the image (TIC-144). */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Scale(Double widthMetres) { }
+
+    /**
+     * How a section rises (TIC-144): its front row's height above the ground,
+     * and how much each row rises above the one in front. A standing section
+     * has no rows, so only the first. Left out = flat on the ground.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Rake(Double frontHeightMetres, Double rowRiseMetres) { }
 
     /**
      * What a feature is (TIC-138). Each app draws a type in its own style, so
@@ -82,7 +108,15 @@ public record LayoutContent(
      * then the features marked {@code above}.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Feature(FeatureType type, String name, List<Point> shape, Point at, Boolean above) { }
+    public record Feature(FeatureType type, String name, List<Point> shape, Point at, Boolean above,
+                          // Optional (TIC-144): how tall it is, and how far above the ground it starts. Not on a LABEL.
+                          Double heightMetres, Double baseMetres) {
+
+        /** A feature with no heights (the shape before TIC-144). */
+        public Feature(FeatureType type, String name, List<Point> shape, Point at, Boolean above) {
+            this(type, name, shape, at, above, null, null);
+        }
+    }
 
     /** What the vehicle is called; a label only. */
     public enum VehicleType { BUS, MINIBUS, COACH }
@@ -157,19 +191,28 @@ public record LayoutContent(
             // SEATED only.
             List<Row> rows,
             // UNITS only.
-            List<Unit> units) {
+            List<Unit> units,
+            // Optional (TIC-144): how the section rises, for 3D.
+            Rake rake) {
+
+        /** A section with no rake (the shape before TIC-144). */
+        public Section(String code, String name, String group, String level, SectionType type, List<Point> shape,
+                       Integer capacity, List<String> gates, List<SectionFlag> flags, List<Row> rows,
+                       List<Unit> units) {
+            this(code, name, group, level, type, shape, capacity, gates, flags, rows, units, null);
+        }
 
         /** A section with no group (the shape before TIC-132). */
         public Section(String code, String name, SectionType type, List<Point> shape, Integer capacity,
                        List<String> gates, List<SectionFlag> flags, List<Row> rows, List<Unit> units) {
-            this(code, name, null, null, type, shape, capacity, gates, flags, rows, units);
+            this(code, name, null, null, type, shape, capacity, gates, flags, rows, units, null);
         }
 
         /** A section with no level (the shape before TIC-139). */
         public Section(String code, String name, String group, SectionType type, List<Point> shape,
                        Integer capacity, List<String> gates, List<SectionFlag> flags, List<Row> rows,
                        List<Unit> units) {
-            this(code, name, group, null, type, shape, capacity, gates, flags, rows, units);
+            this(code, name, group, null, type, shape, capacity, gates, flags, rows, units, null);
         }
     }
 

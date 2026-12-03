@@ -51,6 +51,13 @@ public final class LayoutValidator {
     public static final int MAX_NAME_LENGTH = 100;
     /** Features inside a venue (TIC-138): drawn, never sold. */
     public static final int MAX_FEATURES = 200;
+    /** A map's real width (TIC-144): a small club to a large stadium and its grounds. */
+    public static final double MIN_WIDTH_METRES = 5;
+    public static final double MAX_WIDTH_METRES = 2000;
+    /** The highest a section's front row, or a feature, may be, or a feature be tall (TIC-144). */
+    public static final double MAX_HEIGHT_METRES = 100;
+    /** How much a row may rise above the one in front (TIC-144). */
+    public static final double MAX_ROW_RISE_METRES = 2;
 
     /** A vehicle (TIC-74): 1 or 2 decks, each at most 30 rows by 7 columns, at most 120 seats. */
     public static final int MAX_DECKS = 2;
@@ -102,13 +109,62 @@ public final class LayoutValidator {
             if (content.features() != null) {
                 errors.add("features", "A vehicle layout has no features.");
             }
+            if (content.scale() != null) {
+                errors.add("scale", "A vehicle layout has no scale: apps draw its seat grid.");
+            }
             vehicle(content.vehicle(), errors);
             return errors.map;
         }
         Set<String> gateCodes = gates(content.gates(), errors);
         sections(content.sections(), gateCodes, errors);
         features(content.features(), "features", errors);
+        scale(content.scale(), errors);
         return errors.map;
+    }
+
+    /** How many metres the map's width covers (TIC-144). Optional; when sent, the width is required. */
+    private static void scale(LayoutContent.Scale scale, Errors errors) {
+        if (scale == null) {
+            return;
+        }
+        Double width = scale.widthMetres();
+        if (width == null || width.isNaN() || width < MIN_WIDTH_METRES || width > MAX_WIDTH_METRES) {
+            errors.add("scale.widthMetres", "Give the map's width in metres, between 5 and 2000.");
+        }
+    }
+
+    /**
+     * How a section rises (TIC-144). Optional; when sent, it needs at least
+     * one of its two heights. A standing section has no rows, so a row rise
+     * there is refused rather than ignored.
+     */
+    private static void rake(Section section, String path, Errors errors) {
+        LayoutContent.Rake rake = section.rake();
+        if (rake == null) {
+            return;
+        }
+        if (rake.frontHeightMetres() == null && rake.rowRiseMetres() == null) {
+            errors.add(path + ".rake", "Give frontHeightMetres, rowRiseMetres or both, or leave rake out.");
+            return;
+        }
+        if (rake.frontHeightMetres() != null) {
+            metres(rake.frontHeightMetres(), MAX_HEIGHT_METRES, path + ".rake.frontHeightMetres",
+                    "The front row's height must be between 0 and 100 metres.", errors);
+        }
+        if (rake.rowRiseMetres() != null) {
+            if (section.type() == LayoutContent.SectionType.STANDING) {
+                errors.add(path + ".rake.rowRiseMetres", "A standing section has no rows to rise.");
+            } else {
+                metres(rake.rowRiseMetres(), MAX_ROW_RISE_METRES, path + ".rake.rowRiseMetres",
+                        "Each row may rise between 0 and 2 metres.", errors);
+            }
+        }
+    }
+
+    private static void metres(Double value, double max, String path, String message, Errors errors) {
+        if (value == null || value.isNaN() || value < 0 || value > max) {
+            errors.add(path, message);
+        }
     }
 
     /**
@@ -152,6 +208,12 @@ public final class LayoutValidator {
                 if (feature.shape() != null) {
                     errors.add(path + ".shape", "A label is a point: use at, not shape.");
                 }
+                if (feature.heightMetres() != null) {
+                    errors.add(path + ".heightMetres", "A label has no height.");
+                }
+                if (feature.baseMetres() != null) {
+                    errors.add(path + ".baseMetres", "A label has no height.");
+                }
                 continue;
             }
             if (feature.name() != null) {
@@ -160,6 +222,14 @@ public final class LayoutValidator {
             shape(feature.shape(), path + ".shape", errors);
             if (feature.at() != null) {
                 errors.add(path + ".at", "Only a label has at; this feature is drawn by its shape.");
+            }
+            if (feature.heightMetres() != null) {
+                metres(feature.heightMetres(), MAX_HEIGHT_METRES, path + ".heightMetres",
+                        "Give a height between 0 and 100 metres.", errors);
+            }
+            if (feature.baseMetres() != null) {
+                metres(feature.baseMetres(), MAX_HEIGHT_METRES, path + ".baseMetres",
+                        "Give a height between 0 and 100 metres.", errors);
             }
         }
     }
@@ -332,6 +402,7 @@ public final class LayoutValidator {
             if (section.level() != null) {
                 name(section.level(), path + ".level", errors);
             }
+            rake(section, path, errors);
             shape(section.shape(), path + ".shape", errors);
             boolean capacityOk = false;
             if (section.capacity() == null) {

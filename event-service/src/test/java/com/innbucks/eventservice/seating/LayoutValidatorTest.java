@@ -380,4 +380,93 @@ class LayoutValidatorTest {
         assertThat(SeatKeys.all(content)).hasSize(28).contains("B12:1:14");
         assertThat(LayoutContentCodec.write(stadium())).doesNotContain("features").doesNotContain("level");
     }
+
+    // ------------------------------------------------------------ TIC-144: real size and heights
+
+    private static Section standing(String code, LayoutContent.Rake rake) {
+        return new Section(code, "Terrace", null, null, SectionType.STANDING, square(), 500, null, null, null, null,
+                rake);
+    }
+
+    private static Section raked(LayoutContent.Rake rake) {
+        return new Section("B12", "Bay 12", null, "Upper", SectionType.SEATED, square(), 30, null, null,
+                List.of(row("1", 1, 28)), null, rake);
+    }
+
+    @Test
+    void scale_isOptional_andBetween5And2000Metres() {
+        LayoutContent stadium = stadium();
+        java.util.function.Function<LayoutContent.Scale, Map<String, String>> withScale = scale ->
+                LayoutValidator.problems(new LayoutContent(null, stadium.gates(), stadium.sections(), null, null,
+                        scale));
+        assertThat(withScale.apply(null)).isEmpty();
+        assertThat(withScale.apply(new LayoutContent.Scale(230.0))).isEmpty();
+        assertThat(withScale.apply(new LayoutContent.Scale(5.0))).isEmpty();
+        assertThat(withScale.apply(new LayoutContent.Scale(2000.0))).isEmpty();
+        for (Double bad : java.util.Arrays.asList(null, 4.9, 2000.5, -1.0, Double.NaN)) {
+            assertThat(withScale.apply(new LayoutContent.Scale(bad)))
+                    .containsEntry("scale.widthMetres", "Give the map's width in metres, between 5 and 2000.");
+        }
+    }
+
+    @Test
+    void aRake_raisesASection_butAStandingSectionHasNoRowsToRise() {
+        assertThat(problems(raked(new LayoutContent.Rake(2.5, 0.4)))).isEmpty();
+        assertThat(problems(raked(new LayoutContent.Rake(12.0, null)))).isEmpty();
+        assertThat(problems(raked(new LayoutContent.Rake(null, 0.0)))).isEmpty();
+        assertThat(problems(standing("T1", new LayoutContent.Rake(1.0, null)))).isEmpty();
+
+        assertThat(problems(standing("T1", new LayoutContent.Rake(1.0, 0.3))))
+                .containsEntry("sections[0].rake.rowRiseMetres", "A standing section has no rows to rise.");
+        assertThat(problems(raked(new LayoutContent.Rake(null, null))))
+                .containsEntry("sections[0].rake", "Give frontHeightMetres, rowRiseMetres or both, or leave rake out.");
+        assertThat(problems(raked(new LayoutContent.Rake(100.5, 2.1))))
+                .containsEntry("sections[0].rake.frontHeightMetres",
+                        "The front row's height must be between 0 and 100 metres.")
+                .containsEntry("sections[0].rake.rowRiseMetres", "Each row may rise between 0 and 2 metres.");
+        assertThat(problems(raked(new LayoutContent.Rake(-0.1, -0.1))))
+                .containsKey("sections[0].rake.frontHeightMetres")
+                .containsKey("sections[0].rake.rowRiseMetres");
+    }
+
+    @Test
+    void aFeaturesHeights_are0To100Metres_andALabelHasNone() {
+        assertThat(problemsOfFeatures(List.of(
+                new Feature(FeatureType.STAGE, "Main stage", square(), null, null, 1.8, null),
+                new Feature(FeatureType.SCREEN, null, square(), null, true, 8.0, 12.0),
+                new Feature(FeatureType.BARRIER, null, square(), null, null, 0.0, 0.0)))).isEmpty();
+
+        assertThat(problemsOfFeatures(List.of(
+                new Feature(FeatureType.SCREEN, null, square(), null, true, 100.1, -1.0),
+                new Feature(FeatureType.LABEL, "North", null, new Point(0.5, 0.05), null, 3.0, 1.0))))
+                .containsEntry("features[0].heightMetres", "Give a height between 0 and 100 metres.")
+                .containsEntry("features[0].baseMetres", "Give a height between 0 and 100 metres.")
+                .containsEntry("features[1].heightMetres", "A label has no height.")
+                .containsEntry("features[1].baseMetres", "A label has no height.");
+    }
+
+    @Test
+    void aVehicle_hasNoScale() {
+        LayoutContent bus = LayoutFixtures.bus();
+        assertThat(LayoutValidator.problems(new LayoutContent(null, null, null, bus.vehicle(), null,
+                new LayoutContent.Scale(12.0))))
+                .containsEntry("scale", "A vehicle layout has no scale: apps draw its seat grid.");
+    }
+
+    @Test
+    void codec_keepsScaleRakeAndHeights_andTheKeysDoNotChange() {
+        LayoutContent content = new LayoutContent(LayoutContent.SCHEMA_VERSION, GATES,
+                List.of(raked(new LayoutContent.Rake(2.5, 0.4))), null,
+                List.of(new Feature(FeatureType.SCREEN, null, square(), null, true, 8.0, 12.0)),
+                new LayoutContent.Scale(230.0));
+
+        String stored = LayoutContentCodec.write(content);
+        assertThat(stored).contains("\"scale\":{\"widthMetres\":230.0}")
+                .contains("\"rake\":{\"frontHeightMetres\":2.5,\"rowRiseMetres\":0.4}")
+                .contains("\"heightMetres\":8.0").contains("\"baseMetres\":12.0");
+        assertThat(LayoutContentCodec.read(stored)).isEqualTo(content);
+        assertThat(SeatKeys.all(content)).hasSize(28).contains("B12:1:14");
+        assertThat(LayoutContentCodec.write(stadium())).doesNotContain("scale").doesNotContain("rake")
+                .doesNotContain("Metres");
+    }
 }

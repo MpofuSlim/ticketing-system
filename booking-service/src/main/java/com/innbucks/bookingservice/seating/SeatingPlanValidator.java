@@ -185,13 +185,38 @@ public final class SeatingPlanValidator {
                     ok = false;
                 }
             }
+            if (PlanFeature.LABEL.equals(type)) {
+                if (f.heightMetres() != null) {
+                    errors.add(path + ".heightMetres", "A label has no height.");
+                    ok = false;
+                }
+                if (f.baseMetres() != null) {
+                    errors.add(path + ".baseMetres", "A label has no height.");
+                    ok = false;
+                }
+            } else {
+                ok &= metres(f.heightMetres(), path + ".heightMetres", errors);
+                ok &= metres(f.baseMetres(), path + ".baseMetres", errors);
+            }
             if (ok) {
                 out.add(new PlanFeature(type, f.name() == null ? null : f.name().trim(),
                         f.shape() == null ? null : List.copyOf(f.shape()), f.at(),
-                        Boolean.TRUE.equals(f.above()) ? Boolean.TRUE : null));
+                        Boolean.TRUE.equals(f.above()) ? Boolean.TRUE : null, f.heightMetres(), f.baseMetres()));
             }
         }
         return List.copyOf(out);
+    }
+
+    /** An optional height in metres (TIC-144): 0 to {@link PlanFeature#MAX_METRES}. */
+    private static boolean metres(Double value, String path, Errors errors) {
+        if (value == null) {
+            return true;
+        }
+        if (value.isNaN() || value < 0 || value > PlanFeature.MAX_METRES) {
+            errors.add(path, "Give a height between 0 and 100 metres.");
+            return false;
+        }
+        return true;
     }
 
     private static boolean shape(List<SeatingMapContent.Point> shape, String path, Errors errors) {
