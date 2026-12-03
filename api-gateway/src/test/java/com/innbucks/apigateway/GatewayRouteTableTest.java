@@ -56,7 +56,7 @@ class GatewayRouteTableTest {
             "event-venues-route", "event-seating-layout-images-route", "event-seating-layouts-route",
             "seat-service-seat-route", "seat-internal-deny", "seat-service-category-route",
             "booking-internal-deny", "booking-public-phone-route", "booking-ticket-check-route",
-            "booking-create-route",
+            "booking-queue-join-route", "booking-queue-check-route", "booking-create-route",
             "booking-service-route", "booking-invoices-route", "booking-tickets-route",
             "booking-seating-public-route", "booking-seating-plans-route",
             "scans-route", "brand-assets-route",
@@ -112,7 +112,8 @@ class GatewayRouteTableTest {
             "event-organizer-scanners-route", "event-organizer-fare-age-limits-route",
             "user-self-route", "event-service-route", "event-venues-route", "event-seating-layout-images-route", "event-seating-layouts-route",
             "seat-service-seat-route", "seat-service-category-route",
-            "booking-public-phone-route", "booking-ticket-check-route", "booking-create-route",
+            "booking-public-phone-route", "booking-ticket-check-route",
+            "booking-queue-join-route", "booking-queue-check-route", "booking-create-route",
             "booking-service-route", "booking-invoices-route", "booking-tickets-route",
             "booking-seating-public-route", "booking-seating-plans-route",
             "scans-route", "brand-assets-route",
@@ -179,7 +180,9 @@ class GatewayRouteTableTest {
             "booking-ticket-check-route",
             // Creating a booking: public, holds stock, and is what an EcoCash
             // PIN prompt is sent for.
-            "booking-create-route");
+            "booking-create-route",
+            // Joining the on-sale queue (TIC-52): public, takes a phone.
+            "booking-queue-join-route");
 
     @Autowired
     RouteDefinitionLocator locator;
@@ -387,6 +390,28 @@ class GatewayRouteTableTest {
         assertThat(order.indexOf("booking-seating-public-route"))
                 .as("must match before /seating-plans/**")
                 .isBetween(0, order.indexOf("booking-seating-plans-route") - 1);
+    }
+
+    @Test
+    void queueRoutes_joinIsIpKeyed_checkIsTokenKeyed_bothAheadOfTheCatchAll() {
+        assertThat(predicateArgs("booking-queue-join-route", "Method")).containsExactly("POST");
+        assertThat(predicateArgs("booking-queue-join-route", "Path")).containsExactly("/bookings/queue/{eventId}");
+        assertThat(predicateArgs("booking-queue-check-route", "Method")).containsExactly("GET");
+        assertThat(predicateArgs("booking-queue-check-route", "Path")).containsExactly("/bookings/queue/{eventId}");
+        assertThat(limiterArgsContain("booking-queue-join-route", "preAuthIpKeyResolver")).isTrue();
+        assertThat(limiterArgsContain("booking-queue-check-route", "queueTokenKeyResolver")).isTrue();
+        List<String> order = routes().stream().map(RouteDefinition::getId).toList();
+        assertThat(order.indexOf("booking-queue-join-route"))
+                .isBetween(0, order.indexOf("booking-service-route") - 1);
+        assertThat(order.indexOf("booking-queue-check-route"))
+                .isBetween(0, order.indexOf("booking-service-route") - 1);
+    }
+
+    private boolean limiterArgsContain(String routeId, String text) {
+        return route(routeId).getFilters().stream()
+                .filter(f -> "RequestRateLimiter".equals(f.getName()))
+                .flatMap(f -> f.getArgs().values().stream())
+                .anyMatch(v -> v != null && v.contains(text));
     }
 
     @Test

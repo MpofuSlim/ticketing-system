@@ -1,0 +1,52 @@
+package com.innbucks.bookingservice.queue;
+
+import com.innbucks.bookingservice.service.BookingService;
+import lombok.extern.slf4j.Slf4j;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.util.UUID;
+
+/**
+ * Moves every live queue forward at its event's rate (TIC-52). One replica at
+ * a time (ShedLock); each event's step is one Redis script, so a run that
+ * stops halfway leaves every line consistent. The event's sales window is read
+ * live: a queue moves only while its event is ON_SALE, holds while it is not
+ * yet on sale or paused, and is forgotten once the event has no queue or is
+ * over. event-service not answering: the line holds.
+ */
+@Component
+@Slf4j
+public class QueueAdmissionJob {
+
+    private final QueueService queue;
+    private final QueueStore store;
+    private final BookingService bookings;
+
+    public QueueAdmissionJob(QueueService queue, QueueStore store, BookingService bookings) {
+        this.queue = queue;
+        this.store = store;
+        this.bookings = bookings;
+    }
+
+    @Scheduled(fixedDelayString = "${app.booking.queue.tick-ms:5000}")
+    @SchedulerLock(name = "QueueAdmissionJob.advance", lockAtMostFor = "PT1M", lockAtLeastFor = "PT2S")
+    public void advance() {
+        java.util.Set<UUID> events;
+        try {
+            events = store.queuedEvents();
+        } catch (RuntimeException ex) {
+            log.warn("Queue admission skipped, Redis not answering reason={}", ex.getClass().getSimpleName());
+            return;
+        }
+        for (UUID eventId : events) {
+            try {
+                queue.advance(eventId, bookings.liveSalesWindow(eventId));
+            } catch (RuntimeException ex) {
+                log.warn("Queue admission failed for one event eventId={} reason={}", eventId,
+                        ex.getClass().getSimpleName());
+            }
+        }
+    }
+}

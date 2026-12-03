@@ -51,7 +51,7 @@ class BookingControllerAttendeeTest {
 
     private static BookingService acceptingService() {
         BookingService bookingService = mock(BookingService.class);
-        when(bookingService.createBooking(any(), any(), any()))
+        when(bookingService.createBooking(any(), any(), any(), any()))
                 .thenReturn(BookingResponseDTO.builder().id(UUID.randomUUID()).build());
         return bookingService;
     }
@@ -96,7 +96,7 @@ class BookingControllerAttendeeTest {
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("full name");
 
-        verify(bookingService, never()).createBooking(any(), any(), any());
+        verify(bookingService, never()).createBooking(any(), any(), any(), any());
     }
 
     @Test
@@ -107,7 +107,7 @@ class BookingControllerAttendeeTest {
         controller.createBooking(guestRequest("  Alice Moyo "), null);
 
         ArgumentCaptor<CreateBookingRequestDTO> req = ArgumentCaptor.forClass(CreateBookingRequestDTO.class);
-        verify(bookingService).createBooking(any(), any(), req.capture());
+        verify(bookingService).createBooking(any(), any(), req.capture(), any());
         assertThat(req.getValue().getCustomerName()).isEqualTo("Alice Moyo");
     }
 
@@ -121,7 +121,7 @@ class BookingControllerAttendeeTest {
         controller.createBooking(guestRequest(null), customerJwt("Alice", "Moyo"));
 
         ArgumentCaptor<CreateBookingRequestDTO> req = ArgumentCaptor.forClass(CreateBookingRequestDTO.class);
-        verify(bookingService).createBooking(any(), any(), req.capture());
+        verify(bookingService).createBooking(any(), any(), req.capture(), any());
         assertThat(req.getValue().getCustomerName()).isEqualTo("Alice Moyo");
     }
 
@@ -133,7 +133,7 @@ class BookingControllerAttendeeTest {
         controller.createBooking(guestRequest("A. Moyo-Ncube"), customerJwt("Alice", "Moyo"));
 
         ArgumentCaptor<CreateBookingRequestDTO> req = ArgumentCaptor.forClass(CreateBookingRequestDTO.class);
-        verify(bookingService).createBooking(any(), any(), req.capture());
+        verify(bookingService).createBooking(any(), any(), req.capture(), any());
         assertThat(req.getValue().getCustomerName()).isEqualTo("A. Moyo-Ncube");
     }
 
@@ -145,7 +145,7 @@ class BookingControllerAttendeeTest {
         assertThatThrownBy(() -> controller.createBooking(guestRequest(null), customerJwt(null, null)))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("full name");
-        verify(bookingService, never()).createBooking(any(), any(), any());
+        verify(bookingService, never()).createBooking(any(), any(), any(), any());
     }
 
     @Test
@@ -164,7 +164,7 @@ class BookingControllerAttendeeTest {
                 .hasMessageContaining("Tendai Ncube")
                 .hasMessageContaining("valid");
 
-        verify(bookingService, never()).createBooking(any(), any(), any());
+        verify(bookingService, never()).createBooking(any(), any(), any(), any());
     }
 
     @Test
@@ -177,7 +177,7 @@ class BookingControllerAttendeeTest {
         controller.createBooking(req, null);
 
         ArgumentCaptor<CreateBookingRequestDTO> captured = ArgumentCaptor.forClass(CreateBookingRequestDTO.class);
-        verify(bookingService).createBooking(any(), any(), captured.capture());
+        verify(bookingService).createBooking(any(), any(), captured.capture(), any());
         CreateBookingRequestDTO.AttendeeRequest a = captured.getValue().getSeats().get(0).getAttendee();
         assertThat(a.getFullName()).isEqualTo("Tendai Ncube");
         assertThat(a.getEmail()).isEqualTo("tendai@example.com");
@@ -194,7 +194,7 @@ class BookingControllerAttendeeTest {
         controller.createBooking(req, null);
 
         ArgumentCaptor<CreateBookingRequestDTO> captured = ArgumentCaptor.forClass(CreateBookingRequestDTO.class);
-        verify(bookingService).createBooking(any(), any(), captured.capture());
+        verify(bookingService).createBooking(any(), any(), captured.capture(), any());
         CreateBookingRequestDTO.AttendeeRequest a = captured.getValue().getSeats().get(0).getAttendee();
         assertThat(a.getEmail()).isNull();
         assertThat(a.getPhoneNumber()).isNull();

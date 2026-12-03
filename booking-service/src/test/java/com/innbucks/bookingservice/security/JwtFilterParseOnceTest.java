@@ -151,7 +151,7 @@ class JwtFilterParseOnceTest {
         // ...and the claims still reach the controller, from the one parse: the
         // JWT phone and the JWT display-name fallback (no name in the body).
         ArgumentCaptor<CreateBookingRequestDTO> req = ArgumentCaptor.forClass(CreateBookingRequestDTO.class);
-        verify(bookingService).createBooking(eq("+263772000001"), eq("+263772000001"), req.capture());
+        verify(bookingService).createBooking(eq("+263772000001"), eq("+263772000001"), req.capture(), any());
         assertThat(req.getValue().getCustomerName()).isEqualTo("Tendai Moyo");
     }
 
@@ -168,7 +168,7 @@ class JwtFilterParseOnceTest {
                         "{\"code\":\"TOKEN_REVOKED\",\"message\":\"Token has been revoked\",\"data\":null}"));
 
         verify(jwtUtil, times(1)).parseClaims(anyString());
-        verify(bookingService, Mockito.never()).createBooking(any(), any(), any());
+        verify(bookingService, Mockito.never()).createBooking(any(), any(), any(), any());
     }
 
     @Test

@@ -8,6 +8,7 @@ import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
 import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.TicketLimitRequestDTO;
+import com.innbucks.eventservice.dto.lifecycle.QueueRequestDTO;
 import com.innbucks.eventservice.service.EventLifecycleService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -323,6 +324,69 @@ public class EventLifecycleController {
             @Valid @RequestBody(required = false) TicketLimitRequestDTO request) {
         log.info("PUT /events/{}/ticket-limit", id);
         return ResponseEntity.ok(ApiResult.ok("Ticket limit saved", lifecycle.setTicketLimit(id, request)));
+    }
+
+    @PutMapping("/{id}/queue")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','PRODUCT_MANAGER')")
+    @Operation(summary = "Switch a high-demand event's on-sale queue on or off, or change its rate",
+            description = """
+                    With a queue, buyers on the Super app and Ticketize web join it (POST
+                    /bookings/queue/{eventId}) and book only with the admission pass it gives them when their
+                    turn comes. The queue opens when ticket sales open (salesStartDateTime): everyone who joins
+                    before is put in a random order at the open, then it is first come, first served. The box
+                    office and sales agents never queue.
+
+                    `admitPerMinute` 1 to 100000: how many people it lets through a minute. Null or absent
+                    switches it off (bookings then need no pass). The event shows it as
+                    `queue: { opensAt, admitPerMinute }`.
+
+                    Switching it ON needs a sales start still in the future. The rate can change, and the
+                    queue can be switched off, at any time (to slow the line, or to let everyone in).
+
+                    Who: SUPER_ADMIN and PRODUCT_MANAGER.
+                    """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Saved", content = @Content(examples =
+            @ExampleObject(name = "Queue on", value = """
+                    {"code":"200 OK","message":"Queue saved","data":{
+                      "eventId":"0b9a8f3e-7c1d-4e2f-9a3b-5c6d7e8f9a0b","title":"Dynamos v Highlanders",
+                      "salesStartDateTime":"2026-12-10T09:00:00+02:00","salesStatus":"NOT_YET_ON_SALE",
+                      "active":true,"maxTicketsPerPhone":4,
+                      "queue":{"opensAt":"2026-12-10T09:00:00+02:00","admitPerMinute":300}}}
+                    """))),
+            @ApiResponse(responseCode = "400", description = "Out of range", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"400 BAD_REQUEST","message":"Validation failed",
+                     "data":{"admitPerMinute":"The queue must let at least 1 person through a minute."}}
+                    """))),
+            @ApiResponse(responseCode = "403", description = "Not InnBucks staff", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"403 FORBIDDEN","message":"Forbidden - you do not have the required role (EVENT_ORGANIZER or SUPER_ADMIN)","data":null}
+                    """))),
+            @ApiResponse(responseCode = "404", description = "No such event", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"404 NOT_FOUND","message":"Event not found","data":null}
+                    """))),
+            @ApiResponse(responseCode = "409", description = "No future sales start, cancelled or ended",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "No future sales start", value = """
+                                    {"code":"409 CONFLICT","message":"The queue opens when ticket sales open. Set a sales start in the future first, then switch the queue on.",
+                                     "data":{"errorCode":"QUEUE_NEEDS_SALES_START"}}
+                                    """),
+                            @ExampleObject(name = "Cancelled", value = """
+                                    {"code":"409 CONFLICT","message":"This event has been cancelled. It can't be changed.",
+                                     "data":{"errorCode":"EVENT_CANCELLED"}}
+                                    """),
+                            @ExampleObject(name = "Ended", value = """
+                                    {"code":"409 CONFLICT","message":"This event has already ended. Its queue can't be changed.",
+                                     "data":{"errorCode":"EVENT_ENDED"}}
+                                    """)}))
+    })
+    public ResponseEntity<ApiResult<EventResponseDTO>> setQueue(
+            @Parameter(description = "Event UUID") @PathVariable UUID id,
+            @Valid @RequestBody(required = false) QueueRequestDTO request) {
+        log.info("PUT /events/{}/queue", id);
+        return ResponseEntity.ok(ApiResult.ok("Queue saved", lifecycle.setQueue(id, request)));
     }
 
     @PostMapping("/{id}/resume-sales")

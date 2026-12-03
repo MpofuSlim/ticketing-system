@@ -61,13 +61,13 @@ class BookingControllerPhoneValidationTest {
                 .hasMessageContaining("valid");
 
         // Nothing was booked — validation blocks before the service call.
-        verify(bookingService, never()).createBooking(any(), any(), any());
+        verify(bookingService, never()).createBooking(any(), any(), any(), any());
     }
 
     @Test
     void validPhone_isCanonicalisedToE164_beforeReachingTheService() {
         BookingService bookingService = mock(BookingService.class);
-        when(bookingService.createBooking(any(), any(), any()))
+        when(bookingService.createBooking(any(), any(), any(), any()))
                 .thenReturn(BookingResponseDTO.builder().id(UUID.randomUUID()).build());
         BookingController controller = controller(bookingService);
 
@@ -76,7 +76,7 @@ class BookingControllerPhoneValidationTest {
         controller.createBooking(bookingWithPhone("0782606983"), null);
 
         org.mockito.ArgumentCaptor<String> phone = org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(bookingService).createBooking(any(), phone.capture(), any());
+        verify(bookingService).createBooking(any(), phone.capture(), any(), any());
         assertThat(phone.getValue()).isEqualTo("+263782606983");
     }
 }

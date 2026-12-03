@@ -182,6 +182,12 @@ public class BookingController {
             { "code": "503 SERVICE_UNAVAILABLE", "message": "We couldn't check this event just now. Please try again.", "data": { "errorCode": "TRY_AGAIN" } }
             """;
 
+    /** {@code POST /bookings} with no admission pass (every event without a queue); not a mapping. */
+    public ResponseEntity<ApiResult<BookingResponseDTO>> createBooking(CreateBookingRequestDTO request,
+                                                                     Authentication authentication) {
+        return createBooking(request, authentication, null);
+    }
+
     @PostMapping
     @Operation(summary = "Create booking", description = "Creates a new pending booking. The phone number is taken from the JWT when present, otherwise from the request body's `phoneNumber`. " +
             "Open to every customer — registration tier does not gate booking. A flat per-booking seat ceiling (`app.booking.max-seats-per-booking`, default 20) applies equally to everyone.\n\n" +
@@ -399,7 +405,12 @@ public class BookingController {
     })
     public ResponseEntity<ApiResult<BookingResponseDTO>> createBooking(
             @Valid @RequestBody CreateBookingRequestDTO request,
-            Authentication authentication
+            Authentication authentication,
+            @io.swagger.v3.oas.annotations.Parameter(description = "Required on an event with an on-sale queue "
+                    + "(the event's `queue` is set, TIC-52): the admissionPass the queue gave this phone. Ignored "
+                    + "on any other event.")
+            @org.springframework.web.bind.annotation.RequestHeader(value = "X-Admission-Pass", required = false)
+            String admissionPass
     ) {
         boolean authenticated = authentication != null
                 && authentication.isAuthenticated()
@@ -503,7 +514,7 @@ public class BookingController {
                 userEmail == null ? "" : userEmail.replaceAll("(?s)^.*@", ""),
                 MsisdnMasking.mask(phoneNumber), request.getEventId(), request.getSeats().size(),
                 request.getSeats().stream().filter(s -> s.getAttendee() != null).count());
-        BookingResponseDTO created = bookingService.createBooking(userEmail, phoneNumber, request);
+        BookingResponseDTO created = bookingService.createBooking(userEmail, phoneNumber, request, admissionPass);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResult.created("Booking created successfully", created));
     }

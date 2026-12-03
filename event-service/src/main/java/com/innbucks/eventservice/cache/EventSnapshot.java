@@ -65,7 +65,8 @@ public record EventSnapshot(
         LocalDateTime salesPausedAt,
         String salesPauseReason,
         Boolean salesPausedWithSeries,
-        Integer maxTicketsPerPhone
+        Integer maxTicketsPerPhone,
+        Integer queueAdmitPerMinute
 ) {
 
     /** Null in, null out (a mocked mapper may answer null). */
@@ -110,7 +111,8 @@ public record EventSnapshot(
                 dto.getSalesPausedAt(),
                 dto.getSalesPauseReason(),
                 dto.getSalesPausedWithSeries(),
-                dto.getMaxTicketsPerPhone());
+                dto.getMaxTicketsPerPhone(),
+                dto.getQueue() == null ? null : dto.getQueue().getAdmitPerMinute());
     }
 
     /** A new, independent DTO carrying exactly what the mapper produced. */
@@ -154,6 +156,7 @@ public record EventSnapshot(
                 .salesPauseReason(salesPauseReason)
                 .salesPausedWithSeries(salesPausedWithSeries)
                 .maxTicketsPerPhone(maxTicketsPerPhone)
+                .queue(com.innbucks.eventservice.mapper.EventMapper.queueOf(queueAdmitPerMinute, salesStartDateTime))
                 .build();
     }
 }

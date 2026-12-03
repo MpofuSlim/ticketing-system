@@ -70,4 +70,8 @@ public class SalesWindowDTO {
     @Schema(nullable = true, description = "The most tickets one buyer may hold or buy (V34, TIC-53), counted "
             + "by phone and, when given, email. Null: no limit.")
     private Integer maxTicketsPerPhone;
+
+    @Schema(nullable = true, description = "The on-sale queue's admission rate a minute (V35, TIC-52); a "
+            + "booking needs an admission pass when set. Null: no queue.")
+    private Integer queueAdmitPerMinute;
 }

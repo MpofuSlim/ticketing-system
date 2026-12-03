@@ -61,4 +61,11 @@ public class EventSalesWindowDTO {
      * buyer's lock in the claim, so it is exact.
      */
     private Integer maxTicketsPerPhone;
+
+    /**
+     * The on-sale queue's admission rate a minute (event-service V35, TIC-52);
+     * null = no queue. When set, a booking needs the admission pass the queue
+     * gave its buyer ({@code QueueService.requirePass}).
+     */
+    private Integer queueAdmitPerMinute;
 }

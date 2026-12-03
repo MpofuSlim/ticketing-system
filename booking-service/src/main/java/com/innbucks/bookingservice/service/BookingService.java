@@ -196,7 +196,21 @@ public class BookingService {
             String phoneNumber,
             CreateBookingRequestDTO request
     ) {
-        return createBooking(userEmail, phoneNumber, request, null, true);
+        return createBooking(userEmail, phoneNumber, request, null);
+    }
+
+    /**
+     * {@code POST /bookings} with the buyer's admission pass
+     * ({@code X-Admission-Pass}), which an event with an on-sale queue
+     * requires (TIC-52); null on any other event.
+     */
+    public BookingResponseDTO createBooking(
+            String userEmail,
+            String phoneNumber,
+            CreateBookingRequestDTO request,
+            String admissionPass
+    ) {
+        return createBooking(userEmail, phoneNumber, request, null, true, admissionPass);
     }
 
     /**
@@ -220,7 +234,8 @@ public class BookingService {
      */
     BookingResponseDTO createBoxOfficeBooking(String userEmail, String phoneNumber, CreateBookingRequestDTO request,
                                               BoxOfficeSeller seller, boolean online) {
-        return createBooking(userEmail, phoneNumber, request, Objects.requireNonNull(seller, "seller"), online);
+        return createBooking(userEmail, phoneNumber, request, Objects.requireNonNull(seller, "seller"), online,
+                null);
     }
 
     private BookingResponseDTO createBooking(
@@ -228,7 +243,8 @@ public class BookingService {
             String phoneNumber,
             CreateBookingRequestDTO request,
             BoxOfficeSeller seller,
-            boolean askUnpaidLimit
+            boolean askUnpaidLimit,
+            String admissionPass
     ) {
         log.info("Creating booking userEmail={} eventId={} seats={}",
                 userEmail, request.getEventId(), request.getSeats().size());
@@ -279,6 +295,17 @@ public class BookingService {
             log.warn("Agent sale refused, the agent's organizer is not the event's eventId={} agentId={}",
                     request.getEventId(), seller.agentId());
             throw notASalesAgent();
+        }
+        // An event with an on-sale queue (TIC-52) sells online only to a buyer
+        // the queue let through: the pass must be for this event and this
+        // phone. The box office and sales agents never queue.
+        if (seller == null && salesWindow.getQueueAdmitPerMinute() != null) {
+            com.innbucks.bookingservice.queue.QueueService queue = queueService;
+            if (queue == null) {
+                throw new ApiProblemException(HttpStatus.SERVICE_UNAVAILABLE, TRY_AGAIN, EVENT_UNCHECKED_MESSAGE,
+                        Map.of());
+            }
+            queue.requirePass(request.getEventId(), phoneNumber, admissionPass);
         }
         // The event's terms and booking questions, from the same live answer
         // (event-service V16): refused before anything is looked up or held.
@@ -2558,6 +2585,22 @@ public class BookingService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setSeatingPlans(com.innbucks.bookingservice.seating.SeatingPlanService seatingPlans) {
         this.seatingPlans = seatingPlans;
+    }
+
+    private com.innbucks.bookingservice.queue.QueueService queueService;
+
+    /** The on-sale queue (TIC-52). Absent in hand-built tests, where no event has a queue. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setQueueService(com.innbucks.bookingservice.queue.QueueService queueService) {
+        this.queueService = queueService;
+    }
+
+    /**
+     * The event's live sales window, or null when event-service did not
+     * answer: for the queue (TIC-52), which decides nothing on a null.
+     */
+    public EventSalesWindowDTO liveSalesWindow(UUID eventId) {
+        return fetchSalesWindow(eventId);
     }
 
     private com.innbucks.bookingservice.seating.SeatingSale seatingSale;

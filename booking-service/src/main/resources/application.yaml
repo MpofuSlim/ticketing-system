@@ -201,6 +201,13 @@ app:
     # above the longest rail (card, 33 min), so raise it with any rail TTL
     # (alert HoldExtensionRefused). Explicit lines, like the one above: relaxed
     # binding does not reach these dashed names from the env vars.
+    # The on-sale queue (TIC-52). pass-ttl: how long a buyer whose turn came
+    # has to book; key-ttl: how long every queue key lives in Redis; tick-ms:
+    # how often the admission job moves the lines.
+    queue:
+      pass-ttl: ${BOOKING_QUEUE_PASS_TTL:PT10M}
+      key-ttl: ${BOOKING_QUEUE_KEY_TTL:P7D}
+      tick-ms: ${BOOKING_QUEUE_TICK_MS:5000}
     max-total-hold: ${BOOKING_MAX_TOTAL_HOLD:PT60M}
     max-hold-extension: ${BOOKING_MAX_HOLD_EXTENSION:PT45M}
     # The partner yes/no ticket check (POST /bookings/ticket-check): the key the

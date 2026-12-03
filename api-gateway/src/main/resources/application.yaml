@@ -633,6 +633,40 @@ spring:
             # like the other public booking routes: the catch-all keys on the raw
             # Authorization header, which the caller picks. booking-service also
             # caps unpaid bookings per phone number (TOO_MANY_UNPAID_BOOKINGS).
+            # The on-sale queue (TIC-52). Joining is public and takes a phone,
+            # so it is IP-keyed and fail-safe like creating a booking; a buyer
+            # joins once, so the burst only has to cover people behind one
+            # carrier address. Checking a place is polled every 5-30s with the
+            # X-Queue-Token the join gave, so it is keyed on that token (IP when
+            # absent or malformed): one address carrying many buyers is not
+            # throttled as one. Both ahead of the /bookings/** catch-all.
+            - id: booking-queue-join-route
+              uri: lb://booking-service
+              predicates:
+                - Path=/bookings/queue/{eventId}
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${BOOKINGS_QUEUE_JOIN_RATE_LIMIT_REPLENISH_PER_SECOND:5}
+                    redis-rate-limiter.burstCapacity: ${BOOKINGS_QUEUE_JOIN_RATE_LIMIT_BURST_CAPACITY:60}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@preAuthIpKeyResolver}"
+                    rate-limiter: "#{@resilientRedisRateLimiter}"
+
+            - id: booking-queue-check-route
+              uri: lb://booking-service
+              predicates:
+                - Path=/bookings/queue/{eventId}
+                - Method=GET
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${BOOKINGS_QUEUE_CHECK_RATE_LIMIT_REPLENISH_PER_SECOND:1}
+                    redis-rate-limiter.burstCapacity: ${BOOKINGS_QUEUE_CHECK_RATE_LIMIT_BURST_CAPACITY:10}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@queueTokenKeyResolver}"
+
             - id: booking-create-route
               uri: lb://booking-service
               predicates:

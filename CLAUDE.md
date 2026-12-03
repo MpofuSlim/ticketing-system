@@ -4152,6 +4152,72 @@ on-sale protections; the queue (TIC-52) is the second.
   `PerPhoneTicketLimitPostgresIT` (open booking, limit, cancel frees, no limit
   unchanged, ten at once) and `TicketLimitMessageTest`.
 
+## The on-sale queue: a fair line for big on-sales (event-service V35, booking-service, TIC-52)
+
+**InnBucks staff can put an event behind a queue (`PUT /events/{id}/queue`,
+`admitPerMinute` 1 to 100000, null removes it). Buyers join with their phone
+number (`POST /bookings/queue/{eventId}`), poll their place
+(`GET /bookings/queue/{eventId}`, `X-Queue-Token`), and when their turn comes
+get an admission pass that `POST /bookings` requires (`X-Admission-Pass`).**
+Everyone buys as a guest (owner decision, 2026-12-03), so a place in the line
+belongs to a PHONE NUMBER. Second half of the on-sale protections, after the
+per-buyer limit (TIC-53). The bot check (Turnstile) is PR 2.
+
+- **Who sets it:** SUPER_ADMIN and PRODUCT_MANAGER only
+  (`EventLifecycleService.setQueue`). Switching it ON needs a sales start in the
+  future (409 `QUEUE_NEEDS_SALES_START`): **the queue opens when sales open**,
+  so there is no second time to drift from the first. The rate can change or
+  the queue be removed at any time; a cancelled or ended event is 409. The event
+  shows `queue: {opensAt, admitPerMinute}` (NON_NULL, cached with the page); a
+  series template's queue is copied to dates made afterwards.
+- **Joining before the open is random, after it is first come first served.**
+  Everyone who joins before `opensAt` gets a random place among the early
+  joiners (`QueueStore` JOIN script: a random score below 1), so arriving at
+  09:00:00.001 is no better than 08:55. After the open, places are in order
+  (`1 + INCR seq`). One place per phone per event: a second join from the same
+  phone is 409 `ALREADY_IN_QUEUE` unless it presents its own token (that answers
+  its current place); a phone whose pass ran out may join again at the back.
+- **Admission is a watermark** (`QueueAdmissionJob`, every 5 s, ShedLock
+  `QueueAdmissionJob.advance`): `admitted += rate × elapsed / 60 s`, the elapsed
+  time capped at 60 s (a job that missed ticks never lets a flood through) and
+  never past the line's length. Nothing moves before the open or while sales are
+  paused. The job asks event-service for each queued event's live window; no
+  answer holds the line, an event no longer queued is forgotten. **A status read
+  is Redis only**: it never calls event-service, so polling buyers cannot load
+  it. Position, estimated wait and the next poll (5 to 30 s, 60 s before the
+  open) are worked out per read.
+- **The pass** is 128 random bits, given once, when the buyer polls after their
+  turn came; it lasts `app.booking.queue.pass-ttl` (10 min). It is bound to the
+  event and the phone: another event, another phone or an expired pass is 403
+  `ADMISSION_PASS_INVALID`; none is 403 `ADMISSION_PASS_REQUIRED`. Checked in
+  `BookingService.createBooking` before anything is read or held. It may book
+  more than once while it lasts; the per-buyer limit and one-open-booking rule
+  (TIC-53) bound that. **A Redis that cannot answer is 503 `QUEUE_UNAVAILABLE`,
+  never a booking without a pass.** The box office and sales agents skip it.
+- **Only hashes are stored.** The queue token and the pass reach the buyer and
+  nobody else; Redis holds their SHA-256. Keys are `bq:{eventId}:…` and
+  `bq:pass:…`, every one written with its TTL in the same Lua script
+  (`app.booking.queue.key-ttl`, 7 days; the pass key, its own lifetime), so the
+  noeviction rule holds. `QueueRedisIT` asserts no key is left without one.
+- **Gateway:** `booking-queue-join-route` (POST, IP-keyed, fail-safe,
+  `BOOKINGS_QUEUE_JOIN_RATE_LIMIT_*` 5/s burst 60) and
+  `booking-queue-check-route` (GET, keyed on the `X-Queue-Token`,
+  `queueTokenKeyResolver`, IP when the token is missing or malformed, 1/s burst
+  10), both ahead of `booking-service-route`. Keyed by token, buyers behind one
+  carrier address (CGNAT) are not throttled as one when polling. **Known,
+  stated:** `booking-create-route` is still IP-keyed (1/s burst 10), so many
+  admitted buyers behind one carrier address can meet it; raise it per host for
+  a big on-sale, or key it on the pass in a follow-up.
+- **Metrics:** `booking.queue.join{outcome=joined|rejoined|already_in_queue}`,
+  `booking.queue.admitted`, `booking.create.admission_refused{reason}`.
+- **Deploy order:** event-service (V35, one nullable column), booking-service,
+  api-gateway. An older booking-service ignores the queue (anyone books); turn
+  a queue on only once all three run the new build. Rollback is clean.
+- Pinned by `EventLifecycleServiceTest` (queue cases), `QueueRedisIT` (scripts
+  against Redis: random before the open, order and rate after it, one place per
+  phone, the pass rules, 50 joins at once, TTLs), `QueuedEventBookingPostgresIT`
+  and `GatewayRouteTableTest` / `ClientIpResolverTest`.
+
 ## Super-app gate scanners at the scan (booking-service V30)
 
 **`POST /tickets/scan`, `POST /tickets/lookup`, `GET /scans/me` and

@@ -179,6 +179,11 @@ public class EventResponseDTO {
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Integer maxTicketsPerPhone;
 
+    @Schema(nullable = true, description = "The event's on-sale queue (TIC-52): join it at POST "
+            + "/bookings/queue/{eventId} before booking. Absent when the event has no queue.")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private QueueDTO queue;
+
     @Schema(example = "2026-11-30T09:15:00+02:00", nullable = true,
             description = "When the event was last postponed (TIC-58); absent when it never was. The event moved "
                     + "in place: startDateTime and endDateTime are the new times, and every ticket stays valid.")
