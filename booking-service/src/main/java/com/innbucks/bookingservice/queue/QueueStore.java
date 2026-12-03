@@ -133,7 +133,7 @@ public class QueueStore {
                 preOpenScore == null ? "0" : Double.toString(preOpenScore), Long.toString(nowMillis),
                 Integer.toString(config.ratePerMinute()),
                 config.opensAt() == null ? "" : Long.toString(config.opensAt()), eventId.toString());
-        if (result == null || result.size() < 2) {
+        if (result.size() < 2) {
             throw new IllegalStateException("The queue's join script answered nothing");
         }
         return new Join(JoinOutcome.valueOf(String.valueOf(result.get(0))), String.valueOf(result.get(1)));
@@ -191,7 +191,7 @@ public class QueueStore {
         List<?> result = redis.execute(ISSUE_PASS, List.of(entryKey(eventId, entryHash), passKey(passHash)),
                 pass, Long.toString(expiresAtMillis), eventId + "|" + phone + "|" + expiresAtMillis,
                 Long.toString(passTtl.toMillis()), Long.toString(entryTtl.toMillis()));
-        if (result == null || result.size() < 3) {
+        if (result.size() < 3) {
             throw new IllegalStateException("The queue's pass script answered nothing");
         }
         return new IssuedPass(String.valueOf(result.get(0)), Long.parseLong(String.valueOf(result.get(1))),
@@ -225,7 +225,7 @@ public class QueueStore {
                 Integer.toString(ratePerMinute), Long.toString(nowMillis), Long.toString(ttl.toMillis()),
                 Integer.toString(config.ratePerMinute()),
                 config.opensAt() == null ? "" : Long.toString(config.opensAt()));
-        return value == null ? 0 : Double.parseDouble(value);
+        return Double.parseDouble(value);
     }
 
     /** The events with a live queue. */
