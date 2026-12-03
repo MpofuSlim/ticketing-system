@@ -5639,6 +5639,64 @@ its own: `bookings.seating.enabled=false` makes a plan event 409
   release, resurrect, races that never sell a place twice, tiers, add-ons,
   promo codes, numbers).
 
+## Keeping single seats off sale (booking-service V49, TIC-7)
+
+**The event's organizer, SUPER_ADMIN or PRODUCT_MANAGER keeps seats or units
+off sale with `POST /seating-plans/events/{eventId}/holds` (`seatKeys`, a
+required `reason`) and puts them back with `POST .../holds/release`; `GET
+.../holds` lists them, `GET .../holds/history` the record.** Owner's go
+2026-12-03, brought forward from the bus launch for the Foundry portal's 3D
+map. A kept-off-sale seat is a BLOCKED `seating_claims` row (V38), which a
+sale already treats as taken and the public availability shows as
+`unavailable`.
+
+- **Never through the plan.** Works on a draft or published plan, with sales
+  or without; the plan and its `revision` never change. A plan save already
+  refuses to drop a place that is kept off sale.
+- **Seats: only places sold by seat**: a key the plan sells in a BY_SEAT block
+  (any letter case, stored as the map spells it). A count block, a crew seat, a
+  seat in no block or an unknown section is 400 `SEAT_NOT_ON_PLAN`
+  (`data.seatKeys` = key to reason).
+- **Count blocks (step 2, same PR): a number, not seats.**
+  `PUT /seating-plans/events/{eventId}/holds/blocks/{blockId}` with `places`
+  (the new total, 0 or more; 0 puts them all back) and a `reason` (required
+  above 0) sets `seating_count_stock.blocked`. **Every reading of a count
+  block's free places subtracts it** (`SeatingCountStock.free()`: the sale,
+  the public availability, TIC-38's per-type counts, the plan's places taken),
+  and every guarded count statement checks `sold + held + blocked + n <=
+  capacity`; the CHECK `chk_seating_count_stock_fits` says the same. A new
+  count statement must include `blocked` too. Too many for what is sold and
+  held is 409 `NOT_ENOUGH_PLACES` (`data.mostYouCanKeep`); a block that isn't
+  the plan's or isn't sold by count is 404 `BLOCK_NOT_FOUND`. A plan save
+  can't shrink the block below sold + held + kept off sale. Recorded as `SET`
+  (with `places`) in `seating_hold_events`, `placeKey` = the section code.
+- **All or nothing**: a seat held for a buyer or sold is 409 `SEAT_TAKEN`
+  (`data.seatKeys`) and nothing changes. A seat already kept off sale is left
+  as it was, reason unchanged (`alreadyHeld`). Release touches only BLOCKED
+  claims; anything else is listed in `notHeld` and left alone, so a sold seat
+  is never released.
+- **Locks, the sale's order** (`SeatHoldService`): the map read first, with no
+  transaction; then the event's seating lock (shared), the plan re-read (a
+  changed plan is 409 `SEATING_PLAN_CHANGED`), then the ticket types' locks,
+  ascending. A hold and a booking of one seat queue; `uq_seating_claims_place`
+  is the backstop.
+- **The record**: `seating_claims.hold_reason` / `held_by` on the claim, and
+  every hold and release in `seating_hold_events` (append-only: immutable
+  entity, save-and-read repository, trigger). An organizer sees `heldBy`
+  "You" for their own and "InnBucks" for staff's; staff see the account.
+- **Release is a POST**, not DELETE with a body, which some proxies drop.
+- **Holds are the event's own**: a series' copy and apply-to-dates never copy
+  them (a date's count stock opens with nothing kept off sale).
+- No gateway change (`booking-seating-plans-route` covers it). Off with the
+  seating switch like every plan endpoint.
+- **Deploy:** booking-service alone. V49 adds two nullable columns to claims,
+  `blocked` (default 0) and three nullable columns to count stock, rewrites
+  the count CHECK, and adds a table. **Rollback caveat:** the previous image
+  ignores `blocked`, so a count block's kept-off-sale places would sell again
+  (BLOCKED seat claims keep blocking); set them to 0 before rolling back.
+- Pinned by `SeatHoldPostgresIT` (holds on a plan with sales, refusals, release,
+  the record, who, a hold racing a booking) and `SeatHoldServiceTest`.
+
 ## The public seat map and availability (booking-service, TIC-41)
 
 **Two public, unauthenticated reads let a buyer app draw the seating plan and

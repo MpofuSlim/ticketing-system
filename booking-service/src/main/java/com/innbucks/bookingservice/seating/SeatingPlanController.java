@@ -255,6 +255,130 @@ public class SeatingPlanController {
                 endpoints.unpublish(eventId, caller(authentication))));
     }
 
+    // ------------------------------------------------- seats kept off sale (TIC-7)
+
+    @GetMapping("/events/{eventId}/holds")
+    @PreAuthorize(READERS)
+    @Operation(summary = "The seats kept off sale on an event",
+            description = "Every seat or unit kept off sale, with why, who and when. Staff see the account that held "
+                    + "it; an organizer sees \"You\" or \"InnBucks\". The event's organizer, or InnBucks staff.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    SeatingPlanExamples.HOLDS_200))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.EVENT_404))),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatHoldDtos.HoldsView>> holds(@PathVariable UUID eventId,
+                                                                   Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seats kept off sale retrieved",
+                endpoints.holds(eventId, caller(authentication))));
+    }
+
+    @PostMapping("/events/{eventId}/holds")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Keep seats off sale",
+            description = """
+                    Seats or units of blocks sold by seat (`N1:A:12`, `VIP:T4`, a bus seat `L:12`, any letter case),
+                    on a draft or published plan, with sales or without: the plan and its revision don't change.
+                    A kept-off-sale seat is never sold and shows as `unavailable` in the public availability. All or
+                    nothing: a seat the plan doesn't sell by seat is 400 SEAT_NOT_ON_PLAN, a seat held for a buyer or
+                    sold is 409 SEAT_TAKEN, and nothing is changed. A seat already kept off sale is left as it was
+                    (`alreadyHeld`). A reason is required. Every hold is recorded.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    SeatingPlanExamples.HOLD_200))),
+            @ApiResponse(responseCode = "400", content = @Content(examples = {
+                    @ExampleObject(name = "Not sold by seat", value = SeatingPlanExamples.HOLD_SEAT_NOT_ON_PLAN_400),
+                    @ExampleObject(name = "No reason", value = SeatingPlanExamples.HOLD_REASON_400)})),
+            @ApiResponse(responseCode = "404", content = @Content(examples = {
+                    @ExampleObject(name = "No plan", value = SeatingPlanExamples.PLAN_404),
+                    @ExampleObject(name = "Not your event, or unknown", value = SeatingPlanExamples.EVENT_404)})),
+            @ApiResponse(responseCode = "409", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.HOLD_SEAT_TAKEN_409))),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatHoldDtos.HoldView>> hold(@PathVariable UUID eventId,
+                                                                 @RequestBody(required = false)
+                                                                 SeatHoldDtos.HoldBody body,
+                                                                 Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seats kept off sale",
+                endpoints.hold(eventId, body, caller(authentication))));
+    }
+
+    @PostMapping("/events/{eventId}/holds/release")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Put kept-off-sale seats back on sale",
+            description = "Only seats kept off sale are released; a seat that is free, held for a buyer or sold is "
+                    + "left as it is and listed in `notHeld`. An optional reason is kept in the record. POST, not "
+                    + "DELETE, because the seats travel in the body.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    SeatingPlanExamples.RELEASE_200))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = {
+                    @ExampleObject(name = "No plan", value = SeatingPlanExamples.PLAN_404),
+                    @ExampleObject(name = "Not your event, or unknown", value = SeatingPlanExamples.EVENT_404)})),
+            @ApiResponse(responseCode = "503", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.UNAVAILABLE_503)))
+    })
+    public ResponseEntity<ApiResult<SeatHoldDtos.ReleaseView>> release(@PathVariable UUID eventId,
+                                                                       @RequestBody(required = false)
+                                                                       SeatHoldDtos.ReleaseBody body,
+                                                                       Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seats back on sale",
+                endpoints.release(eventId, body, caller(authentication))));
+    }
+
+    @PutMapping("/events/{eventId}/holds/blocks/{blockId}")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Keep a number of a count block's places off sale",
+            description = """
+                    For a block sold by count (standing, unreserved), which has no seats to name: sets how many of
+                    its places are kept off sale. `places` is the new total, so sending it twice changes nothing; 0
+                    puts them all back on sale. It must fit beside what is sold and held (409 NOT_ENOUGH_PLACES,
+                    `data.mostYouCanKeep`). A reason is required above 0. The plan and its revision don't change.
+                    Recorded in the history as SET.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    SeatingPlanExamples.BLOCK_HOLD_200))),
+            @ApiResponse(responseCode = "400", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.HOLD_REASON_400))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = {
+                    @ExampleObject(name = "No such count block", value = SeatingPlanExamples.BLOCK_NOT_FOUND_404),
+                    @ExampleObject(name = "Not your event, or unknown", value = SeatingPlanExamples.EVENT_404)})),
+            @ApiResponse(responseCode = "409", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.BLOCK_HOLD_NOT_ENOUGH_409)))
+    })
+    public ResponseEntity<ApiResult<SeatHoldDtos.BlockHoldView>> setBlockHold(
+            @PathVariable UUID eventId, @PathVariable UUID blockId,
+            @RequestBody(required = false) SeatHoldDtos.BlockHoldBody body, Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Places kept off sale",
+                endpoints.setBlockHold(eventId, blockId, body, caller(authentication))));
+    }
+
+    @GetMapping("/events/{eventId}/holds/history")
+    @PreAuthorize(READERS)
+    @Operation(summary = "Who kept which seats off sale, and when",
+            description = "The latest 200 holds and releases on the event, newest first. Never changed or deleted.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value =
+                    SeatingPlanExamples.HOLD_HISTORY_200))),
+            @ApiResponse(responseCode = "404", content = @Content(examples = @ExampleObject(
+                    value = SeatingPlanExamples.EVENT_404)))
+    })
+    public ResponseEntity<ApiResult<java.util.List<SeatHoldDtos.HistoryEntry>>> holdHistory(
+            @PathVariable UUID eventId, Authentication authentication) {
+        requireEnabled();
+        return ResponseEntity.ok(ApiResult.ok("Seat holds history retrieved",
+                endpoints.holdHistory(eventId, caller(authentication))));
+    }
+
     private void requireEnabled() {
         if (!enabled) {
             throw new NotFoundException("Not found");

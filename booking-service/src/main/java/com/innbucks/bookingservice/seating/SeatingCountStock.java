@@ -16,7 +16,8 @@ import java.util.UUID;
  * The stock of one count block (a standing area) on one event (TIC-6, V38).
  * Read-only to JPA: a sale and a release are guarded native statements
  * (TIC-40), so a stale entity can never write an old count back. The
- * database refuses {@code sold + held} above {@code capacity}.
+ * database refuses {@code sold + held + blocked} above {@code capacity};
+ * {@code blocked} is how many places are kept off sale (TIC-7).
  */
 @Entity
 @Immutable
@@ -42,4 +43,22 @@ public class SeatingCountStock {
 
     @Column(nullable = false)
     private int held;
+
+    /** Places kept off sale (TIC-7): never sold, never held for a buyer. */
+    @Column(nullable = false)
+    private int blocked;
+
+    @Column(name = "blocked_reason", length = 200)
+    private String blockedReason;
+
+    @Column(name = "blocked_by", length = 254)
+    private String blockedBy;
+
+    @Column(name = "blocked_at")
+    private java.time.LocalDateTime blockedAt;
+
+    /** What a buyer can still get here. */
+    public int free() {
+        return Math.max(0, capacity - sold - held - blocked);
+    }
 }

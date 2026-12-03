@@ -19,7 +19,7 @@ import java.util.UUID;
  * paid, sold, or kept off sale by the organizer. A seat with no claim is
  * free. {@code uq_seating_claims_place (event_id, place_key)} refuses a second
  * claim on the same place, so a seat can never be sold twice, whoever asks.
- * Nothing writes claims yet: the sale is TIC-40.
+ * A BLOCKED claim (kept off sale, TIC-7) carries why and who held it.
  */
 @Entity
 @Table(name = "seating_claims")
@@ -61,4 +61,12 @@ public class SeatingClaim {
 
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
+
+    /** Why a BLOCKED seat is kept off sale (TIC-7); null on every other claim. */
+    @Column(name = "hold_reason", length = 200)
+    private String holdReason;
+
+    /** Who kept it off sale (TIC-7): an organizer's id or a staff email. */
+    @Column(name = "held_by", length = 254)
+    private String heldBy;
 }

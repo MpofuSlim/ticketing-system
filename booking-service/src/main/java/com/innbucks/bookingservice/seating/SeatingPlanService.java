@@ -658,7 +658,7 @@ public class SeatingPlanService {
         }
         Map<UUID, Long> counts = new HashMap<>();
         for (SeatingCountStock stock : countStock.findByEventId(eventId)) {
-            counts.put(stock.getBlockId(), (long) stock.getSold() + stock.getHeld());
+            counts.put(stock.getBlockId(), (long) stock.getSold() + stock.getHeld() + stock.getBlocked());
         }
         return new Taken(places, counts);
     }

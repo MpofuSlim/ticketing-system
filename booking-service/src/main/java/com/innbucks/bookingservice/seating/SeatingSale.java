@@ -283,7 +283,7 @@ public class SeatingSale {
         for (SeatingPlanBlock b : candidates) {
             if (b.isCountBlock()) {
                 SeatingCountStock s = counts.get(b.getId());
-                int free = s == null ? 0 : s.getCapacity() - s.getSold() - s.getHeld();
+                int free = s == null ? 0 : s.free();
                 stocks.add(SeatAllocator.Stock.count(b.getId(), b.getCategoryId(), b.getSectionCode(), free));
             } else {
                 stocks.add(SeatAllocator.Stock.seats(b.getId(), b.getCategoryId(), b.getSectionCode(),
