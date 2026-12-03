@@ -4194,8 +4194,10 @@ per-buyer limit (TIC-53). The bot check (Turnstile) is PR 2.
   more than once while it lasts; the per-buyer limit and one-open-booking rule
   (TIC-53) bound that. **A Redis that cannot answer is 503 `QUEUE_UNAVAILABLE`,
   never a booking without a pass.** The box office and sales agents skip it.
-- **Only hashes are stored.** The queue token and the pass reach the buyer and
-  nobody else; Redis holds their SHA-256. Keys are `bq:{eventId}:…` and
+- **The queue token is stored only as its SHA-256** (the line and the entry
+  are keyed on it). The pass is kept in the buyer's entry, so a repeat poll
+  answers the same pass, and is looked up at booking by its SHA-256; reading it
+  back needs the token. Neither is ever logged. Keys are `bq:{eventId}:…` and
   `bq:pass:…`, every one written with its TTL in the same Lua script
   (`app.booking.queue.key-ttl`, 7 days; the pass key, its own lifetime), so the
   noeviction rule holds. `QueueRedisIT` asserts no key is left without one.
