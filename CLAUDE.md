@@ -4179,8 +4179,9 @@ per-buyer limit (TIC-53). The bot check (Turnstile) is PR 2.
   its current place); a phone whose pass ran out may join again at the back.
 - **Admission is a watermark** (`QueueAdmissionJob`, every 5 s, ShedLock
   `QueueAdmissionJob.advance`): `admitted += rate × elapsed / 60 s`, the elapsed
-  time capped at 60 s (a job that missed ticks never lets a flood through) and
-  never past the line's length. Nothing moves before the open or while sales are
+  time capped at 60 s (a job that missed ticks never lets a flood through),
+  never counted from before `opensAt` (the first tick after the open admits
+  nobody early), and never past the line's length. Nothing moves before the open or while sales are
   paused. The job asks event-service for each queued event's live window; no
   answer holds the line, an event no longer queued is forgotten. **A status read
   is Redis only**: it never calls event-service, so polling buyers cannot load

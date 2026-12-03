@@ -78,6 +78,8 @@ public class QueueStore {
             local admitted = tonumber(redis.call('GET', KEYS[1]) or '0')
             local now = tonumber(ARGV[2])
             local last = tonumber(redis.call('GET', KEYS[2]) or ARGV[2])
+            local opens = tonumber(ARGV[5])
+            if opens and last < opens then last = opens end
             local dt = now - last
             if dt < 0 then dt = 0 end
             if dt > 60000 then dt = 60000 end
