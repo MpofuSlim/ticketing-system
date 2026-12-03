@@ -126,6 +126,27 @@ class SeatingPlanZonesAndFeaturesTest {
     }
 
     @Test
+    void featureHeights_are0To100Metres_keptAsSent_andALabelHasNone() {
+        CheckedPlan plan = check(List.of(
+                        new PlanFeature("STAGE", "Main stage", rect(0.4, 0.05, 0.6, 0.1), null, null, 1.8, null),
+                        new PlanFeature("SCREEN", null, rect(0.2, 0.05, 0.3, 0.1), null, true, 8.0, 12.0)),
+                zone(FLOOR, 500, null, null));
+        assertThat(plan.features().get(0).heightMetres()).isEqualTo(1.8);
+        assertThat(plan.features().get(0).baseMetres()).isNull();
+        assertThat(plan.features().get(1).baseMetres()).isEqualTo(12.0);
+
+        Map<String, String> bad = problems(List.of(
+                        new PlanFeature("SCREEN", null, rect(0.2, 0.05, 0.3, 0.1), null, true, 100.5, -1.0),
+                        new PlanFeature("LABEL", "Pit", null, p(0.5, 0.2), null, 2.0, 1.0)),
+                zone(FLOOR, 500, null, null));
+        assertThat(bad)
+                .containsEntry("features[0].heightMetres", "Give a height between 0 and 100 metres.")
+                .containsEntry("features[0].baseMetres", "Give a height between 0 and 100 metres.")
+                .containsEntry("features[1].heightMetres", "A label has no height.")
+                .containsEntry("features[1].baseMetres", "A label has no height.");
+    }
+
+    @Test
     void atMost200Features() {
         List<PlanFeature> many = new ArrayList<>();
         for (int i = 0; i <= SeatingPlanValidator.MAX_FEATURES; i++) {

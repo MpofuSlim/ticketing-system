@@ -4904,6 +4904,45 @@ None of them changes what is sold, a seat's key or a plan.
 - Pinned by `LayoutValidatorTest`, `LayoutContentCodecParseTest` (event-service)
   and `SeatingMapTest` (booking-service).
 
+## Real size and heights for a 3D map (event-service, booking-service, TIC-144)
+
+**A venue layout may say how many metres its width covers (`content.scale.widthMetres`),
+a section how high it starts and how much each row rises (`rake`), and a feature
+how tall it is and how high it starts (`heightMetres`, `baseMetres`), so the
+Foundry portal, the Super app and Ticketize web draw the same 3D venue.** Asked
+for by the Foundry portal ("See your seat before the day", 2026-12-03); owner's
+go the same day. Drawn only: nothing that sells, counts or prices reads them,
+and a seat's key never changes.
+
+- **Rules (`LayoutValidator`):** every field is optional. `scale` needs
+  `widthMetres`, 5 to 2000. `rake` needs at least one of `frontHeightMetres`
+  (0 to 100) and `rowRiseMetres` (0 to 2), and **a STANDING section's
+  `rowRiseMetres` is refused** ("A standing section has no rows to rise."),
+  never ignored: the map is read strictly so a client never thinks a value took
+  effect. A feature's `heightMetres` / `baseMetres` are 0 to 100 and **refused on
+  a LABEL** (text at a point). A vehicle layout refuses `scale` (it has no
+  sections or features either). Whole numbers are read as metres (`230`).
+- **`LayoutContentCodec.write` rebuilds the document**, so a new top-level field
+  must be passed through there too, or a save drops it silently.
+  `codec_keepsScaleRakeAndHeights_andTheKeysDoNotChange` pins it.
+- **An event's own plan features take the same heights** (`PlanFeature`,
+  `SeatingPlanValidator.metres`; the rules exist twice on purpose, change both).
+- **Where clients read it:** the approved map at `mapPath`
+  (`GET /seating-layouts/approved/{versionId}`) carries scale, rake and the
+  layout's feature heights; `/seating-plans/events/{id}/public` carries only the
+  plan's own features (with their heights). Nothing is copied from the map into
+  booking-service.
+- **The 3D view is an illustration**, from figures the organiser types: buyer
+  apps label it "approximate", and RESTRICTED_VIEW (section or seat flag) stays
+  the authoritative signal even when the 3D looks clear.
+- **Deploy order:** booking-service, then event-service. Either order is safe
+  (booking-service reads maps leniently; an older event-service refuses the new
+  fields at save). **Rollback of event-service is clean only until a layout is
+  saved with one of the fields** (the older codec refuses to read it). An older
+  booking-service drops plan feature heights on the next save of the plan.
+- Pinned by `LayoutValidatorTest`, `LayoutContentCodecParseTest` and
+  `SeatingPlanZonesAndFeaturesTest`.
+
 ## The venue and layout API (event-service, TIC-33, TIC-35)
 
 **Organizers and InnBucks staff create and edit venues and seating layouts

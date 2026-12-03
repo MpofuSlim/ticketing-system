@@ -70,4 +70,24 @@ class LayoutContentCodecParseTest {
                 .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors())
                         .containsEntry("content", "The map must be a JSON object."));
     }
+
+    @Test
+    void metres_takeWholeNumbersOrFractions_andAMisspeltFieldIsRefused() {
+        Map<String, Object> section = standing(500);
+        section.put("rake", Map.of("frontHeightMetres", 2));
+        LayoutContent content = LayoutContentCodec.parse(Map.of(
+                "sections", List.of(section),
+                "scale", Map.of("widthMetres", 230),
+                "features", List.of(Map.of("type", "STAGE", "shape", standing(1).get("shape"),
+                        "heightMetres", 1.8, "baseMetres", 0))), "content");
+        assertThat(content.scale().widthMetres()).isEqualTo(230.0);
+        assertThat(content.sections().get(0).rake().frontHeightMetres()).isEqualTo(2.0);
+        assertThat(content.features().get(0).heightMetres()).isEqualTo(1.8);
+
+        assertThatThrownBy(() -> LayoutContentCodec.parse(Map.of("sections", List.of(standing(500)),
+                "scale", Map.of("widthMeters", 230)), "content"))
+                .isInstanceOf(FieldErrorsException.class)
+                .satisfies(e -> assertThat(((FieldErrorsException) e).getErrors())
+                        .containsEntry("content.scale.widthMeters", "The map has no field called \"widthMeters\"."));
+    }
 }
