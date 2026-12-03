@@ -64,7 +64,8 @@ public record EventSnapshot(
         LocalDateTime refundWindowUntil,
         LocalDateTime salesPausedAt,
         String salesPauseReason,
-        Boolean salesPausedWithSeries
+        Boolean salesPausedWithSeries,
+        Integer maxTicketsPerPhone
 ) {
 
     /** Null in, null out (a mocked mapper may answer null). */
@@ -108,7 +109,8 @@ public record EventSnapshot(
                 dto.getRefundWindowUntil(),
                 dto.getSalesPausedAt(),
                 dto.getSalesPauseReason(),
-                dto.getSalesPausedWithSeries());
+                dto.getSalesPausedWithSeries(),
+                dto.getMaxTicketsPerPhone());
     }
 
     /** A new, independent DTO carrying exactly what the mapper produced. */
@@ -151,6 +153,7 @@ public record EventSnapshot(
                 .salesPausedAt(salesPausedAt)
                 .salesPauseReason(salesPauseReason)
                 .salesPausedWithSeries(salesPausedWithSeries)
+                .maxTicketsPerPhone(maxTicketsPerPhone)
                 .build();
     }
 }

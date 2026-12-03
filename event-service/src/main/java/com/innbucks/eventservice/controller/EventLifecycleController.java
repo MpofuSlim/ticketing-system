@@ -7,6 +7,7 @@ import com.innbucks.eventservice.dto.lifecycle.CancelledEventDTO;
 import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
 import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
+import com.innbucks.eventservice.dto.lifecycle.TicketLimitRequestDTO;
 import com.innbucks.eventservice.service.EventLifecycleService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -26,6 +27,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -258,6 +260,69 @@ public class EventLifecycleController {
             @Valid @RequestBody(required = false) PauseSalesRequestDTO request) {
         log.info("POST /events/{}/pause-sales", id);
         return ResponseEntity.ok(ApiResult.ok("Ticket sales paused", lifecycle.pauseSales(id, request)));
+    }
+
+    @PutMapping("/{id}/ticket-limit")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN','PRODUCT_MANAGER')")
+    @Operation(summary = "Set the most tickets one buyer may hold or buy (high-demand events)",
+            description = """
+                    For a high-demand event, InnBucks caps how many tickets one buyer may hold or buy. A buyer
+                    is their phone number, and their email too when they give one; paid and unpaid tickets count
+                    together, and each phone may have only one unpaid booking for the event at a time.
+                    Booking-service enforces it on the Super app and Ticketize web. The box office and sales
+                    agents are not limited.
+
+                    `maxTicketsPerPhone` 1 to 100; null or absent removes the limit. The event shows it as
+                    `maxTicketsPerPhone`.
+
+                    A limit can be SET or LOWERED only before ticket sales open, so early buyers are never held
+                    to a looser rule than later ones; it can be RAISED or REMOVED at any time. On a series
+                    template it is copied to the dates made afterwards.
+
+                    Who: SUPER_ADMIN and PRODUCT_MANAGER.
+                    """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Saved", content = @Content(examples =
+            @ExampleObject(name = "Limit set", value = """
+                    {"code":"200 OK","message":"Ticket limit saved","data":{
+                      "eventId":"0b9a8f3e-7c1d-4e2f-9a3b-5c6d7e8f9a0b","title":"Dynamos v Highlanders",
+                      "startDateTime":"2026-12-20T15:00:00+02:00","endDateTime":"2026-12-20T17:00:00+02:00",
+                      "salesStartDateTime":"2026-12-10T09:00:00+02:00",
+                      "salesStatus":"NOT_YET_ON_SALE","active":true,"maxTicketsPerPhone":4}}
+                    """))),
+            @ApiResponse(responseCode = "400", description = "Out of range", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"400 BAD_REQUEST","message":"Validation failed",
+                     "data":{"maxTicketsPerPhone":"The limit can be at most 100 tickets."}}
+                    """))),
+            @ApiResponse(responseCode = "403", description = "Not InnBucks staff", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"403 FORBIDDEN","message":"Forbidden - you do not have the required role (EVENT_ORGANIZER or SUPER_ADMIN)","data":null}
+                    """))),
+            @ApiResponse(responseCode = "404", description = "No such event", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"404 NOT_FOUND","message":"Event not found","data":null}
+                    """))),
+            @ApiResponse(responseCode = "409", description = "Sales open, cancelled or ended",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Sales already open", value = """
+                                    {"code":"409 CONFLICT","message":"Ticket sales for this event are already open. The limit can be raised or removed now, but not set or lowered.",
+                                     "data":{"errorCode":"SALES_ALREADY_OPEN"}}
+                                    """),
+                            @ExampleObject(name = "Cancelled", value = """
+                                    {"code":"409 CONFLICT","message":"This event has been cancelled. It can't be changed.",
+                                     "data":{"errorCode":"EVENT_CANCELLED"}}
+                                    """),
+                            @ExampleObject(name = "Ended", value = """
+                                    {"code":"409 CONFLICT","message":"This event has already ended. Its ticket limit can't be changed.",
+                                     "data":{"errorCode":"EVENT_ENDED"}}
+                                    """)}))
+    })
+    public ResponseEntity<ApiResult<EventResponseDTO>> setTicketLimit(
+            @Parameter(description = "Event UUID") @PathVariable UUID id,
+            @Valid @RequestBody(required = false) TicketLimitRequestDTO request) {
+        log.info("PUT /events/{}/ticket-limit", id);
+        return ResponseEntity.ok(ApiResult.ok("Ticket limit saved", lifecycle.setTicketLimit(id, request)));
     }
 
     @PostMapping("/{id}/resume-sales")

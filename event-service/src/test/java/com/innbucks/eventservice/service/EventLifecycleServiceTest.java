@@ -10,6 +10,7 @@ import com.innbucks.eventservice.dto.SalesStatus;
 import com.innbucks.eventservice.dto.lifecycle.CancelEventRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
 import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
+import com.innbucks.eventservice.dto.lifecycle.TicketLimitRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventCategory;
@@ -483,5 +484,90 @@ class EventLifecycleServiceTest {
 
         assertNull(event.getSalesPausedAt());
         assertNull(event.getSalesPauseReason());
+    }
+
+    // ------------------------------------------------------- ticket limit per buyer (TIC-53)
+
+    private Event notYetOnSale() {
+        Event event = liveEvent(10);
+        event.setSalesStartAt(LocalDateTime.now(ZoneOffset.UTC).plusDays(2));
+        return event;
+    }
+
+    @Test
+    void ticketLimit_isSetBeforeSalesOpen_shownOnTheEvent_andRemovable() {
+        signedInAs(UUID.randomUUID(), "ROLE_SUPER_ADMIN");
+        Event event = notYetOnSale();
+
+        EventResponseDTO dto = service.setTicketLimit(event.getEventId(), new TicketLimitRequestDTO(4));
+        assertEquals(4, event.getMaxTicketsPerPhone());
+        assertEquals(4, dto.getMaxTicketsPerPhone());
+        assertEquals(SalesStatus.NOT_YET_ON_SALE, dto.getSalesStatus());
+
+        dto = service.setTicketLimit(event.getEventId(), new TicketLimitRequestDTO(2));
+        assertEquals(2, dto.getMaxTicketsPerPhone(), "lowered before sales open");
+
+        dto = service.setTicketLimit(event.getEventId(), null);
+        assertNull(event.getMaxTicketsPerPhone());
+        assertNull(dto.getMaxTicketsPerPhone());
+    }
+
+    @Test
+    void ticketLimit_onceSalesOpen_canBeRaisedOrRemoved_butNotSetOrLowered() {
+        signedInAs(UUID.randomUUID(), "ROLE_PRODUCT_MANAGER");
+        Event open = liveEvent(5);
+        ApiProblemException ex = assertThrows(ApiProblemException.class,
+                () -> service.setTicketLimit(open.getEventId(), new TicketLimitRequestDTO(4)));
+        assertEquals(EventLifecycleService.SALES_ALREADY_OPEN, ex.getErrorCode());
+        assertNull(open.getMaxTicketsPerPhone());
+
+        open.setMaxTicketsPerPhone(4);
+        assertEquals(EventLifecycleService.SALES_ALREADY_OPEN, assertThrows(ApiProblemException.class,
+                () -> service.setTicketLimit(open.getEventId(), new TicketLimitRequestDTO(3))).getErrorCode());
+        assertEquals(6, service.setTicketLimit(open.getEventId(), new TicketLimitRequestDTO(6))
+                .getMaxTicketsPerPhone(), "raised");
+        assertNull(service.setTicketLimit(open.getEventId(), new TicketLimitRequestDTO(null))
+                .getMaxTicketsPerPhone(), "removed");
+
+        // Paused counts as open: sales already happened.
+        Event paused = liveEvent(5);
+        paused.setSalesPausedAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        assertEquals(EventLifecycleService.SALES_ALREADY_OPEN, assertThrows(ApiProblemException.class,
+                () -> service.setTicketLimit(paused.getEventId(), new TicketLimitRequestDTO(4))).getErrorCode());
+
+        // A draft never sold anything.
+        Event draft = liveEvent(5);
+        draft.setActive(false);
+        assertEquals(4, service.setTicketLimit(draft.getEventId(), new TicketLimitRequestDTO(4))
+                .getMaxTicketsPerPhone());
+    }
+
+    @Test
+    void ticketLimit_unchanged_writesNothing_andACancelledOrEndedEventIsRefused() {
+        signedInAs(UUID.randomUUID(), "ROLE_SUPER_ADMIN");
+        Event event = liveEvent(5);
+        event.setMaxTicketsPerPhone(4);
+        assertEquals(4, service.setTicketLimit(event.getEventId(), new TicketLimitRequestDTO(4))
+                .getMaxTicketsPerPhone());
+        verify(repo, never()).save(any());
+
+        Event cancelled = notYetOnSale();
+        cancelled.setActive(false);
+        cancelled.setCancelledAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        assertEquals(EventLifecycleService.EVENT_CANCELLED, assertThrows(ApiProblemException.class,
+                () -> service.setTicketLimit(cancelled.getEventId(), new TicketLimitRequestDTO(4))).getErrorCode());
+
+        Event ended = liveEvent(-1);
+        assertEquals(EventLifecycleService.EVENT_ENDED, assertThrows(ApiProblemException.class,
+                () -> service.setTicketLimit(ended.getEventId(), new TicketLimitRequestDTO(null))).getErrorCode());
+    }
+
+    @Test
+    void ticketLimit_tightens_onlyWhenSettingOrLowering() {
+        assertTrue(EventLifecycleService.tightens(null, 4));
+        assertTrue(EventLifecycleService.tightens(4, 3));
+        assertFalse(EventLifecycleService.tightens(4, 5));
+        assertFalse(EventLifecycleService.tightens(4, null));
+        assertFalse(EventLifecycleService.tightens(null, null));
     }
 }

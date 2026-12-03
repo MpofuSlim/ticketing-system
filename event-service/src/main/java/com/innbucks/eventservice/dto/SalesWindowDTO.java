@@ -66,4 +66,8 @@ public class SalesWindowDTO {
     @Schema(description = "The questions each ticket's answers are checked against (V16). [] when none; null "
             + "for NOT_FOUND.")
     private java.util.List<BookingQuestionDTO> bookingQuestions;
+
+    @Schema(nullable = true, description = "The most tickets one buyer may hold or buy (V34, TIC-53), counted "
+            + "by phone and, when given, email. Null: no limit.")
+    private Integer maxTicketsPerPhone;
 }

@@ -54,4 +54,11 @@ public class EventSalesWindowDTO {
     private Integer termsVersion;
     /** The questions each ticket is checked against; null or empty = none. */
     private java.util.List<BookingQuestionDTO> bookingQuestions;
+
+    /**
+     * The most tickets one buyer (one phone number) may hold or buy for the
+     * event (event-service V34, TIC-53); null = no limit. Counted under the
+     * buyer's lock in the claim, so it is exact.
+     */
+    private Integer maxTicketsPerPhone;
 }

@@ -130,6 +130,23 @@ public interface BookingItemRepository extends JpaRepository<BookingItem, UUID> 
             @Param("cancelledStatus") Booking.BookingStatus cancelledStatus
     );
 
+    /**
+     * Tickets that take a place (V46) on one phone's bookings for one event
+     * that are not CANCELLED: what an event's per-buyer limit counts (TIC-53).
+     * Read under the buyer's advisory lock
+     * ({@link BookingRepository#lockBuyer}), so two bookings of one phone
+     * cannot both pass the limit. Served by idx_bookings_phone_number.
+     */
+    @Query("""
+        SELECT COUNT(i) FROM BookingItem i
+        WHERE i.booking.phoneNumber = :phone
+          AND i.booking.eventId = :eventId
+          AND i.booking.status <> :cancelledStatus
+          AND i.placeTaken = true
+    """)
+    long countActiveByPhoneAndEvent(@Param("phone") String phone, @Param("eventId") UUID eventId,
+                                    @Param("cancelledStatus") Booking.BookingStatus cancelledStatus);
+
     // Batch sibling of countActiveByCategoryId, grouped by category. Powers
     // seat-service's live per-category availableSeats: a category returns
     // availableSeats = totalSeats − activeCount, the same totalCapacity −

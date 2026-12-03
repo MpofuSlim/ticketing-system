@@ -95,6 +95,23 @@ public class BookingMetrics {
     public static final String UNPAID_PER_NUMBER_REFUSED = "booking.create.unpaid_per_number_refused";
     public static final String EVENT_REFUSED = "booking.create.event_refused";
     public static final String AGENT_SALE = "booking.box_office.agent_sale";
+    public static final String TICKET_LIMIT_REFUSED = "booking.create.ticket_limit_refused";
+
+    /** Why a booking past an event's per-buyer limit was refused (TIC-53); the {@code reason} tag. */
+    public enum TicketLimitRefusal {
+        LIMIT("limit"),
+        OPEN_BOOKING("open_booking");
+
+        private final String tag;
+
+        TicketLimitRefusal(String tag) {
+            this.tag = tag;
+        }
+
+        public String tag() {
+            return tag;
+        }
+    }
 
     /** What happened to a sales agent's sale; the {@code outcome} tag of {@link #AGENT_SALE}. */
     public enum AgentSaleOutcome {
@@ -175,6 +192,7 @@ public class BookingMetrics {
     private final Counter expirySkipped;
     private final Counter holdSalesWindowUnchecked;
     private final Counter unpaidPerNumberRefused;
+    private final Map<TicketLimitRefusal, Counter> ticketLimitRefusals = new EnumMap<>(TicketLimitRefusal.class);
     private final Map<HoldExtensionRefusal, Counter> holdExtensionRefusals = new EnumMap<>(HoldExtensionRefusal.class);
     private final Map<Booking.CancelReason, Map<ResurrectOutcome, Counter>> resurrections =
             new EnumMap<>(Booking.CancelReason.class);
@@ -235,6 +253,12 @@ public class BookingMetrics {
                     .tag("outcome", outcome.tag())
                     .register(registry));
         }
+        for (TicketLimitRefusal reason : TicketLimitRefusal.values()) {
+            ticketLimitRefusals.put(reason, Counter.builder(TICKET_LIMIT_REFUSED)
+                    .description("New bookings refused by an event's per-buyer ticket limit (TIC-53)")
+                    .tag("reason", reason.tag())
+                    .register(registry));
+        }
         for (AgentSaleOutcome outcome : AgentSaleOutcome.values()) {
             agentSales.put(outcome, Counter.builder(AGENT_SALE)
                     .description("Sales agents' box office sales, by outcome")
@@ -253,6 +277,10 @@ public class BookingMetrics {
 
     public void eventRefused(EventRefusal reason) {
         eventRefusals.get(reason).increment();
+    }
+
+    public void ticketLimitRefused(TicketLimitRefusal reason) {
+        ticketLimitRefusals.get(reason).increment();
     }
 
     public void unpaidPerNumberRefused() {
