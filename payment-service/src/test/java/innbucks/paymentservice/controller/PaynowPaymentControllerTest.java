@@ -89,7 +89,7 @@ class PaynowPaymentControllerTest {
     void card_redirect() {
         UUID bookingId = UUID.randomUUID();
         Payment p = row(PaymentRail.PAYNOW_CARD, bookingId);
-        when(paynow.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, bookingId.toString()))
+        when(paynow.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, bookingId.toString(), null))
                 .thenReturn(new PaynowPaymentService.StartOutcome(p, false, 0, null, PAGE, null, p.getCodeExpiresAt()));
 
         ResponseEntity<ApiResult<PaymentResponse>> resp = controller.processPayment(request(bookingId, PaymentRail.PAYNOW_CARD));
@@ -106,10 +106,39 @@ class PaynowPaymentControllerTest {
     }
 
     @Test
+    @DisplayName("TIC-151: payerPhone reaches OneMoney canonical; a non-Zimbabwean mobile is a 400 and starts nothing")
+    void payerPhone() {
+        UUID bookingId = UUID.randomUUID();
+        Payment p = row(PaymentRail.ONEMONEY, bookingId);
+        when(paynow.start(PaymentRail.ONEMONEY, OrderType.BOOKING, bookingId.toString(), "+263719876543"))
+                .thenReturn(new PaynowPaymentService.StartOutcome(p, false, 0, null, null, null, p.getCodeExpiresAt()));
+        PaymentRequest ok = request(bookingId, PaymentRail.ONEMONEY);
+        ok.setPayerPhone("071 987 6543");
+
+        assertThat(controller.processPayment(ok).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        PaymentRequest bad = request(bookingId, PaymentRail.ONEMONEY);
+        bad.setPayerPhone("0242123456");
+        ResponseEntity<ApiResult<PaymentResponse>> resp = controller.processPayment(bad);
+        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resp.getBody().getMessage())
+                .isEqualTo("Enter the number to pay from as a Zimbabwean mobile number, like 0771234567.");
+        verify(paynow, never()).start(PaymentRail.ONEMONEY, OrderType.BOOKING, bookingId.toString(), null);
+
+        // Ignored on the card: no phone is prompted there, so not even checked.
+        Payment card = row(PaymentRail.PAYNOW_CARD, bookingId);
+        when(paynow.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, bookingId.toString(), null))
+                .thenReturn(new PaynowPaymentService.StartOutcome(card, false, 0, null, PAGE, null, card.getCodeExpiresAt()));
+        PaymentRequest onCard = request(bookingId, PaymentRail.PAYNOW_CARD);
+        onCard.setPayerPhone("not a number");
+        assertThat(controller.processPayment(onCard).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
     @DisplayName("a refused start answers with its status and message, data null")
     void refusedStart() {
         UUID bookingId = UUID.randomUUID();
-        when(paynow.start(PaymentRail.ONEMONEY, OrderType.BOOKING, bookingId.toString()))
+        when(paynow.start(PaymentRail.ONEMONEY, OrderType.BOOKING, bookingId.toString(), null))
                 .thenReturn(new PaynowPaymentService.StartOutcome(row(PaymentRail.ONEMONEY, bookingId), true, 400,
                         "OneMoney: Insufficient balance.", null, null, null));
 
@@ -140,7 +169,7 @@ class PaynowPaymentControllerTest {
         assertThat(data.getOtpReference()).isEqualTo("OTP-7731");
         assertThat(data.getPromptExpiresAt()).isNotNull();
         assertThat(resp.getBody().getMessage()).isEqualTo("Enter the code O'mari sent to your phone to complete your booking");
-        verify(paynow, never()).start(any(), any(), anyString());
+        verify(paynow, never()).start(any(), any(), anyString(), any());
     }
 
     @Test
@@ -234,7 +263,7 @@ class PaynowPaymentControllerTest {
         cancelled.setStatus(Payment.PaymentStatus.FAILED);
         cancelled.setUpstreamErrorCode(PaynowPaymentService.CANCELLED_CODE);
         cancelled.setCompletedAt(Instant.now());
-        when(paynow.start(PaymentRail.ONEMONEY, OrderType.BOOKING, bookingId.toString()))
+        when(paynow.start(PaymentRail.ONEMONEY, OrderType.BOOKING, bookingId.toString(), null))
                 .thenThrow(new PaynowPaymentService.PaynowDeclinedException(cancelled, 118));
 
         ResponseEntity<ApiResult<PaymentResponse>> resp = controller.processPayment(request(bookingId, PaymentRail.ONEMONEY));
@@ -324,9 +353,9 @@ class PaynowPaymentControllerTest {
                     .isEqualTo("We received your payment after this attempt had timed out. Don't pay again: support "
                             + "will confirm your booking or refund you.");
         }
-        verify(paynow, never()).start(any(), any(), anyString());
+        verify(paynow, never()).start(any(), any(), anyString(), any());
         verify(innbucks, never()).processPayment(any(), any(), any(), any());
-        verify(ecocash, never()).startCharge(any(), any());
+        verify(ecocash, never()).startCharge(any(), any(), any());
         verify(zimswitch, never()).startCheckout(any(), any());
     }
 
@@ -383,7 +412,7 @@ class PaynowPaymentControllerTest {
         order.verify(paynow).lookAgainBeforeAnswering(closed);
         order.verify(payments).findFirstByOrderTypeAndOrderRefAndPaynowFlaggedAtIsNotNullAndStatusInOrderByCreatedAtDesc(
                 eq(OrderType.BOOKING), eq(bookingId.toString()), any());
-        verify(paynow, never()).start(any(), any(), anyString());
+        verify(paynow, never()).start(any(), any(), anyString(), any());
     }
 
     @Test
@@ -409,7 +438,7 @@ class PaynowPaymentControllerTest {
         assertThat(resp.getBody().getData().getStage()).isEqualTo(PaymentResponse.Stage.VERIFYING);
         assertThat(resp.getBody().getData().getTransactionId()).isEqualTo(open.getId());
         assertThat(resp.getBody().getData().getRedirectUrl()).isNull();
-        verify(paynow, never()).start(any(), any(), anyString());
+        verify(paynow, never()).start(any(), any(), anyString(), any());
     }
 
 
@@ -431,7 +460,7 @@ class PaynowPaymentControllerTest {
         assertThat(data.getRedirectUrl()).isNull();
         assertThat(resp.getBody().getMessage()).isEqualTo("Your payment is already being processed — please retry in a moment");
         verify(paynow, never()).resolveOpen(any(), any());
-        verify(paynow, never()).start(any(), any(), anyString());
+        verify(paynow, never()).start(any(), any(), anyString(), any());
 
         // Once it is no longer in flight (a crash leftover past the bound), the old answer stands.
         when(paynow.startInFlight(armed)).thenReturn(false);

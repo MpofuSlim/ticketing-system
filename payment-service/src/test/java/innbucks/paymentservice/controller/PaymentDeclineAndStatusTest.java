@@ -31,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -88,7 +89,7 @@ class PaymentDeclineAndStatusTest {
     void repeatPostAfterADecline_answersWithTheDecline() {
         UUID bookingId = UUID.randomUUID();
         Payment declined = row(bookingId, Payment.PaymentStatus.FAILED, "subscriber_rejected", REASON);
-        when(ecocash.startCharge(eq(OrderType.BOOKING), eq(bookingId.toString())))
+        when(ecocash.startCharge(eq(OrderType.BOOKING), eq(bookingId.toString()), isNull()))
                 .thenThrow(new EcocashDeclinedException(declined, REASON, 104));
 
         ResponseEntity<ApiResult<PaymentResponse>> resp = controller.processPayment(ecocashFor(bookingId));

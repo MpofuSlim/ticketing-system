@@ -667,6 +667,68 @@ class PaynowPaymentServiceTest {
     }
 
     @Test
+    @DisplayName("TIC-151: OneMoney and O'mari use the payer number; the card ignores it")
+    void start_payerPhone() {
+        payableBooking("+263712345678");
+        when(client.initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new PaynowInitiation(null, POLL, "9520", null, null, null));
+
+        service.start(PaymentRail.ONEMONEY, OrderType.BOOKING, UUID.randomUUID().toString(), "+263719876543");
+        verify(client).initiateExpress(eq("USD"), anyString(), eq(1250L), anyString(), anyString(), eq("onemoney"),
+                eq("0719876543"));
+        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+                d -> "+263719876543".equals(d.getCustomerMsisdn())));
+
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(new PaynowInitiation("https://www.paynow.co.zw/payment/link/x", POLL, "9521",
+                        null, null, null));
+        service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString(), "+263719876543");
+        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+                d -> d.getPaymentRail() == PaymentRail.PAYNOW_CARD && "+263712345678".equals(d.getCustomerMsisdn())));
+    }
+
+    @Test
+    @DisplayName("TIC-151: Paynow's OneMoney test numbers as a payer number are refused unless the host allows them")
+    void start_payerPhone_testNumbers() {
+        payableBooking("+263712345678");
+        assertThatThrownBy(() -> service.start(PaymentRail.ONEMONEY, OrderType.BOOKING, UUID.randomUUID().toString(),
+                "+263771111111"))
+                .isInstanceOfSatisfying(InvalidPaymentRequestException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(400));
+
+        properties.setTestNumbersAllowed(true);
+        when(client.initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new PaynowInitiation(null, POLL, "9522", null, null, null));
+        assertThat(service.start(PaymentRail.ONEMONEY, OrderType.BOOKING, UUID.randomUUID().toString(),
+                "+263771111111").failed()).isFalse();
+        verify(client).initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), eq("onemoney"),
+                eq("0771111111"));
+    }
+
+    @Test
+    @DisplayName("TIC-151: a decline holds that option only for the same number; another wallet starts at once")
+    void start_payerPhone_declineHoldIsPerNumber() {
+        payableBooking("+263712345678");
+        String ref = UUID.randomUUID().toString();
+        Payment last = open(PaymentRail.ONEMONEY, Instant.now().minusSeconds(60));
+        last.setStatus(Payment.PaymentStatus.FAILED);
+        last.setUpstreamErrorCode(PaynowPaymentService.DECLINED_CODE);
+        last.setUpstreamErrorMessage("Insufficient balance");
+        last.setCustomerMsisdn("+263712345678");
+        last.setCompletedAt(Instant.now().minusSeconds(10));
+        when(records.latestOnRail(OrderType.BOOKING, ref, PaymentRail.ONEMONEY)).thenReturn(Optional.of(last));
+
+        assertThatThrownBy(() -> service.start(PaymentRail.ONEMONEY, OrderType.BOOKING, ref, "+263712345678"))
+                .isInstanceOf(PaynowPaymentService.PaynowDeclinedException.class);
+
+        when(client.initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new PaynowInitiation(null, POLL, "9523", null, null, null));
+        assertThat(service.start(PaymentRail.ONEMONEY, OrderType.BOOKING, ref, "+263719876543").failed()).isFalse();
+        verify(client).initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), eq("onemoney"),
+                eq("0719876543"));
+    }
+
+    @Test
     @DisplayName("an attempt cancelled or declined moments ago holds a new one on that option: refused with it, nothing held or sent")
     void start_declineHold() {
         OrderGateway gateway = payableBooking("+263712345678");

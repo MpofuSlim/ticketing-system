@@ -49,6 +49,17 @@ public class PaymentRequest {
                     + "the open attempt's receipt unchanged (switch rails after it lapses).")
     private innbucks.paymentservice.entity.PaymentRail paymentRail;
 
+    @Size(max = 32)
+    @Schema(example = "0771234567",
+            description = "Optional, ECOCASH, ONEMONEY and OMARI only (ignored on every other rail): the "
+                    + "wallet number to pay from, when it is not the order's phone (\"Pay from this "
+                    + "number\"). A Zimbabwean mobile number in any spelling (0771234567, +263771234567). "
+                    + "The prompt or code goes to this number; the tickets still go to the order's phone. "
+                    + "Left out: the order's phone, as before. Not a Zimbabwean mobile: 400. The limit of "
+                    + "prompts per number counts this number, and a decline holds the option only for "
+                    + "the same number, so another wallet can be tried at once.")
+    private String payerPhone;
+
     @Size(max = 256)
     @Schema(example = "/v1/checkouts/8a82944a4cc25ebf014cc2c782423202/payment",
             description = "Card rail only, and only from the card result page: the `resourcePath` query "

@@ -158,6 +158,10 @@ public class PaymentController {
                     "declined holds a new one on that option for 2 minutes: a POST meanwhile is a 400 with " +
                     "the declined attempt (stage `DECLINED`, `retryAfterSeconds`); another payment option " +
                     "works at once. A marketplace or voucher order on these options is a 400. " +
+                    "\n\n**Pay from this number (ECOCASH, ONEMONEY, OMARI):** send optional `payerPhone` " +
+                    "to prompt (or text the code to) another wallet than the order's phone. The tickets still " +
+                    "go to the order's phone. Any spelling of a Zimbabwean mobile; anything else is a 400. " +
+                    "Ignored on every other rail. A decline holds the option only for the same number. " +
                     "Paynow's card page can outlive our deadline: a card attempt we closed is looked at once " +
                     "more before anything new starts for its booking, and once Paynow reports such an attempt " +
                     "paid, every POST for that booking answers it (stage `VERIFYING`, \"don't pay again\") on " +
@@ -494,6 +498,13 @@ public class PaymentController {
                                               "data": null
                                             }
                                             """),
+                                    @ExampleObject(name = "payerPhone is not a Zimbabwean mobile", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Enter the number to pay from as a Zimbabwean mobile number, like 0771234567.",
+                                              "data": null
+                                            }
+                                            """),
                                     @ExampleObject(name = "ECOCASH: EcoCash just declined this order — no new charge", value = """
                                             {
                                               "code": "400 BAD_REQUEST",
@@ -741,6 +752,18 @@ public class PaymentController {
         }
         log.info("POST /payments orderType={} orderRef={}", key.type(), key.ref());
 
+        // "Pay from this number" (TIC-151): only a wallet rail prompts a
+        // phone, so the number is checked there and ignored everywhere else.
+        String payerPhone = null;
+        if (request.getPayerPhone() != null && !request.getPayerPhone().isBlank()
+                && request.getPaymentRail() != null
+                && innbucks.paymentservice.service.PayerPhones.WALLET_RAILS.contains(request.getPaymentRail())) {
+            payerPhone = innbucks.paymentservice.service.PayerPhones.canonical(request.getPayerPhone());
+            if (payerPhone == null) {
+                return error(HttpStatus.BAD_REQUEST, innbucks.paymentservice.service.PayerPhones.INVALID_MESSAGE);
+            }
+        }
+
         // Replay semantics: an already-paid or in-flight order returns the
         // existing payment's receipt — a double-tap must never error (the old
         // stub re-confirmed idempotently; this is the real-money equivalent).
@@ -981,8 +1004,9 @@ public class PaymentController {
         }
 
         // The payer is the order's phone — captured at order creation (JWT or
-        // guest flow), resolved from the gateway snapshot inside the service.
-        // The FE never supplies payment credentials.
+        // guest flow), resolved from the gateway snapshot inside the service —
+        // unless a wallet rail is given payerPhone above (TIC-151). The FE
+        // never supplies payment credentials.
         //
         // Rail dispatch (additive contract): omitted/null = the historical
         // InnBucks 2D-code flow; ZIMSWITCH_CARD = COPYandPAY widget checkout.
@@ -997,13 +1021,13 @@ public class PaymentController {
             }
             if (rail == innbucks.paymentservice.entity.PaymentRail.ECOCASH) {
                 return toEcocashResponse(
-                        ecocashPaymentService.startCharge(key.type(), key.ref()), key);
+                        ecocashPaymentService.startCharge(key.type(), key.ref(), payerPhone), key);
             }
             if (rail.isPaynow()) {
                 if (paynowPaymentService == null) {
                     return error(HttpStatus.SERVICE_UNAVAILABLE, "This payment method is not available on this deployment");
                 }
-                return toPaynowResponse(paynowPaymentService.start(rail, key.type(), key.ref()), key);
+                return toPaynowResponse(paynowPaymentService.start(rail, key.type(), key.ref(), payerPhone), key);
             }
             outcome = innbucksPaymentService.processPayment(key.type(), key.ref(), null, null);
         } catch (BookingConfirmationException e) {

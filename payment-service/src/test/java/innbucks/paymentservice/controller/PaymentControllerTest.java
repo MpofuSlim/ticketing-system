@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.*;
 
 class PaymentControllerTest {
@@ -1029,7 +1030,7 @@ class PaymentControllerTest {
                 .upstreamErrorMessage("You have insufficient funds to complete this transaction.")
                 .amount(new BigDecimal("100.00")).currency("USD")
                 .build();
-        when(ecocash.startCharge(any(), anyString())).thenThrow(
+        when(ecocash.startCharge(any(), anyString(), isNull())).thenThrow(
                 new innbucks.paymentservice.service.EcocashPaymentService.EcocashDeclinedException(
                         declined, "You have insufficient funds to complete this transaction.", 104));
         PaymentController withEcocash = new PaymentController(
@@ -1066,6 +1067,10 @@ class PaymentControllerTest {
                 .processPayment(paynowPayment(paymentFor(bookingId), "ONEMONEY")));
         recordSent(sent, paynowController(paynow, "+263712345678")
                 .processPayment(paynowPayment(paymentFor(bookingId), "PAYNOW_CARD")));
+        // "Pay from this number" that is not a Zimbabwean mobile (TIC-151).
+        PaymentRequest badPayer = paynowPayment(paymentFor(bookingId), "ONEMONEY");
+        badPayer.setPayerPhone("0242123456");
+        recordSent(sent, paynowController(paynow, "+263712345678").processPayment(badPayer));
         var unconfigured = mock(innbucks.paymentservice.client.PaynowClient.class);
         recordSent(sent, paynowController(unconfigured, "+263712345678")
                 .processPayment(paynowPayment(paymentFor(bookingId), "PAYNOW_CARD")));
