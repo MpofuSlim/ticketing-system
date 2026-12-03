@@ -363,6 +363,7 @@ public class SeriesDateGenerator {
                 .termsVersion(terms == null ? null : 1)
                 .totalCapacity(template.getTotalCapacity())
                 .availableTickets(template.getTotalCapacity())
+                .maxTicketsPerPhone(template.getMaxTicketsPerPhone())
                 .bannerContentType(template.getBannerContentType())
                 .deleted(false)
                 .active(false)

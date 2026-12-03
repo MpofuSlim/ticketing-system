@@ -125,6 +125,29 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
             nativeQuery = true)
     Integer lockAgentSales(@Param("namespace") int namespace, @Param("pairKey") int pairKey);
 
+    // A buyer's lock (TIC-53): transaction-scoped, one (phone, event) pair,
+    // taken by an online booking of an event with a per-buyer limit right
+    // after the seating lock and before any stock row, so the buyer's count
+    // (BookingItemRepository.countActiveByPhoneAndEvent) and open booking are
+    // read exactly. Box office and agent sales never take it, and a
+    // transaction takes at most one, so it adds no cycle to the lock order.
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(CAST(:namespace AS integer), CAST(:pairKey AS integer))",
+            nativeQuery = true)
+    Integer lockBuyer(@Param("namespace") int namespace, @Param("pairKey") int pairKey);
+
+    // The phone's unpaid booking for the event, if any (TIC-53): its hold's
+    // end, the latest when there are several. A PENDING booking whose hold
+    // lapsed with no payment open is about to be swept and is left out.
+    @Query("""
+            SELECT MAX(b.expiresAt) FROM Booking b
+            WHERE b.phoneNumber = :phone AND b.eventId = :eventId
+              AND b.status = :pending
+              AND (b.expiresAt > :now OR b.paymentOpenUntil > :now)
+            """)
+    LocalDateTime findOpenBookingExpiry(@Param("phone") String phone, @Param("eventId") UUID eventId,
+                                        @Param("pending") Booking.BookingStatus pending,
+                                        @Param("now") LocalDateTime now);
+
     // The expiry sweep's candidates, read with NO lock: PENDING holds that
     // lapsed before :now, oldest first, (expires_at, id) as a keyset cursor so
     // a booking the sweep has to skip never stops it reaching the ones after

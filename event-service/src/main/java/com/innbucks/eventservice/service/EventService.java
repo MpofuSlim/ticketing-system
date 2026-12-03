@@ -1436,6 +1436,7 @@ public class EventService {
                         .title(event.getTitle())
                         .tenantUserUuid(event.getTenantUserUuid())
                         .termsVersion(event.getTermsVersion())
+                        .maxTicketsPerPhone(event.getMaxTicketsPerPhone())
                         .bookingQuestions(termsAndQuestions == null
                                 ? List.of() : termsAndQuestions.questions(event.getEventId()))
                         .build())

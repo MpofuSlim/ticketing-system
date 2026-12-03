@@ -242,6 +242,14 @@ public class Event {
     @Column(name = "series_slot_start")
     private LocalDateTime seriesSlotStart;
 
+    /**
+     * The most tickets one buyer may hold or buy for this event (V34,
+     * TIC-53), counted by phone number and, when given, email; null = no
+     * limit. Set by InnBucks staff for high-demand events only.
+     */
+    @Column(name = "max_tickets_per_phone")
+    private Integer maxTicketsPerPhone;
+
     /** True once the event has been cancelled. */
     public boolean isCancelled() {
         return cancelledAt != null;

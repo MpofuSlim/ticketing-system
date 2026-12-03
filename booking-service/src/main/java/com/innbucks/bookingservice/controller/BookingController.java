@@ -138,6 +138,13 @@ public class BookingController {
     static final String EXAMPLE_SALES_PAUSED = """
             { "code": "409 CONFLICT", "message": "Ticket sales for this event are paused. Please check back soon.", "data": { "errorCode": "SALES_PAUSED" } }
             """;
+    // POST /bookings past an event's per-buyer limit (TIC-53).
+    static final String EXAMPLE_TICKET_LIMIT_REACHED = """
+            { "code": "409 CONFLICT", "message": "You can book only 2 more tickets for this event with this phone number (the limit is 4 tickets).", "data": { "errorCode": "TICKET_LIMIT_REACHED", "limit": 4, "remaining": 2 } }
+            """;
+    static final String EXAMPLE_OPEN_BOOKING_EXISTS = """
+            { "code": "409 CONFLICT", "message": "This phone number already has an unpaid booking for this event. Pay for it, or book again after 14:30.", "data": { "errorCode": "OPEN_BOOKING_EXISTS", "holdExpiresAt": "2026-12-10T14:30:00+02:00" } }
+            """;
     static final String EXAMPLE_SALES_CLOSED = """
             { "code": "409 CONFLICT", "message": "Ticket sales for this event have closed.", "data": { "errorCode": "SALES_CLOSED", "salesEndDateTime": "2026-12-05T18:00:00+02:00" } }
             """;
@@ -309,13 +316,22 @@ public class BookingController {
                             + "(SEATING_PLAN_NOT_PUBLISHED); or the plan changed while the booking was made "
                             + "(SEATING_PLAN_CHANGED: send the same request again); or a seat the request names "
                             + "was taken first (SEAT_TAKEN: data.seatKey, data.seatKeys every one taken, "
-                            + "data.nearby up to five free seats of the same type nearby, nearest first).",
+                            + "data.nearby up to five free seats of the same type nearby, nearest first). On an "
+                            + "event with a per-buyer limit (maxTicketsPerPhone, TIC-53), counted by phoneNumber: "
+                            + "the phone already has an unpaid booking for the event (OPEN_BOOKING_EXISTS: "
+                            + "data.holdExpiresAt is when that hold ends; pay it, or book after then), or these "
+                            + "tickets would take the phone past the limit (TICKET_LIMIT_REACHED: data.limit, "
+                            + "data.remaining).",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Sales have not opened yet (SALES_NOT_STARTED)",
                                     value = EXAMPLE_SALES_NOT_STARTED),
                             @ExampleObject(name = "Ticket sales have closed (SALES_CLOSED)", value = EXAMPLE_SALES_CLOSED),
                             @ExampleObject(name = "Ticket sales are paused (SALES_PAUSED)", value = EXAMPLE_SALES_PAUSED),
                             @ExampleObject(name = "The event has ended (EVENT_ENDED)", value = EXAMPLE_EVENT_ENDED),
+                            @ExampleObject(name = "Past the per-buyer limit (TICKET_LIMIT_REACHED)",
+                                    value = EXAMPLE_TICKET_LIMIT_REACHED),
+                            @ExampleObject(name = "This phone already has an unpaid booking (OPEN_BOOKING_EXISTS)",
+                                    value = EXAMPLE_OPEN_BOOKING_EXISTS),
                             @ExampleObject(name = "The terms changed after checkout opened (TERMS_CHANGED)",
                                     value = EXAMPLE_TERMS_CHANGED),
                             @ExampleObject(name = "An add-on has reached its limit (ADD_ON_SOLD_OUT)",

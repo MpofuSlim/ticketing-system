@@ -12,6 +12,8 @@ import com.innbucks.eventservice.dto.lifecycle.CancelledEventDTO;
 import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
 import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
+import com.innbucks.eventservice.dto.lifecycle.TicketLimitRequestDTO;
+import com.innbucks.eventservice.dto.SalesStatus;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventSalesWindowChange;
 import com.innbucks.eventservice.entity.SeriesState;
@@ -93,6 +95,10 @@ public class EventLifecycleService {
     static final String SERIES_PAUSED_MESSAGE =
             "This date is paused with its whole series. Resume the series to sell it again.";
     static final int MAX_PAUSE_REASON = 500;
+    public static final String SALES_ALREADY_OPEN = "SALES_ALREADY_OPEN";
+    static final String SALES_ALREADY_OPEN_MESSAGE = "Ticket sales for this event are already open. The limit can "
+            + "be raised or removed now, but not set or lowered.";
+    static final String ENDED_LIMIT_MESSAGE = "This event has already ended. Its ticket limit can't be changed.";
 
     static final int MAX_REASON = 1000;
 
@@ -363,6 +369,60 @@ public class EventLifecycleService {
             return new Written(saved, true);
         });
         return eventMapper.toDTO(written.event());
+    }
+
+    // ------------------------------------------------------- ticket limit per buyer (TIC-53)
+
+    /**
+     * Sets or removes the most tickets one buyer may hold or buy for the event
+     * (InnBucks staff only; the controller checks the role). booking-service
+     * reads it live on every sale. A limit is SET or LOWERED only before sales
+     * open, so early buyers were never held to a looser rule than later ones;
+     * it may be RAISED or REMOVED at any time. A series template's limit is
+     * copied to the dates made afterwards. Unchanged = no write.
+     */
+    public com.innbucks.eventservice.dto.EventResponseDTO setTicketLimit(UUID eventId, TicketLimitRequestDTO request) {
+        Integer wanted = request == null ? null : request.getMaxTicketsPerPhone();
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        Written written = inWritePhase(() -> {
+            Event event = lockedEvent(eventId);
+            if (event.isCancelled()) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_CANCELLED, CANCELLED_MESSAGE);
+            }
+            if (!now.isBefore(event.getEndDateTime())) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_ENDED, ENDED_LIMIT_MESSAGE);
+            }
+            Integer current = event.getMaxTicketsPerPhone();
+            if (Objects.equals(current, wanted)) {
+                return new Written(event, false);
+            }
+            if (tightens(current, wanted) && salesOpen(event, now)) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, SALES_ALREADY_OPEN, SALES_ALREADY_OPEN_MESSAGE);
+            }
+            event.setMaxTicketsPerPhone(wanted);
+            Event saved = eventRepository.save(event);
+            publicEventCatalog.invalidateAll();
+            log.info("Event ticket limit changed eventId={} from={} to={} by={}", eventId, current, wanted,
+                    actorName());
+            return new Written(saved, true);
+        });
+        return eventMapper.toDTO(written.event());
+    }
+
+    /** Setting a limit where there was none, or lowering one. Raising or removing loosens. */
+    static boolean tightens(Integer current, Integer wanted) {
+        if (wanted == null) {
+            return false;
+        }
+        return current == null || wanted < current;
+    }
+
+    /** Whether ticket sales have opened: on sale now, paused, or closed early. */
+    static boolean salesOpen(Event event, LocalDateTime now) {
+        SalesStatus status = SalesStatus.of(event.isActive(), event.isRejected(), event.isCancelled(),
+                event.isSalesPaused(), event.getSalesStartAt(), event.getSalesEndAt(), event.getEndDateTime(), now);
+        return status == SalesStatus.ON_SALE || status == SalesStatus.SALES_PAUSED
+                || status == SalesStatus.SALES_CLOSED;
     }
 
     /** The series' template and a date still being set up are not paused one at a time. */

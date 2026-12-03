@@ -4097,6 +4097,61 @@ answering a different way round it:
   `/auth/pos/token`. It does change the ticket-selling POS guide's rate-limit
   table, if one has been sent to a partner.
 
+## A per-buyer ticket limit for high-demand events (event-service V34, TIC-53)
+
+**InnBucks staff can cap how many tickets one buyer may hold or buy for an
+event (`PUT /events/{id}/ticket-limit`, `maxTicketsPerPhone` 1 to 100, null
+removes it). A buyer is a PHONE NUMBER: everyone buys as a guest, with no
+account (owner decision, 2026-12-03).** booking-service enforces it on
+`POST /bookings`, the Super app and Ticketize web. It is the first half of the
+on-sale protections; the queue (TIC-52) is the second.
+
+- **Who sets it:** SUPER_ADMIN and PRODUCT_MANAGER only (`@PreAuthorize`), never
+  the organizer: it decides how every buyer reaches a big on-sale.
+- **When:** it is SET or LOWERED only before ticket sales open (status
+  NOT_YET_ON_SALE or NOT_PUBLISHED), else 409 `SALES_ALREADY_OPEN`, so early
+  buyers are never held to a looser rule than later ones. It may be RAISED or
+  REMOVED at any time (`EventLifecycleService.tightens`). Cancelled or ended:
+  409. Unchanged: no write. A series template's limit is copied to dates made
+  afterwards (`SeriesDateGenerator`). Shown on the event as
+  `maxTicketsPerPhone` (NON_NULL, cached with the page) and carried in the
+  sales window booking-service reads live.
+- **What it counts:** the phone's tickets for the event that take a place (an
+  infant on a lap does not) on bookings that are not CANCELLED, paid and unpaid
+  together, plus the new ones. A cancelled or expired booking frees its
+  tickets. Email is NOT counted: a guest types any email, so counting it adds
+  nothing against a scalper and lets anyone block a stranger by typing their
+  address.
+- **One unpaid booking per phone per event:** a PENDING booking whose hold (or
+  payment window) is still open refuses another (409 `OPEN_BOOKING_EXISTS`,
+  `data.holdExpiresAt`, the time in words in the market's zone). It names no
+  booking id or reference: anyone can type the phone. A lapsed hold about to
+  be swept does not count as open.
+- **Exact under concurrency.** `BookingService.requireBuyerRoom` runs first in
+  the claim, right after the seating lock, under a transaction-scoped advisory
+  lock per (phone, event) (`BookingRepository.lockBuyer`, namespace "BUYR").
+  Every limited booking of that phone takes it, so the open-booking check and
+  the count cannot move under it. A request asking for more than the limit on
+  its own is refused before any lock. Refusals: 409 `TICKET_LIMIT_REACHED`
+  (`data.limit`, `data.remaining`) or `OPEN_BOOKING_EXISTS`; nothing is held.
+  Counted on `booking.create.ticket_limit_refused{reason=limit|open_booking}`.
+- **Not limited:** the box office and sales agents (`seller != null`): they sell
+  in person and are bounded by stock and the agent's cap. Nothing takes the
+  buyer lock and the agent lock together, so the lock order has no cycle.
+- **Residual, stated:** a guest can type another phone number. The limit is per
+  NUMBER; paying proves the number (EcoCash and InnBucks codes complete only
+  from a real wallet), so held tickets on made-up numbers expire unpaid. The
+  queue's bot check (TIC-52) and a shorter payment window (TIC-54) are the next
+  layers. A CANCELLED booking a late payment resurrects (H2) can take a phone
+  over the limit: they paid.
+- **Deploy order:** event-service, then booking-service. An older
+  booking-service ignores the field (no limit); an older event-service sends
+  none. V34 is one nullable column and a CHECK. Rollback is clean.
+- Pinned by `EventLifecycleServiceTest` (ticketLimit cases),
+  `EventCancelPostponePostgresIT.ticketLimit_throughTheRealChain`,
+  `PerPhoneTicketLimitPostgresIT` (open booking, limit, cancel frees, no limit
+  unchanged, ten at once) and `TicketLimitMessageTest`.
+
 ## Super-app gate scanners at the scan (booking-service V30)
 
 **`POST /tickets/scan`, `POST /tickets/lookup`, `GET /scans/me` and

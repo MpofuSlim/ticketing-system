@@ -45,6 +45,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup;
@@ -208,6 +209,52 @@ class EventCancelPostponePostgresIT extends PostgresIntegrationTestBase {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.salesStatus").value("ON_SALE"))
                 .andExpect(jsonPath("$.data.salesPausedAt").doesNotExist());
+    }
+
+    /** TIC-53: staff set the per-buyer limit before sales open; it reaches the event and the sales window. */
+    @Test
+    void ticketLimit_throughTheRealChain() throws Exception {
+        Event event = live("Dynamos v Highlanders");
+        jdbc.update("UPDATE events SET sales_start_at = ? WHERE event_id = ?", now.plusDays(2),
+                event.getEventId());
+
+        mvc.perform(put("/events/" + event.getEventId() + "/ticket-limit").with(theOrganizer())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"maxTicketsPerPhone\":4}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(put("/events/" + event.getEventId() + "/ticket-limit")
+                        .with(as("officer@innbucks.co.zw", null, "PRODUCT_OFFICER"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"maxTicketsPerPhone\":4}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(put("/events/" + event.getEventId() + "/ticket-limit")
+                        .with(as("pm@innbucks.co.zw", null, "PRODUCT_MANAGER"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"maxTicketsPerPhone\":101}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.maxTicketsPerPhone").value("The limit can be at most 100 tickets."));
+        mvc.perform(put("/events/" + event.getEventId() + "/ticket-limit")
+                        .with(as("pm@innbucks.co.zw", null, "PRODUCT_MANAGER"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"maxTicketsPerPhone\":4}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.maxTicketsPerPhone").value(4));
+
+        mvc.perform(get("/events/" + event.getEventId()))
+                .andExpect(jsonPath("$.data.maxTicketsPerPhone").value(4));
+        mvc.perform(get("/events/internal/sales-window").param("eventId", event.getEventId().toString())
+                        .header("X-Internal-Token", internalToken))
+                .andExpect(jsonPath("$.data.maxTicketsPerPhone").value(4));
+        assertThatThrownBy(() -> jdbc.update("UPDATE events SET max_tickets_per_phone = 0 WHERE event_id = ?",
+                event.getEventId())).hasMessageContaining("chk_events_max_tickets_per_phone");
+
+        // Once sales open it can be raised or removed, never set or lowered.
+        jdbc.update("UPDATE events SET sales_start_at = NULL WHERE event_id = ?", event.getEventId());
+        mvc.perform(put("/events/" + event.getEventId() + "/ticket-limit")
+                        .with(as("admin@innbucks.co.zw", null, "SUPER_ADMIN"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"maxTicketsPerPhone\":2}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("SALES_ALREADY_OPEN"));
+        mvc.perform(put("/events/" + event.getEventId() + "/ticket-limit")
+                        .with(as("admin@innbucks.co.zw", null, "SUPER_ADMIN")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.maxTicketsPerPhone").doesNotExist());
     }
 
     @Test

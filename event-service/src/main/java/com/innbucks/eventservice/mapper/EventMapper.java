@@ -63,6 +63,8 @@ public class EventMapper {
                 .salesPausedAt(event.getSalesPausedAt() != null ? event.getSalesPausedAt() : event.getSeriesPausedAt())
                 .salesPauseReason(event.getSalesPausedAt() != null ? event.getSalesPauseReason() : null)
                 .salesPausedWithSeries(event.getSeriesPausedAt() != null ? Boolean.TRUE : null)
+                // Per-buyer limit (V34, TIC-53).
+                .maxTicketsPerPhone(event.getMaxTicketsPerPhone())
                 .build();
     }
 

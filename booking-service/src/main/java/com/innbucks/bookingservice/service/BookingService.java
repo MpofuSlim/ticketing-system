@@ -285,6 +285,13 @@ public class BookingService {
         com.innbucks.bookingservice.answers.BookingAnswers.Checked checked =
                 com.innbucks.bookingservice.answers.BookingAnswers.check(salesWindow, request);
 
+        // The event's per-buyer limit (TIC-53), for the Super app and the
+        // website only: the box office and sales agents sell in person and are
+        // bounded by stock and the agent's cap. A request asking for more than
+        // the limit on its own is refused here; what the phone already holds is
+        // counted under its lock in the claim.
+        Integer buyerLimit = seller == null ? salesWindow.getMaxTicketsPerPhone() : null;
+
         // Collapse the per-ticket request into a quantity per category (the
         // capacity claim is per category), but ALSO keep the per-ticket order
         // — each request entry may name its own attendee, and the ticket
@@ -340,6 +347,13 @@ public class BookingService {
                 qtyByCategory.merge(spec.categoryId(), 1, Integer::sum);
             }
         }
+        if (buyerLimit != null) {
+            int places = qtyByCategory.values().stream().mapToInt(Integer::intValue).sum();
+            if (places > buyerLimit) {
+                throw ticketLimitReached(buyerLimit, buyerLimit, BookingMetrics.TicketLimitRefusal.LIMIT,
+                        request.getEventId());
+            }
+        }
 
         // An event sold on a published seating plan (TIC-40): the plan and its
         // map are read here, with no transaction open, and what the request
@@ -372,7 +386,7 @@ public class BookingService {
         ClaimInputs inputs = new ClaimInputs(userEmail, customerName, phoneNumber, request.getEventId(),
                 tenantUserUuid, qtyByCategory, categoryById, ticketSpecs,
                 PromoCodes.normalize(request.getPromoCode()), checked.acceptedTermsVersion(), answersPurgeAfter,
-                seller, salePlan);
+                seller, salePlan, buyerLimit);
 
         // === Write phase — the ONLY place a DB connection is held. ===
         return claimWithRetries(inputs);
@@ -389,7 +403,8 @@ public class BookingService {
                                Map<UUID, CategoryLookupDTO> categoryById, List<TicketSpec> ticketSpecs,
                                String promoCode, Integer termsVersion, LocalDateTime answersPurgeAfter,
                                BoxOfficeSeller seller,
-                               com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan) {
+                               com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan,
+                               Integer buyerLimit) {
     }
 
     /**
@@ -500,7 +515,7 @@ public class BookingService {
                 .build();
         return txTemplate.execute(status -> persistBooking(booking, inputs.qtyByCategory(),
                 inputs.categoryById(), inputs.ticketSpecs(), inputs.userEmail(), inputs.promoCode(), seller,
-                inputs.salePlan()));
+                inputs.salePlan(), inputs.buyerLimit()));
     }
 
     /** The SQLState that makes {@code ex} worth one retry (40P01 / 40001), else null. */
@@ -674,7 +689,8 @@ public class BookingService {
                                               String userEmail,
                                               String promoCode,
                                               BoxOfficeSeller seller,
-                                              com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan) {
+                                              com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan,
+                                              Integer buyerLimit) {
         // The event's seating lock, shared (TIC-36). It holds until this
         // booking commits, so a plan saved at the same moment waits for it and
         // then sees it; and the plan this booking was priced against must be
@@ -684,6 +700,16 @@ public class BookingService {
             seatingSale.lockForBooking(booking.getEventId(), salePlan);
         } else if (seatingPlans != null) {
             seatingPlans.requireNoPlanForBooking(booking.getEventId());
+        }
+
+        // The event's per-buyer limit (TIC-53), counted under the buyer's lock
+        // before anything is claimed: one unpaid booking per phone, and no more
+        // than the limit across the phone's bookings. A refusal rolls the
+        // claim back: nothing is held. Never taken with the agent's lock
+        // (agents are not limited), so the two add no cycle.
+        if (buyerLimit != null) {
+            requireBuyerRoom(booking.getPhoneNumber(), booking.getEventId(), buyerLimit,
+                    (int) ticketSpecs.stream().filter(TicketSpec::takesPlace).count());
         }
 
         // A sales agent's ticket cap (V36), counted under the agent's lock
@@ -892,6 +918,12 @@ public class BookingService {
      * The two-integer form keeps the key apart from any one-integer key.
      */
     static final int AGENT_LOCK_NAMESPACE = 0x41474E54;
+    /** Namespace of the buyer lock (TIC-53): "BUYR". */
+    static final int BUYER_LOCK_NAMESPACE = 0x42555952;
+    public static final String TICKET_LIMIT_REACHED = "TICKET_LIMIT_REACHED";
+    public static final String OPEN_BOOKING_EXISTS = "OPEN_BOOKING_EXISTS";
+    private static final java.time.format.DateTimeFormatter HOLD_TIME_FORMAT =
+            java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.ENGLISH);
 
     static ApiProblemException notASalesAgent() {
         return new ApiProblemException(HttpStatus.FORBIDDEN, NOT_A_SALES_AGENT, NOT_A_SALES_AGENT_MESSAGE);
@@ -937,6 +969,88 @@ public class BookingService {
         extra.put("remaining", remaining);
         throw new ApiProblemException(HttpStatus.CONFLICT, AGENT_CAP_REACHED, agentCapMessage(cap, remaining),
                 extra);
+    }
+
+    /** The buyer lock's key for one (phone, event) pair; a key two pairs share only makes them queue. */
+    static int buyerLockKey(String phone, UUID eventId) {
+        return 31 * phone.hashCode() + eventId.hashCode();
+    }
+
+    /**
+     * Refuses a booking past the event's per-buyer limit (TIC-53): 409
+     * {@value #OPEN_BOOKING_EXISTS} while the phone has an unpaid booking for
+     * the event, else 409 {@value #TICKET_LIMIT_REACHED} when the phone's
+     * tickets for the event that are not CANCELLED, plus these, would pass
+     * the limit. Runs first in the claim, under the (phone, event) advisory
+     * lock every limited booking of that phone takes, so the count cannot
+     * move under it on any number of replicas. A cancelled or expired booking
+     * frees its tickets. Like the agent cap, a CANCELLED booking a late
+     * payment resurrects (H2) can take a buyer over the limit: they paid.
+     */
+    private void requireBuyerRoom(String phone, UUID eventId, int limit, int requested) {
+        if (phone == null || phone.isBlank()) {
+            return;
+        }
+        bookingRepository.lockBuyer(BUYER_LOCK_NAMESPACE, buyerLockKey(phone, eventId));
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        LocalDateTime openUntil = bookingRepository.findOpenBookingExpiry(phone, eventId,
+                Booking.BookingStatus.PENDING, now);
+        if (openUntil != null) {
+            countTicketLimitRefusal(BookingMetrics.TicketLimitRefusal.OPEN_BOOKING);
+            log.info("Booking refused, the phone already has an unpaid booking for the event phone={} eventId={}",
+                    MsisdnMasking.mask(phone), eventId);
+            Map<String, Object> extra = new LinkedHashMap<>();
+            extra.put("holdExpiresAt", openUntil);
+            throw new ApiProblemException(HttpStatus.CONFLICT, OPEN_BOOKING_EXISTS, openBookingMessage(openUntil),
+                    extra);
+        }
+        long held = bookingItemRepository.countActiveByPhoneAndEvent(phone, eventId,
+                Booking.BookingStatus.CANCELLED);
+        long remaining = Math.max(0L, limit - held);
+        if (requested > remaining) {
+            log.info("Booking refused, past the event's per-buyer limit phone={} eventId={} limit={} held={} "
+                    + "requested={}", MsisdnMasking.mask(phone), eventId, limit, held, requested);
+            throw ticketLimitReached(limit, remaining, BookingMetrics.TicketLimitRefusal.LIMIT, eventId);
+        }
+    }
+
+    private ApiProblemException ticketLimitReached(int limit, long remaining,
+                                                   BookingMetrics.TicketLimitRefusal reason, UUID eventId) {
+        countTicketLimitRefusal(reason);
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put("limit", limit);
+        extra.put("remaining", remaining);
+        return new ApiProblemException(HttpStatus.CONFLICT, TICKET_LIMIT_REACHED,
+                ticketLimitMessage(limit, remaining), extra);
+    }
+
+    private void countTicketLimitRefusal(BookingMetrics.TicketLimitRefusal reason) {
+        BookingMetrics m = metrics;
+        if (m != null) {
+            m.ticketLimitRefused(reason);
+        }
+    }
+
+    public static String ticketLimitMessage(int limit, long remaining) {
+        String tickets = limit == 1 ? "1 ticket" : limit + " tickets";
+        if (remaining <= 0) {
+            return "This phone number already has the most tickets allowed for this event (" + tickets + ").";
+        }
+        if (remaining >= limit) {
+            return "You can book at most " + tickets + " for this event.";
+        }
+        return "You can book only " + remaining + " more " + (remaining == 1 ? "ticket" : "tickets")
+                + " for this event with this phone number (the limit is " + tickets + ").";
+    }
+
+    /** "…Pay for it, or book again after 14:30.", in the market's own time. */
+    String openBookingMessage(LocalDateTime holdUntilUtc) {
+        com.innbucks.bookingservice.config.MarketTimeZone zone = marketTimeZone;
+        String when = zone == null
+                ? HOLD_TIME_FORMAT.format(holdUntilUtc) + " UTC"
+                : HOLD_TIME_FORMAT.format(zone.atMarketFromUtc(holdUntilUtc));
+        return "This phone number already has an unpaid booking for this event. Pay for it, or book again "
+                + "after " + when + ".";
     }
 
     public static String agentCapMessage(int cap, long remaining) {
