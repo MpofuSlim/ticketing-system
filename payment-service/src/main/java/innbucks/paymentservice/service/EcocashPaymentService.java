@@ -191,6 +191,16 @@ public class EcocashPaymentService {
      * the controller's error mapping stays rail-agnostic.
      */
     public EcocashChargeOutcome startCharge(OrderType orderType, String orderRef) {
+        return startCharge(orderType, orderRef, null);
+    }
+
+    /**
+     * {@link #startCharge(OrderType, String)} with a payer number (TIC-151):
+     * when set (canonical, see {@link PayerPhones#canonical}), the PIN prompt
+     * goes to it instead of the order's phone, and a recent decline holds the
+     * order only when it was for this same number.
+     */
+    public EcocashChargeOutcome startCharge(OrderType orderType, String orderRef, String payerPhone) {
         Objects.requireNonNull(orderType, "orderType");
         Objects.requireNonNull(orderRef, "orderRef");
         OrderGateway gateway = orderGatewayRegistry.forType(orderType);
@@ -220,7 +230,7 @@ public class EcocashPaymentService {
                     "A payment for this " + noun + " is already in progress or completed", 409);
         }
 
-        requireNoRecentDecline(orderType, orderRef);
+        requireNoRecentDecline(orderType, orderRef, payerPhone);
 
         OrderSnapshot snapshot = gateway.fetch(orderRef);
         if (!snapshot.payable()) {
@@ -268,11 +278,11 @@ public class EcocashPaymentService {
                     "EcoCash cannot take payment in " + currency
                             + " — please use another payment method", 422);
         }
-        String customerMsisdn = snapshot.payerMsisdn();
+        String customerMsisdn = payerPhone != null ? payerPhone : snapshot.payerMsisdn();
         if (customerMsisdn == null || customerMsisdn.isBlank()) {
             throw new InvalidPaymentRequestException(
                     capitalize(noun) + " has no payer phone number — create the " + noun
-                            + " with a phone number before paying", 400);
+                            + " with a phone number, or send payerPhone, before paying", 400);
         }
         requirePromptRoomFor(customerMsisdn);
 
@@ -378,9 +388,14 @@ public class EcocashPaymentService {
      * one booking, 2026-10-28). A charge that merely EXPIRED is not held: the
      * customer may simply have missed the prompt.
      */
-    private void requireNoRecentDecline(OrderType orderType, String orderRef) {
+    private void requireNoRecentDecline(OrderType orderType, String orderRef, String payerPhone) {
         Payment last = paymentRecordService.latestOnRail(orderType, orderRef, PaymentRail.ECOCASH).orElse(null);
         if (last == null) {
+            return;
+        }
+        // A buyer whose wallet declined may try another wallet at once: the
+        // hold stops repeat prompts to the SAME phone (TIC-151).
+        if (payerPhone != null && !PayerPhones.sameNumber(payerPhone, last.getCustomerMsisdn())) {
             return;
         }
         Long seconds = declineHoldRemaining(last);

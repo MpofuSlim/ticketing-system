@@ -782,6 +782,48 @@ class EcocashPaymentServiceTest {
     }
 
     @Test
+    @DisplayName("TIC-151: a payer number gets the PIN prompt and is recorded on the payment; the order's phone is not used")
+    void startCharge_payerPhone_isPrompted() {
+        properties.setNotifyUrl("https://x.example/foundry/payments/ecocash/notify");
+        when(client.canStartCharge()).thenReturn(true);
+        payableGateway();
+        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
+
+        assertThat(service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString(), "+263781234567").failed())
+                .isFalse();
+
+        verify(client).charge(anyString(), eq("+263781234567"), anyLong(), anyString(), anyString(), anyString());
+        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+                d -> "+263781234567".equals(d.getCustomerMsisdn())));
+    }
+
+    @Test
+    @DisplayName("TIC-151: a decline on the order's phone does not hold another wallet, but holds the same one")
+    void startCharge_payerPhone_declineHoldIsPerNumber() {
+        properties.setNotifyUrl("https://x.example/foundry/payments/ecocash/notify");
+        when(client.canStartCharge()).thenReturn(true);
+        payableGateway();
+        when(records.latestOnRail(eq(OrderType.BOOKING), anyString(), eq(PaymentRail.ECOCASH)))
+                .thenReturn(java.util.Optional.of(declinedRow(Instant.now().minus(Duration.ofSeconds(30)),
+                        "subscriber_rejected", "You have insufficient funds to complete this transaction.")));
+        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
+
+        // The declined row was +263777222093; the same phone in another spelling is held.
+        assertThatThrownBy(() -> service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString(), "+263777222093"))
+                .isInstanceOf(EcocashPaymentService.EcocashDeclinedException.class);
+        verify(client, never()).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
+
+        // Another wallet starts at once.
+        assertThat(service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString(), "+263781234567").failed())
+                .isFalse();
+        verify(client).charge(anyString(), eq("+263781234567"), anyLong(), anyString(), anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("only EcoCash's own decline holds: a refusal before any prompt, or a switched-off hold, does not")
     void declineHold_onlyForEcocashDeclines() {
         Payment refused = declinedRow(Instant.now(), "ecocash_refused", "400 Bad Request");

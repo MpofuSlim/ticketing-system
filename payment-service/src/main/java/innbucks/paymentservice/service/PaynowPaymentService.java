@@ -179,6 +179,17 @@ public class PaynowPaymentService {
 
     /** Start a Paynow payment for a ticket booking. Throws the same refusals as the other rails. */
     public StartOutcome start(PaymentRail rail, OrderType orderType, String orderRef) {
+        return start(rail, orderType, orderRef, null);
+    }
+
+    /**
+     * {@link #start(PaymentRail, OrderType, String)} with a payer number
+     * (TIC-151): on OneMoney and O'mari, when set (canonical, see
+     * {@link PayerPhones#canonical}), the prompt or code goes to it instead of
+     * the booking's phone, and a recent decline holds the booking only when it
+     * was for this same number. Ignored on the card.
+     */
+    public StartOutcome start(PaymentRail rail, OrderType orderType, String orderRef, String payerPhone) {
         Objects.requireNonNull(rail, "rail");
         Objects.requireNonNull(orderType, "orderType");
         Objects.requireNonNull(orderRef, "orderRef");
@@ -200,7 +211,7 @@ public class PaynowPaymentService {
                     "A payment for this booking is already in progress or completed", 409);
         }
         if (PHONE_RAILS.contains(rail)) {
-            requireNoRecentDecline(rail, orderType, orderRef);
+            requireNoRecentDecline(rail, orderType, orderRef, payerPhone);
         }
 
         OrderGateway gateway = orderGatewayRegistry.forType(orderType);
@@ -227,7 +238,7 @@ public class PaynowPaymentService {
             throw new InvalidPaymentRequestException(
                     label + " cannot take payment in " + currency + " — please use another payment method", 422);
         }
-        String msisdn = snapshot.payerMsisdn();
+        String msisdn = payerPhone != null && PHONE_RAILS.contains(rail) ? payerPhone : snapshot.payerMsisdn();
         if (msisdn == null || msisdn.isBlank()) {
             throw new InvalidPaymentRequestException(
                     "Booking has no payer phone number — create the booking with a phone number before paying", 400);
@@ -926,8 +937,13 @@ public class PaynowPaymentService {
      * re-send after the customer cancelled the prompt (or after O'mari voided
      * the code) started a new prompt or texted a new code.
      */
-    private void requireNoRecentDecline(PaymentRail rail, OrderType orderType, String orderRef) {
+    private void requireNoRecentDecline(PaymentRail rail, OrderType orderType, String orderRef, String payerPhone) {
         Payment last = paymentRecordService.latestOnRail(orderType, orderRef, rail).orElse(null);
+        // Another wallet may be tried at once: the hold stops repeat prompts
+        // (and codes) to the SAME phone (TIC-151).
+        if (last != null && payerPhone != null && !PayerPhones.sameNumber(payerPhone, last.getCustomerMsisdn())) {
+            return;
+        }
         Long seconds = last == null ? null : declineHoldRemaining(last);
         if (seconds == null) {
             return;

@@ -7436,6 +7436,36 @@ our own rails: never route them through Paynow (its fee, one more hop).
 - booking-service shows them as "Bank card (Paynow)", "OneMoney", "O'mari"
   (`PaymentMethods`), each under its own code.
 
+## Pay from this number: `payerPhone` on the wallet rails (TIC-151)
+
+**`POST /payments` takes an optional `payerPhone`. On ECOCASH, ONEMONEY and
+OMARI the prompt (or O'mari's code) goes to that number instead of the order's
+phone; the tickets still go to the order's phone.** Owner's go (2026-12-03):
+buyers pay from another wallet (a parent, a second SIM, a friend after a
+decline), and testers pay with Paynow's test numbers while their tickets still
+reach their own WhatsApp.
+
+- **Checked only on a wallet rail** (`PayerPhones.WALLET_RAILS`), in the
+  controller, before anything is read: a Zimbabwean mobile in any spelling,
+  stored `+263…` (`PayerPhones.canonical`), else 400 "Enter the number to pay
+  from as a Zimbabwean mobile number, like 0771234567.". Ignored on the
+  InnBucks code and the cards, which prompt no phone. Left out: the order's
+  phone, exactly as before.
+- **It replaces the order's phone everywhere the wallet is concerned**: the
+  wire, `payment.customer_msisdn`, the per-number prompt limits (so a payer
+  number is never a way round them), and Paynow's test-number refusal.
+- **The decline hold is per number** (`requireNoRecentDecline` in both
+  services): a payer number different from the declined attempt's number is
+  not held, so a buyer tries another wallet at once. With no payer number the
+  hold is as before (the order's phone is only known after the order is read,
+  and the hold is checked before).
+- **No new exposure:** `POST /bookings` already takes any phone, and the
+  per-number limits bound how often one number can be prompted.
+- No migration, payment-service only. Pinned by `PayerPhonesTest`, the
+  `payerPhone` cases in `EcocashPaymentServiceTest`, `PaynowPaymentServiceTest`
+  and `PaynowPaymentControllerTest`, and the Swagger example check in
+  `PaymentControllerTest`.
+
 ## Veengu API reference — source of truth for payment integrations
 
 **Two veengu API surfaces are pinned in-tree, and every veengu-backed
