@@ -53,7 +53,7 @@ class GatewayRouteTableTest {
             "event-organizer-fare-age-limits-route", "user-event-organizer-route",
             "user-internal-deny", "user-self-route",
             "event-internal-deny", "event-availability-deny", "event-service-route",
-            "event-venues-route", "event-seating-layouts-route",
+            "event-venues-route", "event-seating-layout-images-route", "event-seating-layouts-route",
             "seat-service-seat-route", "seat-internal-deny", "seat-service-category-route",
             "booking-internal-deny", "booking-public-phone-route", "booking-ticket-check-route",
             "booking-create-route",
@@ -110,7 +110,7 @@ class GatewayRouteTableTest {
             "user-admin-route", "user-notifications-route", "user-organizations-route",
             "user-event-organizer-route", "booking-event-organizer-reports-route",
             "event-organizer-scanners-route", "event-organizer-fare-age-limits-route",
-            "user-self-route", "event-service-route", "event-venues-route", "event-seating-layouts-route",
+            "user-self-route", "event-service-route", "event-venues-route", "event-seating-layout-images-route", "event-seating-layouts-route",
             "seat-service-seat-route", "seat-service-category-route",
             "booking-public-phone-route", "booking-ticket-check-route", "booking-create-route",
             "booking-service-route", "booking-invoices-route", "booking-tickets-route",
@@ -355,6 +355,22 @@ class GatewayRouteTableTest {
         assertThat(usesResilientLimiter("booking-ticket-check-route"))
                 .as("must fail SAFE: a Redis outage must not remove the only cap on guessing the key")
                 .isTrue();
+    }
+
+    @Test
+    void layoutImagesRouteIsGetOnlyIpKeyed_andAheadOfTheLayoutsRoute() {
+        assertThat(predicateArgs("event-seating-layout-images-route", "Method")).containsExactly("GET");
+        assertThat(predicateArgs("event-seating-layout-images-route", "Path"))
+                .containsExactly("/seating-layouts/images/**");
+        boolean ipKeyed = route("event-seating-layout-images-route").getFilters().stream()
+                .filter(f -> "RequestRateLimiter".equals(f.getName()))
+                .flatMap(f -> f.getArgs().values().stream())
+                .anyMatch(v -> v != null && v.contains("preAuthIpKeyResolver"));
+        assertThat(ipKeyed).as("anonymous readers send no bearer; key on IP").isTrue();
+        List<String> order = routes().stream().map(RouteDefinition::getId).toList();
+        assertThat(order.indexOf("event-seating-layout-images-route"))
+                .as("must match before /seating-layouts/**")
+                .isBetween(0, order.indexOf("event-seating-layouts-route") - 1);
     }
 
     @Test

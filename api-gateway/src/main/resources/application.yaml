@@ -507,6 +507,23 @@ spring:
                     redis-rate-limiter.requestedTokens: 1
                     key-resolver: "#{@gatewayKeyResolver}"
 
+            # A layout's image files (TIC-2): anyone reads them with no session, so the
+            # bearer key would put every anonymous reader in one bucket. IP-keyed,
+            # GET only, ahead of the route below. A file never changes and ends in
+            # .jpg or .png, so Cloudflare serves almost every read.
+            - id: event-seating-layout-images-route
+              uri: lb://event-service
+              predicates:
+                - Path=/seating-layouts/images/**
+                - Method=GET
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${SEATING_IMAGES_RATE_LIMIT_REPLENISH_PER_SECOND:10}
+                    redis-rate-limiter.burstCapacity: ${SEATING_IMAGES_RATE_LIMIT_BURST_CAPACITY:50}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@preAuthIpKeyResolver}"
+
             - id: event-seating-layouts-route
               uri: lb://event-service
               predicates:

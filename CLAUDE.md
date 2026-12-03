@@ -5016,6 +5016,78 @@ Owner's go (2026-11-30). No switch: nothing sells on a layout until TIC-6.
   `OrganizerNotificationGatewayContractTest`, `SeatingLayoutPostgresIT`
   (the trigger) and `SeatingLayoutApiPostgresIT` (the whole flow).
 
+## A layout's backdrop image, stored in Postgres (event-service V32, TIC-2)
+
+**A DRAFT version of a venue layout takes one image
+(`POST /seating-layouts/{layoutId}/versions/{n}/image`, multipart part `image`;
+`DELETE` removes it): the backdrop the sections are drawn over, in 0 to 1 space
+from its top left.** Owner decision (2026-12-03): stored in Postgres, not S3,
+because nobody on the team has AWS access and event banners already live there.
+The `url` a client gets is opaque, so moving to S3 later needs no app change.
+
+- **What is accepted is decided by the bytes** (`LayoutImageProcessor.format`):
+  PNG, JPEG or WebP (TwelveMonkeys' pure-Java reader, no native library).
+  **Never SVG** (decided 2026-12-01: it can carry scripts and outside links, and
+  we serve it from our own domain). At most 10 MB, 25 megapixels and 16384 a
+  side, at least 512 wide: `400` with `data.errorCode` `IMAGE_REQUIRED`,
+  `IMAGE_TYPE`, `IMAGE_TOO_LARGE`, `IMAGE_TOO_MANY_PIXELS` (with `width`,
+  `height`), `IMAGE_TOO_SMALL`, `IMAGE_UNREADABLE`; `VEHICLE_HAS_NO_IMAGE` on a
+  bus layout.
+- **The size is read from the header before decoding**, so a small file that
+  claims to be enormous never allocates its pixels. Large images are decoded at
+  every n-th pixel (still at least 2048 wide, at most 8 megapixels decoded), and
+  **one image is processed at a time** (a fair semaphore; a 20 s wait, then
+  `503 IMAGE_BUSY`).
+- **Every image is re-encoded from its pixels alone**, which drops EXIF/GPS,
+  comments, profiles and anything after the image: JPEG at 0.85, or PNG when it
+  has transparency (Java writes no WebP without a native library). Served at
+  1024 and 2048 wide, never upscaled (`LayoutImages.widths`).
+- **Stored once per content.** The key is the SHA-256 of the UPLOADED bytes plus
+  the extension served (`<64 hex>.jpg|png`): `seating_layout_images` (key, the
+  largest size) and `seating_layout_image_files` (one row per width, `BYTEA`,
+  `ON DELETE CASCADE`). The same upload on two layouts is one row; an upload whose
+  hash is stored skips processing. Inserts are `ON CONFLICT DO NOTHING`.
+  `seating_layout_versions.image_key` (V28) has a foreign key to it.
+- **The file address is `/seating-layouts/images/<hash>/<width>.<ext>`**
+  (`LayoutImages.url`): anonymous GET (`SecurityConfig`, exactly
+  `/seating-layouts/images/*/*`), `Cache-Control: public, max-age=31536000,
+  immutable`, an `ETag`, `nosniff` and `Content-Security-Policy: default-src
+  'none'; sandbox`. It ends in `.jpg`/`.png` so Cloudflare caches it with no
+  cache rule of ours (TIC-64 is not done). Gateway
+  `event-seating-layout-images-route`: GET, IP-keyed
+  (`SEATING_IMAGES_RATE_LIMIT_*`, 10/s burst 50), ahead of
+  `event-seating-layouts-route`.
+- **Every version read carries `image: {url, width, height, sizes}`** (the
+  version, the approved read, the layout's version summaries), worked out from
+  the version's three columns with no extra query (`LayoutImages.view`; the
+  processor and the reads share `heightAt`, so the sizes they state agree).
+  Buyer apps get it through the approved map at `mapPath`; booking-service's
+  `/public` needed no change.
+- **Setting or removing an image does not move the version's `revision`**
+  (`SeatingLayoutVersionRepository.setImage` / `clearImage`, native): the image
+  is not part of the map, and a client saving the map with the revision it loaded
+  must not get `LAYOUT_CHANGED` because an image landed. The row is locked first
+  (`lockByLayoutIdAndNumber`); the read phase uses an unlocked read (a read-only
+  transaction may not take `FOR UPDATE`).
+- **Processing holds no connection**: a short read (caller may change the layout,
+  DRAFT, VENUE), then processing with no transaction open, then a short insert,
+  then a short locked write (`SeatingLayoutImageService`).
+- **A new draft and a copy keep the image** of the version they start from
+  (`SeatingLayoutService.newVersion`). An APPROVED, SUBMITTED or REJECTED
+  version's image never changes (V29's trigger, whoever asks).
+- **Unused images are removed best-effort**: after a replace, a remove or a
+  draft delete commits, `deleteIfUnused` (its own transaction, `NOT EXISTS`) drops
+  an image no version names. A failure leaves an unused image, never a broken
+  version.
+- **Size, stated:** a few hundred KB per image, in Postgres and in every nightly
+  `pg_dumpall`. Fine for a few venues; revisit with thousands.
+- **Deploy:** api-gateway and event-service, either order (an older gateway
+  sends image reads through the bearer-keyed layouts route, which works). V32 is
+  two new tables, a foreign key and a partial index; rollback is clean (the old
+  image ignores the tables, and a version's `image_key` is simply not shown).
+- Pinned by `LayoutImageProcessorTest`, `SeatingLayoutImagePostgresIT` and
+  `GatewayRouteTableTest`.
+
 ## Seating plans: blocks on an approved map, and their stock (booking-service V38, TIC-6)
 
 **A seating plan puts an event's tickets on an APPROVED layout version: a list

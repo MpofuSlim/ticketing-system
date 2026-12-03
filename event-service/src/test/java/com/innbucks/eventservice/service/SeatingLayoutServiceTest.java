@@ -9,6 +9,7 @@ import com.innbucks.eventservice.exception.ApiProblemException;
 import com.innbucks.eventservice.exception.FieldErrorsException;
 import com.innbucks.eventservice.exception.ForbiddenException;
 import com.innbucks.eventservice.exception.NotFoundException;
+import com.innbucks.eventservice.repository.SeatingLayoutImageRepository;
 import com.innbucks.eventservice.repository.SeatingLayoutRepository;
 import com.innbucks.eventservice.repository.SeatingLayoutVersionRepository;
 import com.innbucks.eventservice.repository.VenueRepository;
@@ -48,7 +49,8 @@ class SeatingLayoutServiceTest {
         layouts = mock(SeatingLayoutRepository.class);
         versions = mock(SeatingLayoutVersionRepository.class);
         venues = mock(VenueRepository.class);
-        service = new SeatingLayoutService(layouts, versions, venues, new VenueService(venues, layouts));
+        service = new SeatingLayoutService(layouts, versions, venues, new VenueService(venues, layouts),
+                mock(SeatingLayoutImageRepository.class));
         when(layouts.save(any())).thenAnswer(i -> i.getArgument(0));
         when(versions.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
         when(versions.findRowsByLayoutIds(any())).thenReturn(List.of());

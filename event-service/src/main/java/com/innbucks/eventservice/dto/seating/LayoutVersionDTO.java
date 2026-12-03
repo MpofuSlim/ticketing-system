@@ -41,6 +41,10 @@ public class LayoutVersionDTO {
     private java.time.LocalDateTime createdAt;
     private java.time.LocalDateTime updatedAt;
 
+    @Schema(description = "The backdrop the map is drawn over (TIC-2); absent when the version has none. "
+            + "Points in the map are fractions of this image, 0 to 1 from its top left.")
+    private LayoutImageDTO image;
+
     @Schema(description = "The map document.")
     private LayoutContent content;
 }

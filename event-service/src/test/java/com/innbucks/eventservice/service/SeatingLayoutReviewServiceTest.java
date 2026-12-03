@@ -13,6 +13,7 @@ import com.innbucks.eventservice.exception.ApiProblemException;
 import com.innbucks.eventservice.exception.FieldErrorsException;
 import com.innbucks.eventservice.exception.ForbiddenException;
 import com.innbucks.eventservice.exception.NotFoundException;
+import com.innbucks.eventservice.repository.SeatingLayoutImageRepository;
 import com.innbucks.eventservice.repository.SeatingLayoutRepository;
 import com.innbucks.eventservice.repository.SeatingLayoutVersionRepository;
 import com.innbucks.eventservice.repository.SeatingReviewRow;
@@ -74,7 +75,7 @@ class SeatingLayoutReviewServiceTest {
         organizerNotifications = mock(OrganizerNotificationGateway.class);
         organizerGateway = mock(OrganizerGateway.class);
         SeatingLayoutService layoutService = new SeatingLayoutService(layouts, versions, venues,
-                new VenueService(venues, layouts));
+                new VenueService(venues, layouts), mock(SeatingLayoutImageRepository.class));
         service = new SeatingLayoutReviewService(layoutService, versions, venues, null);
         service.setStaffNotifications(staffNotifications);
         service.setOrganizerNotifications(organizerNotifications);

@@ -146,6 +146,15 @@
             <artifactId>caffeine</artifactId>
         </dependency>
 
+        <!-- Reads WebP venue images (TIC-2). Pure Java (no native library), so
+             nothing new in the image for Trivy to find; the JDK reads PNG and
+             JPEG itself and writes both. Registers through ImageIO's SPI. -->
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>3.12.0</version>
+        </dependency>
+
         <!-- ==================== TEST DEPENDENCIES ==================== -->
 
         <dependency>

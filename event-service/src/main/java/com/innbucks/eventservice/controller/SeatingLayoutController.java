@@ -14,6 +14,8 @@ import com.innbucks.eventservice.dto.seating.ReviewQueueItemDTO;
 import com.innbucks.eventservice.dto.seating.SaveDraftRequestDTO;
 import com.innbucks.eventservice.dto.seating.SubmitVersionRequestDTO;
 import com.innbucks.eventservice.service.SeatingCaller;
+import com.innbucks.eventservice.seating.LayoutImages;
+import com.innbucks.eventservice.service.SeatingLayoutImageService;
 import com.innbucks.eventservice.service.SeatingLayoutReviewService;
 import com.innbucks.eventservice.service.SeatingLayoutService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -31,6 +33,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -46,6 +49,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -69,6 +73,7 @@ public class SeatingLayoutController {
 
     private final SeatingLayoutService layouts;
     private final SeatingLayoutReviewService review;
+    private final SeatingLayoutImageService images;
 
     @PostMapping
     @PreAuthorize(WRITERS)
@@ -476,5 +481,128 @@ public class SeatingLayoutController {
             return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(cache).build();
         }
         return ResponseEntity.ok().eTag(etag).cacheControl(cache).body(ApiResult.ok("Version retrieved", version));
+    }
+
+    // ------------------------------------------------------------ image (TIC-2)
+
+    @PostMapping(value = "/{layoutId}/versions/{number}/image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Give a draft its backdrop image",
+            description = """
+                    Multipart, one part named `image`: PNG, JPEG or WebP, at most 10 MB, 25 megapixels and 16384
+                    pixels a side, at least 512 pixels wide. **SVG is never accepted.** The type is read from the
+                    file's bytes, never its name. About 2048 pixels wide is best.
+
+                    The image is re-encoded (location data and anything hidden in the file are dropped) and served
+                    at 2048 and 1024 pixels wide, never wider than what you sent: JPEG, or PNG when it has
+                    transparency. The answer is the version with `image`: its `url`, `width` and `height` (the
+                    largest file) and every size. Points in the map are fractions of the image, 0 to 1 from its
+                    top left.
+
+                    A DRAFT of a venue layout only; it replaces the draft's image. Its `revision` does not change,
+                    so a map save with the revision you loaded still goes through. A new draft and a copy keep
+                    the image of the version they start from.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The version with its image", content = @Content(
+                    examples = @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Image saved\",\"data\":"
+                            + SeatingExamples.VERSION_WITH_IMAGE + "}"))),
+            @ApiResponse(responseCode = "400", description = "Not an image we accept", content = @Content(examples = {
+                    @ExampleObject(name = "No file", value = """
+                            {"code":"400 BAD_REQUEST","message":"Choose an image to upload.",
+                             "data":{"errorCode":"IMAGE_REQUIRED"}}"""),
+                    @ExampleObject(name = "Type", value = """
+                            {"code":"400 BAD_REQUEST","message":"Upload a PNG, JPEG or WebP image. SVG and other types aren't accepted.",
+                             "data":{"errorCode":"IMAGE_TYPE"}}"""),
+                    @ExampleObject(name = "Over 10 MB", value = """
+                            {"code":"400 BAD_REQUEST","message":"The image is larger than 10 MB. A PNG or JPEG about 2048 pixels wide is enough.",
+                             "data":{"errorCode":"IMAGE_TOO_LARGE"}}"""),
+                    @ExampleObject(name = "Too many pixels", value = """
+                            {"code":"400 BAD_REQUEST","message":"The image is 8000 × 6000 pixels. Send at most 25 megapixels and 16384 pixels a side; about 2048 pixels wide is enough.",
+                             "data":{"errorCode":"IMAGE_TOO_MANY_PIXELS","width":8000,"height":6000}}"""),
+                    @ExampleObject(name = "Too small", value = """
+                            {"code":"400 BAD_REQUEST","message":"The image is 300 pixels wide. Send at least 512; about 2048 is best.",
+                             "data":{"errorCode":"IMAGE_TOO_SMALL","width":300,"height":200}}"""),
+                    @ExampleObject(name = "Unreadable", value = """
+                            {"code":"400 BAD_REQUEST","message":"We couldn't read this image. Export it again as a PNG or an RGB JPEG.",
+                             "data":{"errorCode":"IMAGE_UNREADABLE"}}"""),
+                    @ExampleObject(name = "Vehicle layout", value = """
+                            {"code":"400 BAD_REQUEST","message":"A vehicle layout has no image: apps draw its seat grid.",
+                             "data":{"errorCode":"VEHICLE_HAS_NO_IMAGE"}}""")})),
+            @ApiResponse(responseCode = "403", description = "A shared layout", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.SHARED_LAYOUT_403))),
+            @ApiResponse(responseCode = "404", description = "A layout or version the caller can't see",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.VERSION_404))),
+            @ApiResponse(responseCode = "409", description = "Not a draft", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.NOT_DRAFT_409))),
+            @ApiResponse(responseCode = "503", description = "Another image is being processed", content = @Content(
+                    examples = @ExampleObject(value = """
+                            {"code":"503 SERVICE_UNAVAILABLE","message":"Another image is being processed. Try again in a moment.",
+                             "data":{"errorCode":"IMAGE_BUSY"}}""")))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> uploadImage(
+            @PathVariable UUID layoutId, @PathVariable int number,
+            @RequestParam(value = "image", required = false) MultipartFile image,
+            Authentication authentication) throws java.io.IOException {
+        byte[] bytes = image == null ? null : image.getBytes();
+        return ResponseEntity.ok(ApiResult.ok("Image saved",
+                images.upload(SeatingCaller.of(authentication), layoutId, number, bytes)));
+    }
+
+    @DeleteMapping("/{layoutId}/versions/{number}/image")
+    @PreAuthorize(WRITERS)
+    @Operation(summary = "Remove a draft's backdrop image",
+            description = "A DRAFT only. The answer is the version without `image`. A draft with no image is "
+                    + "answered as it is.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The version", content = @Content(examples =
+            @ExampleObject(value = "{\"code\":\"200 OK\",\"message\":\"Image removed\",\"data\":"
+                    + SeatingExamples.VERSION + "}"))),
+            @ApiResponse(responseCode = "403", description = "A shared layout", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.SHARED_LAYOUT_403))),
+            @ApiResponse(responseCode = "404", description = "A layout or version the caller can't see",
+                    content = @Content(examples = @ExampleObject(value = SeatingExamples.VERSION_404))),
+            @ApiResponse(responseCode = "409", description = "Not a draft", content = @Content(examples =
+            @ExampleObject(value = SeatingExamples.NOT_DRAFT_409)))
+    })
+    public ResponseEntity<ApiResult<LayoutVersionDTO>> removeImage(@PathVariable UUID layoutId,
+                                                                   @PathVariable int number,
+                                                                   Authentication authentication) {
+        return ResponseEntity.ok(ApiResult.ok("Image removed",
+                images.remove(SeatingCaller.of(authentication), layoutId, number)));
+    }
+
+    @GetMapping("/images/{hash:[0-9a-f]+}/{width:[0-9]+}.{extension:jpg|png}")
+    @SecurityRequirements
+    @Operation(summary = "A layout image file, for anyone",
+            description = """
+                    No sign-in. Use the `url` (or a `sizes[].url`) a layout version gives; never build one. A file
+                    never changes, so it is served `Cache-Control: public, max-age=31536000, immutable`.""")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "The image (image/jpeg or image/png)"),
+            @ApiResponse(responseCode = "304", description = "Unchanged since your copy"),
+            @ApiResponse(responseCode = "404", description = "No such file")
+    })
+    public ResponseEntity<byte[]> imageFile(@PathVariable String hash, @PathVariable int width,
+                                            @PathVariable String extension,
+                                            @RequestHeader(value = "If-None-Match", required = false)
+                                            String ifNoneMatch) {
+        String etag = "\"" + hash + "-" + width + "\"";
+        CacheControl cache = CacheControl.maxAge(Duration.ofDays(365)).cachePublic().immutable();
+        byte[] file = images.file(hash, width, extension).orElse(null);
+        if (file == null) {
+            return ResponseEntity.notFound().cacheControl(CacheControl.noStore()).build();
+        }
+        if (etag.equals(ifNoneMatch)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).cacheControl(cache).build();
+        }
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(LayoutImages.contentType(extension)))
+                .eTag(etag)
+                .cacheControl(cache)
+                // The bytes are ours (re-encoded), but never let a browser read
+                // them as anything but the image type we name.
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "default-src 'none'; sandbox")
+                .body(file);
     }
 }
