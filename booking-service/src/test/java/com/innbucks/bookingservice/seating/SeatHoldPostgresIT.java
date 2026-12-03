@@ -253,8 +253,10 @@ class SeatHoldPostgresIT extends BookingStockPostgresTestBase {
 
     @Test
     void aHoldAndABookingOfOneSeat_haveOneWinner() throws Exception {
-        for (int round = 0; round < 5; round++) {
-            String seat = "N1:A:" + (round + 1);
+        // N1:A:5 is not on the plan (see the refusal test), so the rounds skip it.
+        List<String> seats = List.of("N1:A:1", "N1:A:2", "N1:A:3", "N1:A:4", "N1:A:6");
+        for (int round = 0; round < seats.size(); round++) {
+            String seat = seats.get(round);
             String phone = "+26377123400" + round;
             ExecutorService pool = Executors.newFixedThreadPool(2);
             CountDownLatch start = new CountDownLatch(1);
