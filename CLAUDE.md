@@ -7323,6 +7323,15 @@ our own rails: never route them through Paynow (its fee, one more hop).
   Payments closed EXPIRED are looked at again for a late payment for
   `PAYNOW_CLOSED_RECHECK_FOR` (24 h: every 15 min in the first hour, then every
   3 h; `findPaynowClosedDue`, index `idx_payment_paynow_closed`).
+- **A refusal about OUR integration is never a wallet decline** (TIC-150).
+  Paynow sends no error codes, so `PaynowPaymentService.isSetupError` matches its
+  words (`SETUP_ERROR_PHRASES`: "test mode", "id specified", "integration id",
+  "invalid id", "hash"). Such a refusal is recorded `paynow_refused`, counted
+  `refused`, logged at ERROR, and the buyer reads "OneMoney isn't available right
+  now. Please pay another way." (any rail): no decline hold, no `failureReason`.
+  Before it, staging's test-mode integration showed buyers "OneMoney: The ID
+  specified is currently in test mode…" and held the option for 2 minutes. A new
+  Paynow setup phrase goes in that list; a wallet's own words must never.
 - **A decline holds that option for 2 minutes** (`PAYNOW_DECLINE_HOLD`, EcoCash's
   rule): after a OneMoney or O'mari attempt the customer cancelled or their
   wallet refused, `POST /payments` on that option for the same order is a 400

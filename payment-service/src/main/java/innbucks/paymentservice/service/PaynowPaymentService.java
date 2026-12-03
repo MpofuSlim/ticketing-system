@@ -93,6 +93,15 @@ public class PaynowPaymentService {
     public static final String CANCELLED_CODE = "paynow_cancelled";
     /** Paynow refused to start a card payment. */
     static final String REFUSED_CODE = "paynow_refused";
+    /**
+     * Words in a Paynow refusal that mean OUR integration is at fault (test
+     * mode, a wrong integration ID or key), never the customer's wallet
+     * (TIC-150). Paynow sends no error codes, so this matches the phrases we
+     * have seen, lower case; anything else is still read as a wallet decline.
+     */
+    static final List<String> SETUP_ERROR_PHRASES = List.of(
+            "test mode", "id specified", "integration id", "invalid id", "hash");
+
     /** Paynow's reply never arrived, and the customer had nothing to pay with. */
     static final String UNREACHABLE_CODE = "paynow_unreachable";
 
@@ -304,7 +313,15 @@ public class PaynowPaymentService {
             return new StartOutcome(opened, false, 0, null, init.browserUrl(), init.otpReference(), expiresAt);
         } catch (PaynowApiException e) {
             // Paynow answered no: nothing was created, so closing frees the slot.
-            boolean wallet = PHONE_RAILS.contains(rail);
+            // A refusal about our own integration (test mode, a wrong ID or
+            // key) is never the customer's wallet: no Paynow wording for the
+            // buyer, no decline hold, counted as refused and logged at ERROR.
+            boolean setup = isSetupError(e.paynowError());
+            boolean wallet = PHONE_RAILS.contains(rail) && !setup;
+            if (setup) {
+                log.error("[paynow] {} refused because of our {} integration's setup paymentReference={}: {}",
+                        rail, currency, paymentReference, e.paynowError());
+            }
             // A wallet decline's message is shown to the customer (declineReason:
             // the decline hold and GET's failureReason), so it holds Paynow's own
             // words or nothing, never our exception text. With none, the customer
@@ -312,7 +329,9 @@ public class PaynowPaymentService {
             paymentRecordService.markFailed(opened.getId(), wallet ? DECLINED_CODE : REFUSED_CODE,
                     wallet ? e.paynowError() : (e.paynowError() != null ? e.paynowError() : e.getMessage()));
             metrics.incPaynowStart(rail.name(), wallet ? "declined" : "refused");
-            String message = wallet && e.paynowError() != null
+            String message = setup
+                    ? label + " isn't available right now. Please pay another way."
+                    : wallet && e.paynowError() != null
                     ? label + ": " + sentence(e.paynowError())
                     : label + " could not start this payment — please try again or pay another way";
             return StartOutcome.failed(opened, 400, message);
@@ -1012,6 +1031,15 @@ public class PaynowPaymentService {
 
     private static String canonicalCurrency(String c) {
         return c == null ? null : c.strip().toUpperCase(Locale.ROOT);
+    }
+
+    /** Whether Paynow's refusal is about our integration rather than the customer's wallet (TIC-150). */
+    static boolean isSetupError(String paynowError) {
+        if (paynowError == null || paynowError.isBlank()) {
+            return false;
+        }
+        String said = paynowError.toLowerCase(Locale.ROOT);
+        return SETUP_ERROR_PHRASES.stream().anyMatch(said::contains);
     }
 
     private static String sentence(String s) {

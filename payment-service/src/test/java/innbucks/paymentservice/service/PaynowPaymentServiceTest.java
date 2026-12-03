@@ -217,6 +217,60 @@ class PaynowPaymentServiceTest {
     }
 
     @Test
+    @DisplayName("TIC-150: a refusal about our integration (test mode) is not a wallet decline: generic words, no hold, refused")
+    void startExpress_setupError_isNotADecline() {
+        payableBooking("+263712345678");
+        String testMode = "The ID specified is currently in test mode, it can only be used to make test payments.";
+        when(client.initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), anyString()))
+                .thenThrow(new PaynowApiException("Paynow refused the payment: " + testMode, testMode));
+
+        var outcome = service.start(PaymentRail.ONEMONEY, OrderType.BOOKING, UUID.randomUUID().toString());
+
+        assertThat(outcome.failed()).isTrue();
+        assertThat(outcome.failureStatus()).isEqualTo(400);
+        assertThat(outcome.failureMessage()).isEqualTo("OneMoney isn't available right now. Please pay another way.");
+        verify(records).markFailed(any(), eq(PaynowPaymentService.REFUSED_CODE), eq(testMode));
+        assertThat(starts("ONEMONEY", "refused")).isEqualTo(1);
+        assertThat(starts("ONEMONEY", "declined")).isZero();
+
+        // Neither the decline hold nor GET's failureReason picks it up.
+        Payment refused = Payment.builder().paymentRail(PaymentRail.ONEMONEY)
+                .status(Payment.PaymentStatus.FAILED).completedAt(Instant.now())
+                .upstreamErrorCode(PaynowPaymentService.REFUSED_CODE).upstreamErrorMessage(testMode).build();
+        assertThat(PaynowPaymentService.declineReason(refused)).isNull();
+        assertThat(service.declineHoldRemaining(refused)).isNull();
+    }
+
+    @Test
+    @DisplayName("TIC-150: O'mari and card setup errors get the same 'isn't available' words")
+    void start_setupError_omariAndCard() {
+        payableBooking("+263712345678");
+        when(client.initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), anyString()))
+                .thenThrow(new PaynowApiException("Paynow refused the payment: Invalid Id.", "Invalid Id."));
+        assertThat(service.start(PaymentRail.OMARI, OrderType.BOOKING, UUID.randomUUID().toString()).failureMessage())
+                .isEqualTo("O'mari isn't available right now. Please pay another way.");
+
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+                .thenThrow(new PaynowApiException("Paynow refused the payment: Hash mismatch", "Hash mismatch"));
+        assertThat(service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString()).failureMessage())
+                .isEqualTo("Card payment isn't available right now. Please pay another way.");
+    }
+
+    @Test
+    @DisplayName("TIC-150: only Paynow's words about the integration count as a setup error")
+    void isSetupError() {
+        assertThat(PaynowPaymentService.isSetupError(
+                "The ID specified is currently in test mode, it can only be used to make test payments.")).isTrue();
+        assertThat(PaynowPaymentService.isSetupError("Invalid Id.")).isTrue();
+        assertThat(PaynowPaymentService.isSetupError("Invalid integration ID")).isTrue();
+        assertThat(PaynowPaymentService.isSetupError("Hash mismatch")).isTrue();
+        assertThat(PaynowPaymentService.isSetupError("Insufficient balance")).isFalse();
+        assertThat(PaynowPaymentService.isSetupError("Subscriber not found")).isFalse();
+        assertThat(PaynowPaymentService.isSetupError(null)).isFalse();
+        assertThat(PaynowPaymentService.isSetupError(" ")).isFalse();
+    }
+
+    @Test
     @DisplayName("a wallet refusal with no reason from Paynow stores no message: our own text never reaches the customer")
     void startExpress_declinedWithoutReason_storesNoMessage() {
         payableBooking("+263712345678");
