@@ -298,6 +298,33 @@ class ClientIpResolverTest {
 
     // ------------------------------------------------------------ helpers
 
+    @Test
+    void queueTokenResolver_keysOnAWellFormedToken_elseOnTheAddress() {
+        KeyResolver keys = config.queueTokenKeyResolver(resolver);
+        String token = "0123456789abcdef0123456789ABCDEF";
+
+        ServerWebExchange withToken = transformed(MockServerHttpRequest.get("/bookings/queue/e")
+                .remoteAddress(NGINX_PEER)
+                .header(ClientIpResolver.CLIENT_IP_HEADER, "203.0.113.7")
+                .header("X-Queue-Token", token).build());
+        assertThat(keys.resolve(withToken).block()).isEqualTo("queue:" + token.toLowerCase());
+
+        // Two buyers behind one carrier address are two buckets.
+        ServerWebExchange other = transformed(MockServerHttpRequest.get("/bookings/queue/e")
+                .remoteAddress(NGINX_PEER)
+                .header(ClientIpResolver.CLIENT_IP_HEADER, "203.0.113.7")
+                .header("X-Queue-Token", "f".repeat(32)).build());
+        assertThat(keys.resolve(other).block()).isEqualTo("queue:" + "f".repeat(32));
+
+        // Garbage or no token: the address, so rotating junk buys nothing.
+        ServerWebExchange junk = transformed(MockServerHttpRequest.get("/bookings/queue/e")
+                .remoteAddress(NGINX_PEER)
+                .header(ClientIpResolver.CLIENT_IP_HEADER, "203.0.113.7")
+                .header("X-Queue-Token", "not-a-token").build());
+        assertThat(keys.resolve(junk).block()).isEqualTo("ip:203.0.113.7");
+        assertThat(keys.resolve(edge("203.0.113.7", null)).block()).isEqualTo("ip:203.0.113.7");
+    }
+
     /**
      * A request as it reaches the key resolvers: from nginx, carrying
      * {@code realIp} as X-Real-IP and {@code xff} as X-Forwarded-For (either

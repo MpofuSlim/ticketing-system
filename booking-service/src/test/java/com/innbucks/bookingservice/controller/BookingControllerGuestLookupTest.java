@@ -42,7 +42,7 @@ class BookingControllerGuestLookupTest {
     void createBooking_guest_skipsUserServiceLookupEntirely() {
         BookingService bookingService = mock(BookingService.class);
         UserServiceClient userServiceClient = mock(UserServiceClient.class);
-        when(bookingService.createBooking(any(), any(), any()))
+        when(bookingService.createBooking(any(), any(), any(), any()))
                 .thenReturn(BookingResponseDTO.builder().id(UUID.randomUUID()).build());
 
         CreateBookingRequestDTO req = new CreateBookingRequestDTO();
@@ -64,6 +64,6 @@ class BookingControllerGuestLookupTest {
         verify(userServiceClient, never()).getCustomerTier(any());
         // The guest is booked with no email and the request's phone number —
         // and, crucially, with no tier argument to be gated on.
-        verify(bookingService).createBooking(isNull(), eq("+263770000001"), eq(req));
+        verify(bookingService).createBooking(isNull(), eq("+263770000001"), eq(req), any());
     }
 }

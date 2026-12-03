@@ -107,6 +107,10 @@ public class SecurityConfig {
                         // longer anonymously enumerable. Do NOT re-add a public
                         // permitAll for /bookings/active-counts here.
                         .requestMatchers(HttpMethod.POST, "/bookings").permitAll()
+                        // The on-sale queue (TIC-52): guests join and poll with no
+                        // session; the queue token is the credential. Exact shape only.
+                        .requestMatchers(HttpMethod.POST, "/bookings/queue/*").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/bookings/queue/*").permitAll()
                         // A guest checkout checks a promo code before it books, as
                         // anonymously as it books. Only this exact path: the
                         // organizer's /bookings/promo-codes endpoints stay authenticated.

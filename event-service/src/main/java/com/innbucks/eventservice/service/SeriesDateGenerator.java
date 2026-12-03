@@ -364,6 +364,7 @@ public class SeriesDateGenerator {
                 .totalCapacity(template.getTotalCapacity())
                 .availableTickets(template.getTotalCapacity())
                 .maxTicketsPerPhone(template.getMaxTicketsPerPhone())
+                .queueAdmitPerMinute(template.getQueueAdmitPerMinute())
                 .bannerContentType(template.getBannerContentType())
                 .deleted(false)
                 .active(false)

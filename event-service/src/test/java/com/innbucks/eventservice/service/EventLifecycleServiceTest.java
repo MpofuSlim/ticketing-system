@@ -11,6 +11,7 @@ import com.innbucks.eventservice.dto.lifecycle.CancelEventRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
 import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.TicketLimitRequestDTO;
+import com.innbucks.eventservice.dto.lifecycle.QueueRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventCategory;
@@ -569,5 +570,42 @@ class EventLifecycleServiceTest {
         assertFalse(EventLifecycleService.tightens(4, 5));
         assertFalse(EventLifecycleService.tightens(4, null));
         assertFalse(EventLifecycleService.tightens(null, null));
+    }
+
+    // ------------------------------------------------------- on-sale queue (TIC-52)
+
+    @Test
+    void queue_isSwitchedOnBeforeSalesOpen_opensWithTheSales_andShowsOnTheEvent() {
+        signedInAs(UUID.randomUUID(), "ROLE_SUPER_ADMIN");
+        Event event = notYetOnSale();
+
+        EventResponseDTO dto = service.setQueue(event.getEventId(), new QueueRequestDTO(300));
+        assertEquals(300, event.getQueueAdmitPerMinute());
+        assertEquals(300, dto.getQueue().getAdmitPerMinute());
+        assertEquals(event.getSalesStartAt(), dto.getQueue().getOpensAt());
+
+        // The rate can change and the queue can go off at any time, sales open or not.
+        event.setSalesStartAt(LocalDateTime.now(ZoneOffset.UTC).minusMinutes(5));
+        assertEquals(50, service.setQueue(event.getEventId(), new QueueRequestDTO(50)).getQueue().getAdmitPerMinute());
+        assertNull(service.setQueue(event.getEventId(), null).getQueue());
+        assertNull(event.getQueueAdmitPerMinute());
+    }
+
+    @Test
+    void queue_cannotBeSwitchedOn_withoutAFutureSalesStart() {
+        signedInAs(UUID.randomUUID(), "ROLE_PRODUCT_MANAGER");
+        Event noStart = liveEvent(5);
+        assertEquals(EventLifecycleService.QUEUE_NEEDS_SALES_START, assertThrows(ApiProblemException.class,
+                () -> service.setQueue(noStart.getEventId(), new QueueRequestDTO(300))).getErrorCode());
+
+        Event started = liveEvent(5);
+        started.setSalesStartAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        assertEquals(EventLifecycleService.QUEUE_NEEDS_SALES_START, assertThrows(ApiProblemException.class,
+                () -> service.setQueue(started.getEventId(), new QueueRequestDTO(300))).getErrorCode());
+        assertNull(started.getQueueAdmitPerMinute());
+
+        Event ended = liveEvent(-1);
+        assertEquals(EventLifecycleService.EVENT_ENDED, assertThrows(ApiProblemException.class,
+                () -> service.setQueue(ended.getEventId(), null)).getErrorCode());
     }
 }

@@ -28,6 +28,9 @@ app:
   # times for one phone to exercise stock and concurrency, which the cap would
   # refuse. UnpaidBookingsPerNumberPostgresIT switches it back on.
   booking:
+    # The queue's admission job (TIC-52) would poll an absent Redis every 5s.
+    queue:
+      tick-ms: 86400000
     unpaid-per-number:
       max: 0
   idempotency:

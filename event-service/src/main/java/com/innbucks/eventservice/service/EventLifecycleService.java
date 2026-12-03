@@ -13,6 +13,7 @@ import com.innbucks.eventservice.dto.lifecycle.EventCancellationDTO;
 import com.innbucks.eventservice.dto.lifecycle.PauseSalesRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.PostponeEventRequestDTO;
 import com.innbucks.eventservice.dto.lifecycle.TicketLimitRequestDTO;
+import com.innbucks.eventservice.dto.lifecycle.QueueRequestDTO;
 import com.innbucks.eventservice.dto.SalesStatus;
 import com.innbucks.eventservice.entity.Event;
 import com.innbucks.eventservice.entity.EventSalesWindowChange;
@@ -98,6 +99,10 @@ public class EventLifecycleService {
     public static final String SALES_ALREADY_OPEN = "SALES_ALREADY_OPEN";
     static final String SALES_ALREADY_OPEN_MESSAGE = "Ticket sales for this event are already open. The limit can "
             + "be raised or removed now, but not set or lowered.";
+    public static final String QUEUE_NEEDS_SALES_START = "QUEUE_NEEDS_SALES_START";
+    static final String QUEUE_NEEDS_SALES_START_MESSAGE = "The queue opens when ticket sales open. Set a sales "
+            + "start in the future first, then switch the queue on.";
+    static final String ENDED_QUEUE_MESSAGE = "This event has already ended. Its queue can't be changed.";
     static final String ENDED_LIMIT_MESSAGE = "This event has already ended. Its ticket limit can't be changed.";
 
     static final int MAX_REASON = 1000;
@@ -404,6 +409,45 @@ public class EventLifecycleService {
             publicEventCatalog.invalidateAll();
             log.info("Event ticket limit changed eventId={} from={} to={} by={}", eventId, current, wanted,
                     actorName());
+            return new Written(saved, true);
+        });
+        return eventMapper.toDTO(written.event());
+    }
+
+    // ------------------------------------------------------- on-sale queue (TIC-52)
+
+    /**
+     * Switches the event's on-sale queue on, changes its admission rate, or
+     * switches it off (InnBucks staff only; the controller checks the role).
+     * The queue opens when ticket sales open, so switching it ON needs a sales
+     * start still in the future (409 {@value #QUEUE_NEEDS_SALES_START}):
+     * everyone who joins before it is put in a random order at the open. The
+     * rate may change, and the queue may be switched off, at any time.
+     * Unchanged = no write.
+     */
+    public com.innbucks.eventservice.dto.EventResponseDTO setQueue(UUID eventId, QueueRequestDTO request) {
+        Integer wanted = request == null ? null : request.getAdmitPerMinute();
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        Written written = inWritePhase(() -> {
+            Event event = lockedEvent(eventId);
+            if (event.isCancelled()) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_CANCELLED, CANCELLED_MESSAGE);
+            }
+            if (!now.isBefore(event.getEndDateTime())) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_ENDED, ENDED_QUEUE_MESSAGE);
+            }
+            Integer current = event.getQueueAdmitPerMinute();
+            if (Objects.equals(current, wanted)) {
+                return new Written(event, false);
+            }
+            if (current == null && (event.getSalesStartAt() == null || !now.isBefore(event.getSalesStartAt()))) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, QUEUE_NEEDS_SALES_START,
+                        QUEUE_NEEDS_SALES_START_MESSAGE);
+            }
+            event.setQueueAdmitPerMinute(wanted);
+            Event saved = eventRepository.save(event);
+            publicEventCatalog.invalidateAll();
+            log.info("Event queue changed eventId={} from={} to={} by={}", eventId, current, wanted, actorName());
             return new Written(saved, true);
         });
         return eventMapper.toDTO(written.event());

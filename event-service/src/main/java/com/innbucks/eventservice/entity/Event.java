@@ -250,6 +250,14 @@ public class Event {
     @Column(name = "max_tickets_per_phone")
     private Integer maxTicketsPerPhone;
 
+    /**
+     * The event's on-sale queue (V35, TIC-52): how many buyers booking-service
+     * lets through a minute; null = no queue. The queue opens when ticket
+     * sales open ({@link #salesStartAt}). Set by InnBucks staff.
+     */
+    @Column(name = "queue_admit_per_minute")
+    private Integer queueAdmitPerMinute;
+
     /** True once the event has been cancelled. */
     public boolean isCancelled() {
         return cancelledAt != null;

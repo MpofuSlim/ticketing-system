@@ -65,6 +65,8 @@ public class EventMapper {
                 .salesPausedWithSeries(event.getSeriesPausedAt() != null ? Boolean.TRUE : null)
                 // Per-buyer limit (V34, TIC-53).
                 .maxTicketsPerPhone(event.getMaxTicketsPerPhone())
+                // On-sale queue (V35, TIC-52): opens when sales open.
+                .queue(queueOf(event.getQueueAdmitPerMinute(), event.getSalesStartAt()))
                 .build();
     }
 
@@ -126,5 +128,12 @@ public class EventMapper {
                 .latitude(location.getLatitude())
                 .longitude(location.getLongitude())
                 .build();
+    }
+
+    /** The event's queue, or null when it has none (TIC-52). */
+    public static com.innbucks.eventservice.dto.QueueDTO queueOf(Integer admitPerMinute,
+                                                                 java.time.LocalDateTime salesStartAt) {
+        return admitPerMinute == null ? null : com.innbucks.eventservice.dto.QueueDTO.builder()
+                .opensAt(salesStartAt).admitPerMinute(admitPerMinute).build();
     }
 }

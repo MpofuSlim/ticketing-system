@@ -108,6 +108,27 @@ public class RateLimiterConfig {
     }
 
     /**
+     * The on-sale queue's status check (TIC-52): keyed on the
+     * {@code X-Queue-Token} the join handed out, so buyers behind one carrier
+     * address are not throttled as one. A missing or malformed token (not 32
+     * hex characters) falls back to the IP key, so rotating garbage values
+     * buys nothing beyond what a real token gives. Rotating REAL tokens means
+     * joining again, which the IP-keyed, fail-safe join route caps.
+     */
+    @Bean
+    public KeyResolver queueTokenKeyResolver(RemoteAddressResolver gatewayRemoteAddressResolver) {
+        return exchange -> {
+            String token = exchange.getRequest().getHeaders().getFirst("X-Queue-Token");
+            if (token != null && QUEUE_TOKEN.matcher(token).matches()) {
+                return Mono.just("queue:" + token.toLowerCase(java.util.Locale.ROOT));
+            }
+            return ipKey(gatewayRemoteAddressResolver, exchange, "anonymous-queue");
+        };
+    }
+
+    private static final java.util.regex.Pattern QUEUE_TOKEN = java.util.regex.Pattern.compile("[0-9a-fA-F]{32}");
+
+    /**
      * {@code ip:<address>} for the client address (an IPv6 client by its /64,
      * {@link ClientIpResolver#bucketAddress}), or {@code fallbackKey} when there
      * is none. An UNRESOLVED address has none: that is what the forward-headers
