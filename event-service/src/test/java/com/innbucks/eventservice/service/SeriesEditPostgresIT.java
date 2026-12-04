@@ -121,7 +121,7 @@ class SeriesEditPostgresIT extends PostgresIntegrationTestBase {
         r.setStartDate(LocalDate.now(ZoneOffset.UTC).minusDays(1));
         r.setBookingWindowDays(windowDays);
         r.setSalesOpenMinutesBefore(600);
-        EventSeriesResponseDTO created = seriesService.create(organizer, "ZW", r);
+        EventSeriesResponseDTO created = seriesService.create(organizer, r);
         eventService.activateEvent(organizer, "ROLE_EVENT_ORGANIZER", created.getTemplateEventId());
         return created;
     }

@@ -61,7 +61,26 @@ public class MarketTimeZone {
             Map.entry("NG", ZoneId.of("Africa/Lagos"))          // UTC+1
     );
 
+    /**
+     * Market -> the country name an event is stamped with (TIC-153), the
+     * spelling events have always carried ("Zimbabwe"), which the public
+     * country filter matches exactly. Same keys as {@link #ZONES}.
+     */
+    private static final Map<String, String> NAMES = Map.ofEntries(
+            Map.entry("ZW", "Zimbabwe"),
+            Map.entry("KE", "Kenya"),
+            Map.entry("ZM", "Zambia"),
+            Map.entry("MW", "Malawi"),
+            Map.entry("ZA", "South Africa"),
+            Map.entry("BW", "Botswana"),
+            Map.entry("MZ", "Mozambique"),
+            Map.entry("LS", "Lesotho"),
+            Map.entry("SZ", "Eswatini"),
+            Map.entry("NG", "Nigeria")
+    );
+
     private final ZoneId zone;
+    private final String countryName;
 
     public MarketTimeZone(@Value("${innbucks.country:ZW}") String country) {
         String key = country == null ? "" : country.trim().toUpperCase(Locale.ROOT);
@@ -78,6 +97,21 @@ public class MarketTimeZone {
                             + "lock-step with CountryMdcConfig.KNOWN_COUNTRIES)");
         }
         this.zone = resolved;
+        this.countryName = NAMES.get(key);
+        if (countryName == null) {
+            throw new IllegalStateException("innbucks.country='" + country + "' has no country name. Add it to "
+                    + "MarketTimeZone.NAMES (same keys as ZONES)");
+        }
+    }
+
+    /**
+     * The country every event on this cell is in, e.g. "Zimbabwe" (TIC-153).
+     * An event's country is the cell's market, never the organizer's profile:
+     * that is free text ("ZW", "zimbabwe ") and is missing on accounts created
+     * as shop staff or in the Super app.
+     */
+    public String countryName() {
+        return countryName;
     }
 
     /** This cell's market timezone. */

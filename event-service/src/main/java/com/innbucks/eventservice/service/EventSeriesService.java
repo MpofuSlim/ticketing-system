@@ -85,7 +85,7 @@ public class EventSeriesService {
      * publishes; no date exists until the series is live.
      */
     @Transactional
-    public EventSeriesResponseDTO create(UUID organizerUuid, String country, CreateSeriesRequestDTO request) {
+    public EventSeriesResponseDTO create(UUID organizerUuid, CreateSeriesRequestDTO request) {
         requireEnabled();
         if (organizerUuid == null) {
             throw new BadRequestException(STAFF_CANNOT_CREATE);
@@ -112,7 +112,7 @@ public class EventSeriesService {
         event.setTermsText(request.getTermsText());
         event.setStartDateTime(firstLocal);
         event.setEndDateTime(firstLocal.plusMinutes(durationMinutes));
-        Event template = eventService.createSeriesTemplate(organizerUuid, country, event);
+        Event template = eventService.createSeriesTemplate(organizerUuid, event);
         // The template row first: the series names it, then it names the series.
         eventRepository.flush();
 

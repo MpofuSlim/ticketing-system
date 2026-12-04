@@ -45,11 +45,6 @@ public class JwtFilter extends OncePerRequestFilter {
     @Value("${innbucks.country:ZW}")
     private String deploymentCountry;
 
-    // Request attribute the country claim is stashed under so controllers can
-    // read it via @RequestAttribute without re-parsing the token. Only set
-    // when a valid Bearer token carrying a `country` claim is present.
-    public static final String COUNTRY_ATTRIBUTE = "jwtCountry";
-
     /** MDC key for the customer's home-country routing tag, sourced from
      *  the {@code homeCountry} JWT claim. Distinct from {@code
      *  CountryMdcConfig.MDC_KEY} ("country"), which is the DEPLOYMENT pin. */
@@ -148,10 +143,6 @@ public class JwtFilter extends OncePerRequestFilter {
             List<String> services = jwtUtil.extractServices(claims);
             Integer tier = jwtUtil.extractTier(claims);
             Boolean verified = jwtUtil.extractVerified(claims);
-            String country = jwtUtil.extractCountry(claims);
-            if (country != null && !country.isBlank()) {
-                request.setAttribute(COUNTRY_ATTRIBUTE, country);
-            }
 
             List<SimpleGrantedAuthority> authorities = new ArrayList<>();
             for (String role : roles) {

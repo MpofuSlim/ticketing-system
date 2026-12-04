@@ -110,4 +110,15 @@ class MarketTimeZoneTest {
                     .isEqualTo(zone.getRules().getOffset(midWinter));
         }
     }
+
+    @Test
+    void theCellsCountryName_isTheSpellingEventsCarry() {
+        // TIC-153: every event is stamped with this name, and the public
+        // country filter matches it exactly, so ZW must stay "Zimbabwe".
+        assertThat(new MarketTimeZone("ZW").countryName()).isEqualTo("Zimbabwe");
+        assertThat(new MarketTimeZone(" ke ").countryName()).isEqualTo("Kenya");
+        for (String country : new String[]{"ZW", "KE", "ZM", "MW", "ZA", "BW", "MZ", "LS", "SZ", "NG"}) {
+            assertThat(new MarketTimeZone(country).countryName()).as(country).isNotBlank();
+        }
+    }
 }

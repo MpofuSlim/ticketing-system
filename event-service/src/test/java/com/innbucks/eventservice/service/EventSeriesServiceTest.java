@@ -62,9 +62,9 @@ class EventSeriesServiceTest {
         when(seriesRepo.saveAndFlush(any(EventSeries.class))).thenAnswer(inv -> inv.getArgument(0));
         when(events.saveAndFlush(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
         when(events.findUpcomingSeriesDates(any(), any(), any())).thenReturn(Page.empty());
-        when(eventService.createSeriesTemplate(eq(ORGANIZER), eq("ZW"), any(CreateEventRequestDTO.class)))
+        when(eventService.createSeriesTemplate(eq(ORGANIZER), any(CreateEventRequestDTO.class)))
                 .thenAnswer(inv -> {
-                    CreateEventRequestDTO e = inv.getArgument(2);
+                    CreateEventRequestDTO e = inv.getArgument(1);
                     return Event.builder().eventId(UUID.randomUUID()).tenantUserUuid(ORGANIZER).title(e.getTitle())
                             .venue(e.getVenue()).active(false).deleted(false).build();
                 });
@@ -97,10 +97,10 @@ class EventSeriesServiceTest {
 
     @Test
     void aNewSeries_isADraftWithATemplateAtItsFirstStart_andNoDates() {
-        EventSeriesResponseDTO created = service.create(ORGANIZER, "ZW", request());
+        EventSeriesResponseDTO created = service.create(ORGANIZER, request());
 
         ArgumentCaptor<CreateEventRequestDTO> event = ArgumentCaptor.forClass(CreateEventRequestDTO.class);
-        verify(eventService).createSeriesTemplate(eq(ORGANIZER), eq("ZW"), event.capture());
+        verify(eventService).createSeriesTemplate(eq(ORGANIZER), event.capture());
         assertThat(event.getValue().getStartDateTime()).as("market-local, as createEvent takes it")
                 .isEqualTo(LocalDateTime.of(2026, 12, 4, 19, 0));
         assertThat(event.getValue().getEndDateTime()).isEqualTo(LocalDateTime.of(2026, 12, 4, 21, 0));
@@ -123,7 +123,7 @@ class EventSeriesServiceTest {
 
         // The template row reaches the database before the series that names it.
         InOrder order = inOrder(eventService, events, seriesRepo);
-        order.verify(eventService).createSeriesTemplate(any(), any(), any());
+        order.verify(eventService).createSeriesTemplate(any(), any());
         order.verify(events).flush();
         order.verify(seriesRepo).saveAndFlush(any());
         order.verify(events).saveAndFlush(any());
@@ -144,11 +144,11 @@ class EventSeriesServiceTest {
         r.setStartTimes(List.of("08:00", "10:00", "12:00", "14:00", "16:00"));
         r.setBookingWindowDays(120);
 
-        assertThatThrownBy(() -> service.create(ORGANIZER, "ZW", r))
+        assertThatThrownBy(() -> service.create(ORGANIZER, r))
                 .isInstanceOfSatisfying(FieldErrorsException.class, e -> assertThat(e.getErrors())
                         .containsOnlyKeys("salesCloseMinutesBefore", "extraStarts[0]", "bookingWindowDays")
                         .containsEntry("extraStarts[0]", "That start has passed."));
-        verify(eventService, never()).createSeriesTemplate(any(), any(), any());
+        verify(eventService, never()).createSeriesTemplate(any(), any());
     }
 
     @Test
@@ -157,14 +157,14 @@ class EventSeriesServiceTest {
         r.setStartDate(LocalDate.of(2026, 1, 2));
         r.setEndDate(LocalDate.of(2026, 3, 27));
 
-        assertThatThrownBy(() -> service.create(ORGANIZER, "ZW", r))
+        assertThatThrownBy(() -> service.create(ORGANIZER, r))
                 .isInstanceOfSatisfying(FieldErrorsException.class, e -> assertThat(e.getErrors())
                         .containsOnlyKeys("startDate"));
     }
 
     @Test
     void staff_cannotSetUpASeries_forNoOrganizer() {
-        assertThatThrownBy(() -> service.create(null, "ZW", request()))
+        assertThatThrownBy(() -> service.create(null, request()))
                 .isInstanceOf(BadRequestException.class).hasMessage(EventSeriesService.STAFF_CANNOT_CREATE);
     }
 
@@ -173,7 +173,7 @@ class EventSeriesServiceTest {
         EventSeriesService off = service(false);
         UUID id = UUID.randomUUID();
 
-        assertThatThrownBy(() -> off.create(ORGANIZER, "ZW", request())).isInstanceOf(NotFoundException.class);
+        assertThatThrownBy(() -> off.create(ORGANIZER, request())).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> off.list(ORGANIZER, false, 0, 20)).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> off.get(ORGANIZER, false, id)).isInstanceOf(NotFoundException.class);
         assertThatThrownBy(() -> off.publish(ORGANIZER, "ROLE_EVENT_ORGANIZER", false, id))

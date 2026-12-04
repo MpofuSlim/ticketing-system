@@ -128,7 +128,7 @@ class EventSeriesPostgresIT extends PostgresIntegrationTestBase {
     }
 
     private EventSeriesResponseDTO publishedSeries(int windowDays) {
-        EventSeriesResponseDTO created = seriesService.create(organizer, "ZW", everyDay(windowDays));
+        EventSeriesResponseDTO created = seriesService.create(organizer, everyDay(windowDays));
         eventService.activateEvent(organizer, "ROLE_EVENT_ORGANIZER", created.getTemplateEventId());
         when(seatLayoutGateway.copyLayout(any(), any(), anyInt())).thenReturn(
                 new SeatLayoutGateway.LayoutCopy(SeatLayoutGateway.Outcome.DONE, Map.of()));
@@ -252,7 +252,7 @@ class EventSeriesPostgresIT extends PostgresIntegrationTestBase {
 
     @Test
     void aDateWhoseLayoutFails_staysHidden_untilARunFinishesIt() {
-        EventSeriesResponseDTO series = seriesService.create(organizer, "ZW", everyDay(2));
+        EventSeriesResponseDTO series = seriesService.create(organizer, everyDay(2));
         eventService.activateEvent(organizer, "ROLE_EVENT_ORGANIZER", series.getTemplateEventId());
         when(seatLayoutGateway.copyLayout(any(), any(), anyInt())).thenReturn(
                 new SeatLayoutGateway.LayoutCopy(SeatLayoutGateway.Outcome.UNAVAILABLE, Map.of()));
@@ -488,7 +488,7 @@ class EventSeriesPostgresIT extends PostgresIntegrationTestBase {
 
     @Test
     void aSeriesNeverPublished_hasNoPublicDates() {
-        EventSeriesResponseDTO draft = seriesService.create(organizer, "ZW", everyDay(3));
+        EventSeriesResponseDTO draft = seriesService.create(organizer, everyDay(3));
 
         assertThatThrownBy(() -> datesService.month(draft.getSeriesId(), null))
                 .isInstanceOf(com.innbucks.eventservice.exception.NotFoundException.class)
