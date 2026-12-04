@@ -132,7 +132,7 @@ class EventServiceTest {
                 any(), any(), any(), any())).thenReturn(false);
         when(repo.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        service.createEvent(TENANT_9, "Zimbabwe", req);
+        service.createEvent(TENANT_9, req);
 
         ArgumentCaptor<Event> saved = ArgumentCaptor.forClass(Event.class);
         verify(repo).save(saved.capture());
@@ -145,9 +145,12 @@ class EventServiceTest {
     }
 
     @Test
-    void createEvent_rejectsWhenCountryMissingFromToken() {
+    void createEvent_stampsTheCellsCountry_whateverTheOrganizersAccountHolds() {
+        // TIC-153: an account created as shop staff or in the Super app has no
+        // country, and used to be refused ("missing country information"). An
+        // event is in the cell's country, so a KE cell stamps Kenya.
         EventRepository repo = mock(EventRepository.class);
-        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"), mock(EventMapper.class), mock(SeatCategoryGateway.class), mock(BookingGateway.class), mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
+        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("KE"), mock(EventMapper.class), mock(SeatCategoryGateway.class), mock(BookingGateway.class), mock(OrganizerGateway.class), mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
 
         CreateEventRequestDTO req = new CreateEventRequestDTO();
         req.setTitle("Concert"); req.setVenue("Venue");
@@ -155,11 +158,13 @@ class EventServiceTest {
         req.setStartDateTime(LocalDateTime.now(ZoneOffset.UTC).plusDays(10));
         req.setEndDateTime(LocalDateTime.now(ZoneOffset.UTC).plusDays(10).plusHours(2));
         req.setTotalCapacity(100);
+        when(repo.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.createEvent(TENANT_1, "  ", req));
-        assertTrue(ex.getMessage().toLowerCase().contains("country"));
-        verify(repo, never()).save(any());
+        service.createEvent(TENANT_1, req);
+
+        ArgumentCaptor<Event> saved = ArgumentCaptor.forClass(Event.class);
+        verify(repo).save(saved.capture());
+        assertEquals("Kenya", saved.getValue().getCountry());
     }
 
     @Test
@@ -187,7 +192,7 @@ class EventServiceTest {
                 TENANT_1, "Concert", "Harare Gardens", whenUtc)).thenReturn(true);
 
         RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.createEvent(TENANT_1, "Zimbabwe", req));
+                () -> service.createEvent(TENANT_1, req));
         assertTrue(ex.getMessage().toLowerCase().contains("already exists"));
         verify(repo, never()).save(any());
     }
@@ -413,7 +418,7 @@ class EventServiceTest {
         req.setEndDateTime(LocalDateTime.of(2026, 9, 13, 11, 0));
         req.setTotalCapacity(500);
 
-        service.createEvent(TENANT_1, "Zimbabwe", req);
+        service.createEvent(TENANT_1, req);
 
         ArgumentCaptor<Event> saved = ArgumentCaptor.forClass(Event.class);
         verify(repo).save(saved.capture());

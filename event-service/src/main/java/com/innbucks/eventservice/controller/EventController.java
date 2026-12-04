@@ -2,7 +2,6 @@ package com.innbucks.eventservice.controller;
 
 import com.innbucks.eventservice.dto.*;
 import com.innbucks.eventservice.entity.EventCategory;
-import com.innbucks.eventservice.security.JwtFilter;
 import com.innbucks.eventservice.service.EventService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -1146,7 +1145,6 @@ public class EventController {
     public ResponseEntity<ApiResult<EventResponseDTO>> createEvent(
             @Valid @RequestPart("event") CreateEventRequestDTO request,
             @RequestPart(value = "eventBanner", required = false) MultipartFile eventBanner,
-            @RequestAttribute(name = JwtFilter.COUNTRY_ATTRIBUTE, required = false) String country,
             Authentication authentication
     ) {
         // For an EVENT_ORGANIZER, organizerUuid equals their own userUuid —
@@ -1164,10 +1162,10 @@ public class EventController {
                     request.getTitle());
             throw new com.innbucks.eventservice.exception.BadRequestException(STAFF_CANNOT_CREATE_EVENT);
         }
-        log.info("Creating event tenantUserUuid={} country={} title={} venue={} hasBanner={}",
-                tenantUserUuid, country, request.getTitle(), request.getVenue(),
+        log.info("Creating event tenantUserUuid={} title={} venue={} hasBanner={}",
+                tenantUserUuid, request.getTitle(), request.getVenue(),
                 eventBanner != null && !eventBanner.isEmpty());
-        EventResponseDTO created = eventService.createEvent(tenantUserUuid, country, request, eventBanner);
+        EventResponseDTO created = eventService.createEvent(tenantUserUuid, request, eventBanner);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResult.created("Event created successfully", created));
     }

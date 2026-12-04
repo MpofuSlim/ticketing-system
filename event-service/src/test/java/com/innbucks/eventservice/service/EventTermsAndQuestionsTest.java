@@ -95,7 +95,7 @@ class EventTermsAndQuestionsTest {
         CreateEventRequestDTO req = createRequest();
         req.setTermsText("1. No refunds.\n2. Bring ID.");
 
-        EventResponseDTO created = service.createEvent(ORGANIZER, "Zimbabwe", req);
+        EventResponseDTO created = service.createEvent(ORGANIZER, req);
 
         ArgumentCaptor<EventTermsVersion> version = ArgumentCaptor.forClass(EventTermsVersion.class);
         verify(termsRepo).save(version.capture());
@@ -108,7 +108,7 @@ class EventTermsAndQuestionsTest {
 
     @Test
     void create_withoutTerms_storesNone() {
-        EventResponseDTO created = service.createEvent(ORGANIZER, "Zimbabwe", createRequest());
+        EventResponseDTO created = service.createEvent(ORGANIZER, createRequest());
 
         verify(termsRepo, never()).save(any());
         assertNull(created.getTermsVersion());

@@ -78,7 +78,7 @@ class EventSalesStartTest {
         CreateEventRequestDTO req = createRequest();
         req.setSalesStartDateTime(LocalDateTime.of(2099, 11, 14, 10, 0));
 
-        EventResponseDTO dto = service.createEvent(ORGANIZER, "Zimbabwe", req);
+        EventResponseDTO dto = service.createEvent(ORGANIZER, req);
 
         ArgumentCaptor<Event> saved = ArgumentCaptor.forClass(Event.class);
         verify(repo).save(saved.capture());
@@ -92,7 +92,7 @@ class EventSalesStartTest {
     void create_withoutASalesTime_storesNone() {
         when(repo.save(any(Event.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        service.createEvent(ORGANIZER, "Zimbabwe", createRequest());
+        service.createEvent(ORGANIZER, createRequest());
 
         ArgumentCaptor<Event> saved = ArgumentCaptor.forClass(Event.class);
         verify(repo).save(saved.capture());
@@ -104,12 +104,12 @@ class EventSalesStartTest {
         CreateEventRequestDTO atEnd = createRequest();
         atEnd.setSalesStartDateTime(atEnd.getEndDateTime());
         BadRequestException refused = assertThrows(BadRequestException.class,
-                () -> service.createEvent(ORGANIZER, "Zimbabwe", atEnd));
+                () -> service.createEvent(ORGANIZER, atEnd));
         assertEquals("Ticket sales must open before the event ends.", refused.getMessage());
 
         CreateEventRequestDTO after = createRequest();
         after.setSalesStartDateTime(after.getEndDateTime().plusMinutes(1));
-        assertThrows(BadRequestException.class, () -> service.createEvent(ORGANIZER, "Zimbabwe", after));
+        assertThrows(BadRequestException.class, () -> service.createEvent(ORGANIZER, after));
 
         verify(repo, never()).save(any());
     }
@@ -120,7 +120,7 @@ class EventSalesStartTest {
         CreateEventRequestDTO req = createRequest();
         req.setSalesStartDateTime(req.getStartDateTime().plusHours(1));
 
-        assertDoesNotThrow(() -> service.createEvent(ORGANIZER, "Zimbabwe", req));
+        assertDoesNotThrow(() -> service.createEvent(ORGANIZER, req));
     }
 
     // ---- update -------------------------------------------------------------

@@ -11,7 +11,6 @@ import com.innbucks.eventservice.dto.series.SeriesChangeDTO;
 import com.innbucks.eventservice.dto.series.SeriesScheduleRequestDTO;
 import com.innbucks.eventservice.entity.EventSeries;
 import com.innbucks.eventservice.security.AuthenticatedCaller;
-import com.innbucks.eventservice.security.JwtFilter;
 import com.innbucks.eventservice.service.EventSeriesService;
 import com.innbucks.eventservice.service.SeriesEditService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -40,7 +39,6 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -146,10 +144,9 @@ public class EventSeriesController {
     })
     public ResponseEntity<ApiResult<EventSeriesResponseDTO>> create(
             @Valid @RequestBody CreateSeriesRequestDTO request,
-            @RequestAttribute(name = JwtFilter.COUNTRY_ATTRIBUTE, required = false) String country,
             Authentication authentication) {
         UUID organizerUuid = AuthenticatedCaller.organizerUuid(authentication);
-        EventSeriesResponseDTO created = seriesService.create(organizerUuid, country, request);
+        EventSeriesResponseDTO created = seriesService.create(organizerUuid, request);
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResult.created("Series created", created));
     }
 

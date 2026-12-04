@@ -720,17 +720,17 @@ public class EventService {
         return counts == null ? java.util.Collections.emptyMap() : counts;
     }
 
-    public EventResponseDTO createEvent(UUID tenantUserUuid, String country, CreateEventRequestDTO request) {
-        return createEvent(tenantUserUuid, country, request, null);
+    public EventResponseDTO createEvent(UUID tenantUserUuid, CreateEventRequestDTO request) {
+        return createEvent(tenantUserUuid, request, null);
     }
 
     @Transactional
-    public EventResponseDTO createEvent(UUID tenantUserUuid, String country,
+    public EventResponseDTO createEvent(UUID tenantUserUuid,
                                         CreateEventRequestDTO request, MultipartFile eventBanner) {
-        log.info("Creating event tenantUserUuid={} country={} title={} venue={} startDateTime={} capacity={} hasBanner={}",
-                tenantUserUuid, country, request.getTitle(), request.getVenue(), request.getStartDateTime(),
+        log.info("Creating event tenantUserUuid={} title={} venue={} startDateTime={} capacity={} hasBanner={}",
+                tenantUserUuid, request.getTitle(), request.getVenue(), request.getStartDateTime(),
                 request.getTotalCapacity(), eventBanner != null && !eventBanner.isEmpty());
-        Inserted inserted = insertEvent(tenantUserUuid, country, request, eventBanner);
+        Inserted inserted = insertEvent(tenantUserUuid, request, eventBanner);
         Event saved = inserted.event();
         EventResponseDTO created = toDtoWithAvailability(saved, fetchActiveCounts(saved.getEventId()));
         if (created != null) {
@@ -747,14 +747,14 @@ public class EventService {
      * marks it a template.
      */
     @Transactional
-    public Event createSeriesTemplate(UUID tenantUserUuid, String country, CreateEventRequestDTO request) {
-        return insertEvent(tenantUserUuid, country, request, null).event();
+    public Event createSeriesTemplate(UUID tenantUserUuid, CreateEventRequestDTO request) {
+        return insertEvent(tenantUserUuid, request, null).event();
     }
 
     /** A new event row and its terms text (null when none). */
     private record Inserted(Event event, String terms) {}
 
-    private Inserted insertEvent(UUID tenantUserUuid, String country,
+    private Inserted insertEvent(UUID tenantUserUuid,
                                  CreateEventRequestDTO request, MultipartFile eventBanner) {
         if (tenantUserUuid == null) {
             // Defence in depth — the controller resolves this from the JWT and
@@ -764,13 +764,11 @@ public class EventService {
             throw new BadRequestException("Your session is missing organizer information. Please sign in again.");
         }
 
-        // Country is stamped from the organizer's JWT, never the request body.
-        // A token minted before country was captured won't carry the claim;
-        // reject rather than persist an event with no country.
-        if (country == null || country.isBlank()) {
-            log.warn("Event create rejected, missing country claim on token tenantUserUuid={}", tenantUserUuid);
-            throw new BadRequestException("Your session is missing country information. Please sign in again.");
-        }
+        // An event is in the country of the cell that sells it (TIC-153), never
+        // the organizer's profile: that is free text ("ZW", "zimbabwe ") and is
+        // missing on accounts created as shop staff or in the Super app, which
+        // used to make event create refuse them ("missing country information").
+        String country = marketTimeZone.countryName();
 
         // Market-local -> UTC, once, before anything reads these. The organizer
         // types the time the event starts where it happens ("07:00" for a 7am

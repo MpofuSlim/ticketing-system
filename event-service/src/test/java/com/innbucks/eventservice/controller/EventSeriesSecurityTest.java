@@ -226,9 +226,9 @@ class EventSeriesSecurityTest {
     }
 
     @Test
-    void anOrganizer_creates_withTheOrganizerAndCountryFromTheToken() throws Exception {
+    void anOrganizer_creates_withTheOrganizerFromTheToken() throws Exception {
         UUID organizer = UUID.randomUUID();
-        when(seriesService.create(eq(organizer), eq("ZW"), any(CreateSeriesRequestDTO.class)))
+        when(seriesService.create(eq(organizer), any(CreateSeriesRequestDTO.class)))
                 .thenReturn(series(EventSeries.Status.DRAFT, ReviewStatus.DRAFT));
 
         mvc.perform(post("/events/series").header("Authorization", bearer("EVENT_ORGANIZER", organizer))
@@ -238,7 +238,7 @@ class EventSeriesSecurityTest {
                 .andExpect(jsonPath("$.data.seriesId").value(SERIES.toString()));
 
         ArgumentCaptor<CreateSeriesRequestDTO> request = ArgumentCaptor.forClass(CreateSeriesRequestDTO.class);
-        verify(seriesService).create(eq(organizer), eq("ZW"), request.capture());
+        verify(seriesService).create(eq(organizer), request.capture());
         assertThat(request.getValue().getStartTimes()).containsExactly("19:00");
     }
 

@@ -142,11 +142,8 @@ class EventControllerTest {
         // Auth post-processor stands in for JwtFilter: it sets the principal,
         // EVENT_ORGANIZER role, and (crucially) the organizerUuid on the auth
         // details map so the controller can resolve the owning tenantUserUuid.
-        // jwtCountry is the request attribute the controller reads in place of
-        // the JWT country claim under @WithMockUser-style auth.
         mockMvc.perform(multipart("/events").file(eventPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.code", is("201 CREATED")))
                 .andExpect(jsonPath("$.data.tenantUserUuid", is(ORGANIZER_99.toString())))
@@ -168,8 +165,7 @@ class EventControllerTest {
         // SUPER_ADMIN passes @PreAuthorize but its token carries no organizerUuid:
         // there is nobody to own the event. It used to be told to sign in again.
         mockMvc.perform(multipart("/events").file(eventPart)
-                        .with(jwtAuth("ops@innbucks.co.zw", null, "SUPER_ADMIN"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("ops@innbucks.co.zw", null, "SUPER_ADMIN")))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().json(EventController.EXAMPLE_STAFF_CANNOT_CREATE_EVENT,
                         org.springframework.test.json.JsonCompareMode.STRICT));
@@ -185,8 +181,7 @@ class EventControllerTest {
         // An organizer's token always carries the claim; one without it is a broken
         // session, and signing in again is the right advice for that.
         mockMvc.perform(multipart("/events").file(eventPart)
-                        .with(jwtAuth("tenant-99", null, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", null, "EVENT_ORGANIZER")))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().json(EventController.EXAMPLE_SESSION_MISSING_ORGANIZER,
                         org.springframework.test.json.JsonCompareMode.STRICT));
@@ -194,16 +189,18 @@ class EventControllerTest {
     }
 
     @Test
-    void createEvent_withoutCountryClaim_isRejected() throws Exception {
+    void createEvent_withNoCountryOnTheSession_isCreated_inTheCellsCountry() throws Exception {
+        // TIC-153: an organizer whose account has no country (created as shop
+        // staff or in the Super app) used to get 400 "missing country
+        // information". The event takes the cell's country instead.
         MockMultipartFile eventPart = new MockMultipartFile(
                 "event", "event.json", MediaType.APPLICATION_JSON_VALUE,
                 objectMapper.writeValueAsBytes(sampleRequest("No Country Concert", EventCategory.SPORT)));
 
-        // No jwtCountry attribute → controller has no country to stamp → 400.
         mockMvc.perform(multipart("/events").file(eventPart)
                         .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message", containsStringIgnoringCase("country")));
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.country", is("Zimbabwe")));
     }
 
     @Test
@@ -221,8 +218,7 @@ class EventControllerTest {
                 "eventBanner", "banner.png", MediaType.IMAGE_PNG_VALUE, pngBytes);
 
         String body = mockMvc.perform(multipart("/events").file(eventPart).file(bannerPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isCreated())
                 // Versioned already on the CREATE response: @PrePersist fires on
                 // persist() itself, so createdAt is populated before the mapper
@@ -261,8 +257,7 @@ class EventControllerTest {
                 "eventBanner", "banner.gif", "image/gif", gifBytes);
 
         mockMvc.perform(multipart("/events").file(eventPart).file(bannerPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("JPG, PNG, or WEBP")));
     }
@@ -281,8 +276,7 @@ class EventControllerTest {
                 "eventBanner", "banner.png", MediaType.IMAGE_PNG_VALUE, gifBytes);
 
         mockMvc.perform(multipart("/events").file(eventPart).file(bannerPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("valid image file")));
     }
@@ -766,8 +760,7 @@ class EventControllerTest {
                 MediaType.APPLICATION_JSON_VALUE, eventJson(",\"salesStartDateTime\":\"2030-04-01T10:00:00\""));
 
         String body = mockMvc.perform(multipart("/events").file(eventPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.salesStartDateTime", is("2030-04-01T10:00:00+02:00")))
                 .andExpect(jsonPath("$.data.salesStatus", is("NOT_PUBLISHED")))
@@ -784,8 +777,7 @@ class EventControllerTest {
                 MediaType.APPLICATION_JSON_VALUE, eventJson(",\"salesStartDateTime\":\"2030-04-18T23:00:00\""));
 
         mockMvc.perform(multipart("/events").file(eventPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", is("Ticket sales must open before the event ends.")));
     }
@@ -796,8 +788,7 @@ class EventControllerTest {
                 MediaType.APPLICATION_JSON_VALUE, eventJson(",\"salesStartDateTime\":\"2030-04-01\""));
 
         mockMvc.perform(multipart("/events").file(eventPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code", is("400 BAD_REQUEST")))
                 .andExpect(jsonPath("$.message",
@@ -888,8 +879,7 @@ class EventControllerTest {
                 eventJson(",\"termsText\":\"1. <b>No</b> refunds.\\n2. Bring ID.\""));
 
         String body = mockMvc.perform(multipart("/events").file(eventPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.termsVersion", is(1)))
                 .andExpect(jsonPath("$.data.termsText", is("1. No refunds.\n2. Bring ID.")))
@@ -1542,8 +1532,7 @@ class EventControllerTest {
                 MediaType.APPLICATION_JSON_VALUE, eventJson(",\"salesEndDateTime\":\"2030-04-18T23:30:00\""));
 
         mockMvc.perform(multipart("/events").file(eventPart)
-                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER"))
-                        .requestAttr("jwtCountry", "Zimbabwe"))
+                        .with(jwtAuth("tenant-99", ORGANIZER_99, "EVENT_ORGANIZER")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", is("Ticket sales must close by the time the event ends.")));
     }

@@ -4311,6 +4311,28 @@ UTC via `MarketTimeZone` before anything reads them; responses stay UTC with the
   need a one-off shift per cell, which is a deliberate data decision — see the
   PR for the query.
 
+## An event's country is the cell's, never the organizer's (TIC-153)
+
+**Every new event is stamped with the cell's own country name
+(`MarketTimeZone.countryName()`: "Zimbabwe" on the ZW cell), never the
+organizer's token `country` claim.** Found on staging 2026-12-04: an account
+created as shop staff (`ShopStaffService`) holds no `users.country`, and once it
+was given EVENT_ORGANIZER every event create was refused "Your session is
+missing country information. Please sign in again.", which signing in again
+could not fix. Super app customers, sales agents and gate scanners are created
+the same way. The claim is also free text ("ZW", "zimbabwe "), and the public
+country filter is an exact match.
+
+- `MarketTimeZone.NAMES` has the same keys as `ZONES` and fails the boot on a
+  market without a name. Never change ZW's spelling: every stored event and the
+  public `?country=` filter use "Zimbabwe".
+- Event and series create no longer read the claim at all (the `jwtCountry`
+  request attribute is gone). Existing events keep the country they were
+  stored with.
+- Pinned by `EventServiceTest.createEvent_stampsTheCellsCountry_whateverTheOrganizersAccountHolds`,
+  `EventControllerTest.createEvent_withNoCountryOnTheSession_isCreated_inTheCellsCountry`
+  and `MarketTimeZoneTest.theCellsCountryName_isTheSpellingEventsCarry`.
+
 ## Events go through review behind a switch (event-service V17)
 
 **`EVENTS_REVIEW_REQUIRED` (default `true` since 2026-11-30) decides whether

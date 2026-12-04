@@ -108,7 +108,7 @@ class EventSalesEndTest {
         CreateEventRequestDTO req = createRequest();
         req.setSalesEndDateTime(LocalDateTime.of(2099, 12, 5, 16, 0));
 
-        EventResponseDTO dto = service.createEvent(ORGANIZER, "Zimbabwe", req);
+        EventResponseDTO dto = service.createEvent(ORGANIZER, req);
 
         ArgumentCaptor<Event> saved = ArgumentCaptor.forClass(Event.class);
         verify(repo).save(saved.capture());
@@ -126,7 +126,7 @@ class EventSalesEndTest {
 
     @Test
     void create_withNoSalesWindow_recordsNothing() {
-        service.createEvent(ORGANIZER, "Zimbabwe", createRequest());
+        service.createEvent(ORGANIZER, createRequest());
 
         ArgumentCaptor<Event> saved = ArgumentCaptor.forClass(Event.class);
         verify(repo).save(saved.capture());
@@ -138,11 +138,11 @@ class EventSalesEndTest {
     void create_acceptsASalesEndAtTheEventEnd_orAfterTheStart() {
         CreateEventRequestDTO atEnd = createRequest();
         atEnd.setSalesEndDateTime(atEnd.getEndDateTime());
-        assertDoesNotThrow(() -> service.createEvent(ORGANIZER, "Zimbabwe", atEnd));
+        assertDoesNotThrow(() -> service.createEvent(ORGANIZER, atEnd));
 
         CreateEventRequestDTO duringTheEvent = createRequest();
         duringTheEvent.setSalesEndDateTime(duringTheEvent.getStartDateTime().plusHours(1));
-        assertDoesNotThrow(() -> service.createEvent(ORGANIZER, "Zimbabwe", duringTheEvent));
+        assertDoesNotThrow(() -> service.createEvent(ORGANIZER, duringTheEvent));
     }
 
     @Test
@@ -151,7 +151,7 @@ class EventSalesEndTest {
         req.setSalesEndDateTime(req.getEndDateTime().plusMinutes(1));
 
         BadRequestException refused = assertThrows(BadRequestException.class,
-                () -> service.createEvent(ORGANIZER, "Zimbabwe", req));
+                () -> service.createEvent(ORGANIZER, req));
         assertEquals("Ticket sales must close by the time the event ends.", refused.getMessage());
         verify(repo, never()).save(any());
         verify(changes, never()).save(any());
@@ -163,13 +163,13 @@ class EventSalesEndTest {
         same.setSalesStartDateTime(LocalDateTime.of(2099, 12, 1, 9, 0));
         same.setSalesEndDateTime(LocalDateTime.of(2099, 12, 1, 9, 0));
         BadRequestException refused = assertThrows(BadRequestException.class,
-                () -> service.createEvent(ORGANIZER, "Zimbabwe", same));
+                () -> service.createEvent(ORGANIZER, same));
         assertEquals("Ticket sales must close after they open.", refused.getMessage());
 
         CreateEventRequestDTO before = createRequest();
         before.setSalesStartDateTime(LocalDateTime.of(2099, 12, 1, 9, 0));
         before.setSalesEndDateTime(LocalDateTime.of(2099, 11, 30, 9, 0));
-        assertThrows(BadRequestException.class, () -> service.createEvent(ORGANIZER, "Zimbabwe", before));
+        assertThrows(BadRequestException.class, () -> service.createEvent(ORGANIZER, before));
 
         verify(repo, never()).save(any());
     }

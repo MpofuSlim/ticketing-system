@@ -2,7 +2,7 @@ package com.innbucks.eventservice.exception;
 
 /**
  * Client supplied a request the server can't process at the business-rule
- * layer — missing country claim, non-positive count on an internal
+ * layer — non-positive count on an internal
  * availability call, end-before-start date pair, oversized / wrong-MIME
  * banner upload, etc. Maps to HTTP 400.
  *
