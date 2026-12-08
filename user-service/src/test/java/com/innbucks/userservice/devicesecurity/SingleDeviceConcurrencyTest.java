@@ -824,7 +824,7 @@ class SingleDeviceConcurrencyTest {
     }
 
     private MockHttpServletRequestBuilder broker(MockHttpServletRequestBuilder b, String install) {
-        b.header("x-api-key", BROKER_KEY).header("X-Forwarded-For", ip).contentType(MediaType.APPLICATION_JSON);
+        b.header("x-api-key", BROKER_KEY).header("X-Real-IP", ip).contentType(MediaType.APPLICATION_JSON);
         if (install != null) b.header("x-device-id", install);
         return b;
     }

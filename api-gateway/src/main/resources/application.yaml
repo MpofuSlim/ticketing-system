@@ -1294,6 +1294,16 @@ innbucks:
       max-buckets: ${RATE_LIMIT_FALLBACK_MAX_BUCKETS:50000}
       bucket-idle-minutes: ${RATE_LIMIT_FALLBACK_BUCKET_IDLE_MINUTES:10}
 
+# FC-86: the largest JSON / URL-encoded body the gateway passes on
+# (JsonBodySizeLimitWebFilter); bigger is a 413 in the standard envelope.
+# Uploads (multipart, images, CSV) are never checked here: each service bounds
+# its own. Seating layout writes and seating plans get the larger limit
+# (event-service caps a layout at 5 MB itself).
+gateway:
+  request-size:
+    json-max: ${GATEWAY_JSON_BODY_MAX:2MB}
+    seating-max: ${GATEWAY_SEATING_BODY_MAX:6MB}
+
 security:
   headers:
     frame-options: ${SECURITY_HEADERS_FRAME_OPTIONS:DENY}
@@ -1306,15 +1316,13 @@ security:
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful
-  # The public edge (Cloudflare/nginx on dtx.innbucks.co.zw) now mounts this
-  # system under a path prefix (/foundry) shared with other systems on the
-  # domain, stripping the prefix before proxying and declaring it via
-  # X-Forwarded-Prefix (plus the standard X-Forwarded-Proto/Host). `framework`
-  # makes WebFlux honor those headers when constructing URIs, so anything that
-  # builds an absolute or root-relative URL (springdoc/Swagger links, redirect
-  # Locations) reflects the public https://.../foundry/... form instead of the
-  # stripped internal one. No effect on route matching, and a no-op when the
-  # headers are absent (local dev, direct calls).
+  # `framework` makes WebFlux honor nginx's X-Forwarded-Proto (and Host) when
+  # constructing URIs (redirect Locations, springdoc links). The public prefix
+  # (/foundry) is PUBLIC_API_PREFIX, plain config, never X-Forwarded-Prefix.
+  # FC-86: EdgeForwardedHeadersConfig replaces the transformer with one that
+  # first drops Forwarded and X-Forwarded-Prefix/-Host/-Port/-Ssl, which nginx
+  # never sets: a caller's X-Forwarded-Prefix moved requests past the Swagger
+  # Basic gate onto the /*-service/v3/api-docs routes.
   # It ALSO rewrites the request's remote address from the left-most
   # X-Forwarded-For entry (the caller's choice: Cloudflare appends) and strips
   # that header, so neither may ever key a rate limit. The client IP comes from

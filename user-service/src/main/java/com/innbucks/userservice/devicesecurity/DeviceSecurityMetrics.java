@@ -16,6 +16,12 @@ public class DeviceSecurityMetrics {
 
     public DeviceSecurityMetrics(MeterRegistry registry) {
         this.registry = registry;
+        for (String outcome : new String[] {"recorded", "suppressed", "failed"}) {
+            Counter.builder("device_security.partner_key_audit")
+                    .description("Partner-key refusals by whether they were written to the audit chain")
+                    .tag("outcome", outcome)
+                    .register(registry);
+        }
     }
 
     public void decision(Decision returned, Decision evaluated, SignInPurpose purpose, SignInContext context) {
@@ -69,6 +75,18 @@ public class DeviceSecurityMetrics {
                 .description("Calls to broker/USSD endpoints with a missing or wrong x-api-key")
                 .tag("partner", partner)
                 .tag("reason", reason)
+                .register(registry).increment();
+    }
+
+    /**
+     * FC-86: whether a partner-key refusal reached the audit chain
+     * ({@code recorded}), was left off it by the per-address / per-window
+     * throttle ({@code suppressed}), or failed to write ({@code failed}).
+     */
+    public void partnerKeyAudit(String outcome) {
+        Counter.builder("device_security.partner_key_audit")
+                .description("Partner-key refusals by whether they were written to the audit chain")
+                .tag("outcome", outcome)
                 .register(registry).increment();
     }
 

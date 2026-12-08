@@ -42,6 +42,19 @@ public class DeviceSecurityProperties {
     /** Shared key the *569# USSD service presents as {@code x-api-key}. */
     private String ussdApiKey = "";
 
+    /**
+     * FC-86: a refused partner key is written to the audit chain at most once per
+     * caller address (X-Real-IP, IPv6 by its /64) per this window. Every refusal
+     * is still counted on {@code device_security.partner_key_failures}.
+     */
+    private Duration partnerKeyAuditWindow = Duration.ofMinutes(10);
+
+    /**
+     * FC-86: and at most this many refusals per window in all, whatever the
+     * addresses, so a caller rotating addresses cannot flood the chain either.
+     */
+    private int partnerKeyAuditMaxPerWindow = 100;
+
     /** Call-center number quoted in support-only messages. Blank = "InnBucks support". */
     private String supportPhone = "";
 

@@ -828,14 +828,10 @@ public class AdminStaffController {
         return new AuditContext(clientIp(request), request.getHeader("User-Agent"));
     }
 
-    /** Leftmost {@code X-Forwarded-For} entry behind the gateway, else the remote address. */
+    /** The caller's address for the audit row: nginx's {@code X-Real-IP} ({@code ClientAddress.forAudit}). */
     private static String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            int comma = forwarded.indexOf(',');
-            String first = (comma < 0 ? forwarded : forwarded.substring(0, comma)).trim();
-            if (!first.isEmpty()) return first;
-        }
-        return request.getRemoteAddr();
+        // FC-86: nginx's X-Real-IP as a literal (ClientAddress), never X-Forwarded-For,
+        // which the gateway strips: every caller used to be recorded as the gateway pod.
+        return com.innbucks.userservice.security.ClientAddress.forAudit(request);
     }
 }

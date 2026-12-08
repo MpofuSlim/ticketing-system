@@ -89,7 +89,7 @@ public abstract class SupportItSupport extends StaffItSupport {
     protected ResultActions search(String bearer, String q) throws Exception {
         return mockMvc.perform(post("/admin/support/customers/search")
                 .header("Authorization", bearer)
-                .header("X-Forwarded-For", "41.221.147.12")
+                .header("X-Real-IP", "41.221.147.12")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(Map.of("q", q))));
     }

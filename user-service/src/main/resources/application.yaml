@@ -169,6 +169,11 @@ device-security:
   # one the *569# USSD service presents. Distinct values: openssl rand -base64 48
   broker-api-key: ${DEVICE_SECURITY_BROKER_API_KEY:}
   ussd-api-key: ${DEVICE_SECURITY_USSD_API_KEY:}
+  # A refused x-api-key is audited at most once per caller address per window,
+  # and at most N times per window in all (FC-86): the endpoints are public, and
+  # every audit row is permanent. Every refusal is counted on the metric.
+  partner-key-audit-window: ${DEVICE_SECURITY_PARTNER_KEY_AUDIT_WINDOW:PT10M}
+  partner-key-audit-max-per-window: ${DEVICE_SECURITY_PARTNER_KEY_AUDIT_MAX:100}
   # Quoted in support-only messages ("call InnBucks support on ..."). Blank = no number.
   support-phone: ${DEVICE_SECURITY_SUPPORT_PHONE:}
   staging:

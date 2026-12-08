@@ -88,7 +88,7 @@ class OrganizationAddMemberRefusesStaffTest {
         User owner = h.account("farai@innbucks.co.zw", "PRODUCT_OFFICER");
         Organization org = h.organizationOf(owner, OrganizationMember.Role.OWNER);
         h.mvc.perform(post("/admin/organizations/{id}/suspend", org.getId()).principal(as(OWNER))
-                        .header("X-Forwarded-For", "41.79.10.22, 10.0.0.5")
+                        .header("X-Real-IP", "41.79.10.22").header("X-Forwarded-For", "6.6.6.6, 10.0.0.5")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"note\":\"Created by mistake through the console (OPS-1187).\"}"))
                 .andExpect(status().isOk())
@@ -100,7 +100,7 @@ class OrganizationAddMemberRefusesStaffTest {
         assertThat(h.eligibility.hasActiveOrganization(owner)).isFalse();
         // ...so the legacy account is now adoptable.
         assertThat(h.eligibility.adoptionBlocker(owner)).isEmpty();
-        // The audit row records the CLIENT's address (leftmost X-Forwarded-For), not the gateway pod's.
+        // The audit row records the CLIENT's address (nginx's X-Real-IP, FC-86), never a caller's X-Forwarded-For.
         verify(h.audit).recordRequired(eq(AuditEventType.ORGANIZATION_SUSPENDED), eq(OWNER), any(),
                 eq(org.getId().toString()), eq("ORGANIZATION"), any(),
                 argThat(c -> "41.79.10.22".equals(c.ipAddress())));

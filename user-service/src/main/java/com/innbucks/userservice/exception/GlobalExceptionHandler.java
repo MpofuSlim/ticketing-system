@@ -57,7 +57,8 @@ public class GlobalExceptionHandler {
                         "access_denied",
                         java.util.Map.of("method", request.getMethod(), "path", request.getRequestURI()),
                         new com.innbucks.userservice.service.AuditContext(
-                                request.getRemoteAddr(), request.getHeader("User-Agent")));
+                                com.innbucks.userservice.security.ClientAddress.forAudit(request),
+                                request.getHeader("User-Agent")));
             }
         } catch (RuntimeException ignored) {
             // observability must never alter the security response

@@ -435,11 +435,14 @@ public class ShopStaffService {
      * here — they use {@code POST /admin/users/{id}/reset-temp-password} which
      * handles every user type uniformly.
      *
-     * <p>Sets {@code mustChangePassword=true}; does NOT bump {@code tokenVersion}
-     * — matching the SUPER_ADMIN reset path. If you need to terminate
-     * outstanding sessions too, deactivate the user first via a future disable
-     * endpoint. Best-effort delivery: the password rotation commits even if
-     * email and SMS both fail (re-run the reset to retry notification).
+     * <p>Sets {@code mustChangePassword=true} and ends every session the account
+     * holds (FC-86, {@link AccountSessionRevoker#signOutEverywhere}): a reset
+     * used to leave the old password's sessions alive, so a dismissed cashier
+     * kept signing in on the till while the new password went out. A switched-off
+     * account (see {@link #deactivate}) is refused {@code 409}: its password
+     * would go to the person it was switched off to stop. Best-effort delivery:
+     * the password rotation commits even if email and SMS both fail (re-run the
+     * reset to retry notification).
      */
     @Transactional
     public UserResponseDTO resetTemporaryPassword(UUID userUuid) {
@@ -451,10 +454,17 @@ public class ShopStaffService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Staff member not found");
         }
 
+        if (!target.isActive()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This staff member is switched off. Switch them back on before resetting their password.");
+        }
+
         String tempPassword = TemporaryPasswordGenerator.generate();
         target.setPassword(passwordEncoder.encode(tempPassword));
         target.setMustChangePassword(true);
         userRepository.save(target);
+        requireLifecycle();
+        accountSessionRevoker.signOutEverywhere(target, "shop_staff_password_reset");
         log.info("Reset shop-staff temp password targetUserUuid={} targetRole={} by={}",
                 target.getUserUuid(),
                 target.hasRole(User.Role.SHOP_ADMIN) ? "SHOP_ADMIN" : "SHOP_USER",
@@ -466,6 +476,103 @@ public class ShopStaffService {
                 target.getId(), target.getFirstName(), target.getEmail(), target.getPhoneNumber(),
                 tempPassword, CredentialDeliveryRequested.Reason.RESET));
         return UserResponseDTO.from(target);
+    }
+
+    /**
+     * Switches a shop-staff member off and ends every session they hold, at once
+     * (FC-86): the merchant's answer to a dismissed cashier. Same scope as the
+     * password reset ({@link #callerMayManageTarget}), plus SUPER_ADMIN. In one
+     * transaction: lock the account row, check, {@code active = false} and a
+     * {@code token_version} bump in one statement, every refresh family revoked,
+     * device trust and live reset codes cleared
+     * ({@link AccountSessionRevoker#revokeAll}), then the REQUIRED audit
+     * {@code SHOP_STAFF_DEACTIVATED} as the last statement (503
+     * {@code audit_unavailable} rolls it all back). Already off: answered as it
+     * is, nothing written.
+     */
+    @Transactional
+    public UserResponseDTO deactivate(UUID userUuid, AuditContext auditContext) {
+        User caller = requireCaller();
+        User target = lockManageableTarget(caller, userUuid);
+        if (!target.isActive()) {
+            return UserResponseDTO.from(target);
+        }
+        requireLifecycle();
+        AccountSessionRevoker.Revocation revocation =
+                accountSessionRevoker.revokeAll(target, "shop_staff_deactivated");
+        userRepository.save(target);
+        userRepository.flush();
+        log.info("Shop staff switched off targetUserUuid={} by={}", target.getUserUuid(), caller.getEmail());
+        auditLifecycle(AuditEventType.SHOP_STAFF_DEACTIVATED, caller, target, revocation, auditContext);
+        return UserResponseDTO.from(target);
+    }
+
+    /**
+     * Switches a shop-staff member back on (FC-86). Sweeps the account first
+     * ({@link AccountSessionRevoker#sweepOnReactivation}: bump, refresh families,
+     * device trust, reset codes), so nothing from before the dismissal comes
+     * back. The password is NOT changed: to hand out a new one, reset it after.
+     * REQUIRED audit {@code SHOP_STAFF_REACTIVATED}. Already on: answered as it
+     * is, nothing written.
+     */
+    @Transactional
+    public UserResponseDTO reactivate(UUID userUuid, AuditContext auditContext) {
+        User caller = requireCaller();
+        User target = lockManageableTarget(caller, userUuid);
+        if (target.isActive()) {
+            return UserResponseDTO.from(target);
+        }
+        requireLifecycle();
+        AccountSessionRevoker.Revocation revocation = accountSessionRevoker.sweepOnReactivation(target);
+        target.setActive(true);
+        userRepository.save(target);
+        userRepository.flush();
+        log.info("Shop staff switched back on targetUserUuid={} by={}", target.getUserUuid(), caller.getEmail());
+        auditLifecycle(AuditEventType.SHOP_STAFF_REACTIVATED, caller, target, revocation, auditContext);
+        return UserResponseDTO.from(target);
+    }
+
+    /**
+     * The target, locked ({@code SELECT ... FOR UPDATE}, the lock every admin
+     * writer of {@code users.active} takes), or 404 when it is outside the
+     * caller's scope or gone: staff at other scopes are never disclosed.
+     */
+    private User lockManageableTarget(User caller, UUID userUuid) {
+        User found = userRepository.findByUserUuid(userUuid)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Staff member not found"));
+        User target = found.getId() == null ? null : userRepository.lockById(found.getId()).orElse(null);
+        if (target == null || !callerMayManageTarget(caller, target)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Staff member not found");
+        }
+        return target;
+    }
+
+    /** The reset's scope, plus SUPER_ADMIN, who oversees every merchant. Plain shop staff only. */
+    private boolean callerMayManageTarget(User caller, User target) {
+        if (isPlatformOwner(caller)) {
+            return isPlainShopStaff(target);
+        }
+        return callerMayResetTarget(caller, target);
+    }
+
+    private void auditLifecycle(AuditEventType type, User caller, User target,
+                                AccountSessionRevoker.Revocation revocation, AuditContext auditContext) {
+        java.util.Map<String, Object> metadata = new java.util.LinkedHashMap<>();
+        metadata.put("role", target.hasRole(User.Role.SHOP_ADMIN) ? "SHOP_ADMIN" : "SHOP_USER");
+        metadata.put("merchantId", target.getLoyaltyMerchantId() == null ? "" : target.getLoyaltyMerchantId().toString());
+        metadata.put("shopId", target.getLoyaltyShopId() == null ? "" : target.getLoyaltyShopId().toString());
+        metadata.put("tokenVersion", revocation.tokenVersion());
+        metadata.put("refreshTokensRevoked", revocation.refreshTokensRevoked());
+        metadata.put("resetCodesDeleted", revocation.resetCodesDeleted());
+        auditService.recordRequired(type, caller.getEmail(), AuditService.ACTOR_TYPE_USER,
+                String.valueOf(target.getUserUuid()), AuditService.TARGET_TYPE_USER, metadata,
+                auditContext == null ? AuditContext.none() : auditContext);
+    }
+
+    private void requireLifecycle() {
+        if (accountSessionRevoker == null || auditService == null) {
+            throw new IllegalStateException("ShopStaffService session lifecycle is not wired");
+        }
     }
 
     /**
@@ -692,6 +799,22 @@ public class ShopStaffService {
             suspendedMerchants.findSuspendedAmong(ids).forEach(ids::remove);
         }
         return ids;
+    }
+
+    /** Ends sessions on a dismissal, a reactivation and a password reset (FC-86). */
+    private AccountSessionRevoker accountSessionRevoker;
+    /** The REQUIRED audit of a dismissal or a reactivation (FC-86). */
+    private AuditService auditService;
+
+    /**
+     * Setter, not constructor, so the hand-built tests of the create paths keep
+     * compiling; Spring always calls it (required), and every path that needs
+     * either collaborator fails loudly on a null one.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setSessionLifecycle(AccountSessionRevoker accountSessionRevoker, AuditService auditService) {
+        this.accountSessionRevoker = accountSessionRevoker;
+        this.auditService = auditService;
     }
 
     /** Loyalty suspensions (V53); absent only in hand-built tests. */

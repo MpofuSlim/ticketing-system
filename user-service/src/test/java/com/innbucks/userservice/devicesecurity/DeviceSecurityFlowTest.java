@@ -1976,7 +1976,7 @@ class DeviceSecurityFlowTest {
     }
 
     private static MockHttpServletRequestBuilder broker(MockHttpServletRequestBuilder b, String install) {
-        b.header("x-api-key", BROKER_KEY).header("X-Forwarded-For", "41.221.147.12").contentType(MediaType.APPLICATION_JSON);
+        b.header("x-api-key", BROKER_KEY).header("X-Real-IP", "41.221.147.12").contentType(MediaType.APPLICATION_JSON);
         if (install != null) b.header("x-device-id", install);
         return b;
     }

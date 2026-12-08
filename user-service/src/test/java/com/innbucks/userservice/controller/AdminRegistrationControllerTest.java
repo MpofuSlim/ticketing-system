@@ -82,7 +82,7 @@ class AdminRegistrationControllerTest {
     private ResultActions reject(String body) throws Exception {
         return mvc.perform(put("/admin/users/57/reject")
                 .principal(admin())
-                .header("X-Forwarded-For", "41.221.10.5, 10.0.0.7")
+                .header("X-Real-IP", "41.221.10.5").header("X-Forwarded-For", "6.6.6.6, 10.0.0.7")
                 .header("User-Agent", "foundry-console")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body));

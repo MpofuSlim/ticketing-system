@@ -198,8 +198,8 @@ public class GateSignInController {
 
     /** The address nginx sets, never X-Forwarded-For (the caller's own choice). */
     private static String clientIp(HttpServletRequest request) {
-        String realIp = request.getHeader("X-Real-IP");
-        if (realIp != null && !realIp.isBlank()) return realIp.strip();
-        return request.getRemoteAddr();
+        // FC-86: nginx's X-Real-IP as a literal (ClientAddress), never X-Forwarded-For,
+        // which the gateway strips: every caller used to be recorded as the gateway pod.
+        return com.innbucks.userservice.security.ClientAddress.forAudit(request);
     }
 }
