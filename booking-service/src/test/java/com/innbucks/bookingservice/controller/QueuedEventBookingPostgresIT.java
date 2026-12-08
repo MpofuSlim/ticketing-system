@@ -2,6 +2,7 @@ package com.innbucks.bookingservice.controller;
 
 import com.innbucks.bookingservice.dto.ApiResult;
 import com.innbucks.bookingservice.dto.EventSalesWindowDTO;
+import com.innbucks.bookingservice.queue.QueueAdmissionJob;
 import com.innbucks.bookingservice.queue.QueueStore;
 import com.innbucks.bookingservice.testsupport.BookingStockPostgresTestBase;
 import org.junit.jupiter.api.AfterEach;
@@ -36,6 +37,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class QueuedEventBookingPostgresIT extends BookingStockPostgresTestBase {
 
     @MockitoBean QueueStore queueStore;
+    // The admission job ticks once as the context starts, on the scheduler's
+    // thread, and calls the mocked store while @BeforeEach is stubbing it:
+    // Mockito then reports a stub on the wrong method (WrongTypeOfReturnValue).
+    // The job is QueueRedisIT's subject, not this test's.
+    @MockitoBean QueueAdmissionJob queueAdmissionJob;
 
     private final UUID queued = UUID.randomUUID();
     private final UUID open = UUID.randomUUID();
