@@ -18,4 +18,6 @@ failureConditions:
 # 2025.3 cannot start a Maven 3.10 server ("Unable to create injector"), and
 # then scans with no classpath. Keep it in step with the qodana-action CLI,
 # which warns in the scan log when the two are not compatible.
-linter: jetbrains/qodana-jvm-community:2026.2
+# Dependabot moves the action and never this line: bump them together
+# (2026.3 since TIC-175, for action v2026.3.x).
+linter: jetbrains/qodana-jvm-community:2026.3
