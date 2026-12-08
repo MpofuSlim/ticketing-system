@@ -8,6 +8,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingResponseWrapper;
@@ -18,6 +21,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Intercepts mutating requests that carry an {@code Idempotency-Key} header.
@@ -25,18 +29,20 @@ import java.util.Set;
  * request is executed and the resulting 2xx response is stored under the
  * key for {@link #TTL_SECONDS}.
  *
- * <p>Non-mutating methods pass straight through. For mutating requests the
- * behaviour splits two ways:
+ * <p>Only a mutating request to one of {@link #CACHED_PATHS}, from a
+ * SIGNED-IN caller, is cached (TIC-169); everything else passes straight
+ * through. The key must match {@link #KEY_SHAPE} (400
+ * {@code idempotency_key_invalid}), and the cache key names the caller, so
+ * one caller's key never replays another's response.
  * <ul>
- *   <li><b>Money-movement paths</b> ({@link #REQUIRED_PATHS}) — the
- *       Idempotency-Key header is <b>required</b>. A missing or blank
- *       value returns {@code 400} with {@code errorCode=idempotency_key_required}
- *       before any side effects run. This stops a double-tap on "Send" from
- *       executing a transfer twice.</li>
- *   <li><b>All other mutating paths</b> — the header is optional. A request
- *       without it bypasses the filter (matching the existing
- *       PaymentController / shop-checkout behaviour); a request with it
- *       gets the full replay protection.</li>
+ *   <li><b>{@link #REQUIRED_PATHS}</b> — the header is <b>required</b>. A
+ *       missing or blank value returns {@code 400} with
+ *       {@code errorCode=idempotency_key_required} before any side effects
+ *       run.</li>
+ *   <li><b>The other cached paths</b> — the header is optional. A request
+ *       without it, or from an anonymous caller, bypasses the filter
+ *       ({@code POST /payments} is safe to repeat anyway: one active payment
+ *       per order); a signed-in request with it gets the replay protection.</li>
  * </ul>
  *
  * <p>On a cache hit the SHA-256 fingerprint of the inbound body is compared
@@ -58,14 +64,25 @@ public class IdempotencyFilter extends OncePerRequestFilter {
 
     /**
      * Paths where the header is required (returns 400 on missing). The
-     * money-movement endpoints — every other mutating endpoint stays
-     * opt-in for backward compatibility.
+     * retired {@code /payments/transfer} and {@code /payments/withdraw} went
+     * with Oradian; {@code /payments/innbucks} is the one left.
      */
-    static final Set<String> REQUIRED_PATHS = Set.of(
-            "/payments/transfer",
-            "/payments/withdraw",
-            "/payments/innbucks"
-    );
+    static final Set<String> REQUIRED_PATHS = Set.of("/payments/innbucks");
+
+    /**
+     * The ONLY paths whose responses are cached (TIC-169). Every other
+     * mutating path passes straight through, whatever headers it carries:
+     * above all the partner webhooks ({@code /payments/paynow/result},
+     * {@code /payments/ecocash/notify}), which answer 200 to anyone and so let
+     * an anonymous caller write a 24-hour entry per request with a key of any
+     * size, and fill the cell's Redis (256 MB, {@code noeviction}) in minutes:
+     * after which every service's Redis writes fail. A new path is cached only
+     * by adding it here.
+     */
+    static final Set<String> CACHED_PATHS = Set.of("/payments", "/payments/shop-checkout", "/payments/innbucks");
+
+    /** A key is a client-minted token (a UUID): bounded, and nothing a log line or a Redis key name can be hurt by. */
+    static final Pattern KEY_SHAPE = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
 
     private final IdempotencyStore store;
 
@@ -74,14 +91,23 @@ public class IdempotencyFilter extends OncePerRequestFilter {
         if (!MUTATING_METHODS.contains(request.getMethod().toUpperCase())) {
             return true;
         }
-        // Required paths always go through the filter so a missing header
-        // can be rejected with 400. Other paths only need the filter when
-        // the header is present.
         String path = request.getRequestURI();
+        if (!CACHED_PATHS.contains(path)) {
+            return true;
+        }
+        // Required paths always go through the filter so a missing header
+        // can be rejected with 400 (they are authenticated by SecurityConfig,
+        // which runs before this filter).
         if (REQUIRED_PATHS.contains(path)) {
             return false;
         }
-        return isBlank(request.getHeader(HEADER));
+        if (isBlank(request.getHeader(HEADER))) {
+            return true;
+        }
+        // An anonymous caller is never cached (TIC-169): its requests would
+        // all share one scope, and POST /payments is already safe to repeat
+        // (one active payment per order: a repeat answers the open attempt).
+        return callerScope() == null;
     }
 
     @Override
@@ -104,15 +130,31 @@ public class IdempotencyFilter extends OncePerRequestFilter {
             return;
         }
 
+        if (!KEY_SHAPE.matcher(key).matches()) {
+            writeJsonError(response, 400, "400 BAD_REQUEST",
+                    "Idempotency-Key must be 1 to 64 letters, digits, '-' or '_' (send a UUID)",
+                    "idempotency_key_invalid");
+            log.warn("Idempotency-Key refused (bad shape, length={}) path={}", key.length(), path);
+            return;
+        }
+        String scope = callerScope();
+        if (scope == null) {
+            // Only a REQUIRED path reaches here without a caller; SecurityConfig
+            // refuses it first, so this is a backstop: run it uncached.
+            chain.doFilter(request, response);
+            return;
+        }
+
         // Wrap once so the filter can read the body for SHA-256 AND the
         // controller's @RequestBody Jackson reader still sees the bytes.
         CachedBodyHttpServletRequest cachedRequest = new CachedBodyHttpServletRequest(request);
         String bodyHash = sha256Hex(cachedRequest.getCachedBody());
 
         // Namespace by method + path so the same key used for different
-        // endpoints doesn't collide (e.g. the client reusing one UUID for
-        // both POST /payments/transfer and POST /payments/withdraw).
-        String cacheKey = request.getMethod() + " " + path + "#" + key;
+        // endpoints doesn't collide, and by CALLER (TIC-169) so one caller's
+        // key can never replay another caller's stored response. The caller
+        // is a hash of the session's subject: no email or phone in a key name.
+        String cacheKey = request.getMethod() + " " + path + "#" + scope + "#" + key;
 
         var cached = store.get(cacheKey);
         if (cached.isPresent()) {
@@ -171,6 +213,22 @@ public class IdempotencyFilter extends OncePerRequestFilter {
             log.warn("Idempotency cache store FAILED key={} status={}; the response is delivered, "
                     + "but a retry with this key will run again", key, snapshot.status(), e);
         }
+    }
+
+    /**
+     * The signed-in caller, as a short hash of the session's subject; null for
+     * an anonymous caller (no authentication, or Spring's anonymous token).
+     */
+    static String callerScope() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated() || auth instanceof AnonymousAuthenticationToken) {
+            return null;
+        }
+        String name = auth.getName();
+        if (isBlank(name)) {
+            return null;
+        }
+        return "c" + sha256Hex(name.getBytes(StandardCharsets.UTF_8)).substring(0, 24);
     }
 
     private static String sha256Hex(byte[] body) {
