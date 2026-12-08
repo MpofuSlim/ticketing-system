@@ -123,7 +123,7 @@ public class AuditService {
                 .ipAddress(context == null ? null : context.ipAddress())
                 .userAgent(truncate(context == null ? null : context.userAgent(), 512))
                 .failureReason(truncate(failureReason, 255))
-                .correlationId(MDC.get("correlationId"))
+                .correlationId(truncate(MDC.get("correlationId"), 64)) // FC-95: never fail the row on it
                 .metadata(serialiseMetadata(metadata))
                 .build();
         // Tamper-evidence: seal the row with an HMAC over its immutable fields

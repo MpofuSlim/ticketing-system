@@ -159,4 +159,20 @@ class AuditServiceTest {
             assertEquals(service.computeHmac(row), row.getRowHmac());
         }
     }
+
+    @Test
+    void aLongCorrelationIdInTheLogContext_isCutToTheColumn_andTheRowIsStillSealed() {
+        // FC-95 backstop: whatever reaches the MDC, the row is written.
+        org.slf4j.MDC.put("correlationId", "x".repeat(500));
+        try {
+            service.recordSuccess(AuditEventType.PAYMENT_CONFIRMED, "system", AuditService.ACTOR_TYPE_SYSTEM,
+                    "pay-123", "PAYMENT", Map.of(), AuditContext.none());
+        } finally {
+            org.slf4j.MDC.remove("correlationId");
+        }
+        ArgumentCaptor<AuditEvent> saved = ArgumentCaptor.forClass(AuditEvent.class);
+        verify(repo).save(saved.capture());
+        assertEquals(64, saved.getValue().getCorrelationId().length());
+        assertEquals(service.computeHmac(saved.getValue()), saved.getValue().getRowHmac());
+    }
 }

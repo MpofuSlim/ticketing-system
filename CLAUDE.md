@@ -914,6 +914,23 @@ caller's stored response.
   (about 2 KB, 24 h), bounded by the gateway's IP-keyed payment write limit.
 - Pinned by `IdempotencyFilterTest`.
 
+## X-Correlation-Id is kept only when it is short and plain (FC-95)
+
+**Every `CorrelationIdFilter` (user, booking, event, seat, payment) and the
+gateway's `CorrelationIdWebFilter` keep the caller's `X-Correlation-Id` only when
+it is 1 to 64 of `[A-Za-z0-9._:-]` (a UUID or a W3C trace id fits); anything
+else is replaced by a fresh UUID (`acceptOrMint`).** It was taken as sent, and
+user-service and payment-service write it into their audit chain's
+`correlation_id` (64 characters): a longer value failed the audit insert, and
+because most audits are best-effort the request went on with no audit row (a
+failed login, a payment code generated). payment-service also stores it on the
+payment row, and every service prints it in each log line and echoes it back.
+
+- Both `AuditService`s also cut the value to 64 before sealing the row, as a
+  backstop. A new column that stores it must be at least 64 wide.
+- Pinned by each module's `CorrelationIdShapeTest` and both
+  `AuditServiceTest`s.
+
 ## The node clock: chronyd must run, and it is watched
 
 **Every pod reads the node's clock, and nothing in the fleet corrects for it
