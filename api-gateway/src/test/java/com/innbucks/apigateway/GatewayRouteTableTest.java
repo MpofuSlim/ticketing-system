@@ -44,7 +44,7 @@ class GatewayRouteTableTest {
     private static final List<String> EXPECTED_ROUTE_IDS = List.of(
             "auth-customer-lookup-route", "auth-customer-route", "auth-register-route",
             "auth-register-phone-code-route", "auth-gate-route",
-            "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-mfa-route", "auth-password-reset-route",
+            "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-support-portal-token-route", "auth-mfa-route", "auth-password-reset-route",
             "auth-device-security-route", "auth-staff-invite-route", "auth-sales-agent-invite-route",
             "user-auth-route", "device-security-partner-route",
             "cells-lookup-route", "user-admin-route", "user-notifications-route",
@@ -104,7 +104,7 @@ class GatewayRouteTableTest {
     private static final List<String> RATE_LIMITED_ROUTES = List.of(
             "auth-customer-lookup-route", "auth-customer-route", "auth-register-route",
             "auth-register-phone-code-route", "auth-gate-route",
-            "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-mfa-route", "auth-password-reset-route",
+            "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-support-portal-token-route", "auth-mfa-route", "auth-password-reset-route",
             "auth-device-security-route", "auth-staff-invite-route", "auth-sales-agent-invite-route",
             "device-security-partner-route",
             "user-admin-route", "user-notifications-route", "user-organizations-route",
@@ -152,6 +152,9 @@ class GatewayRouteTableTest {
             // Unauthenticated and session-minting from a POS API key (V51): the
             // per-IP cap is the only brake on guessing keys.
             "auth-pos-token-route",
+            // The same for the bank support portal's token (TIC-158): the
+            // per-IP cap is the only brake on guessing the portal key.
+            "auth-support-portal-token-route",
             "payment-service-read-route", "payments-innbucks-write-route",
             "ecocash-notify-write-route", "paynow-result-write-route", "payment-otp-write-route",
             "payment-service-write-route",
@@ -743,7 +746,7 @@ class GatewayRouteTableTest {
         List<String> order = orderedIds();
         int catchAll = order.indexOf("user-auth-route");
         List.of("auth-customer-lookup-route", "auth-customer-route", "auth-register-route",
-                        "auth-register-phone-code-route", "auth-gate-route", "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-mfa-route", "auth-password-reset-route",
+                        "auth-register-phone-code-route", "auth-gate-route", "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-support-portal-token-route", "auth-mfa-route", "auth-password-reset-route",
                         "auth-device-security-route", "auth-staff-invite-route", "auth-sales-agent-invite-route")
                 .forEach(id -> assertThat(order.indexOf(id))
                         .as("%s must match before the /auth/** catch-all", id)
@@ -781,6 +784,9 @@ class GatewayRouteTableTest {
         assertThat(predicateArgs("auth-pos-token-route", "Path"))
                 .containsExactly("/auth/pos/token");
         assertThat(predicateArgs("auth-pos-token-route", "Method")).containsExactly("POST");
+        assertThat(predicateArgs("auth-support-portal-token-route", "Path"))
+                .containsExactly("/auth/support-portal/token");
+        assertThat(predicateArgs("auth-support-portal-token-route", "Method")).containsExactly("POST");
         assertThat(predicateArgs("auth-otp-route", "Path"))
                 .containsExactly("/auth/otp/**");
         assertThat(predicateArgs("auth-mfa-route", "Path"))

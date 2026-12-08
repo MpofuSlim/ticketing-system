@@ -26,6 +26,13 @@ public class SupportAgentResolver {
         this.staffProfiles = staffProfiles;
     }
 
+    private SupportPortalAgentContacts portalAgents;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setPortalAgents(SupportPortalAgentContacts portalAgents) {
+        this.portalAgents = portalAgents;
+    }
+
     /** The agent, resolved or not — the device-security reads accept either. */
     public SupportAgent resolve(Authentication auth) {
         String subject = auth == null ? null : auth.getName();
@@ -43,6 +50,15 @@ public class SupportAgentResolver {
             return new SupportAgent(subject, null, null, null, null, null, authorities);
         }
         User u = account.get();
+        if (portalAgents != null) {
+            // A bank support-portal agent (TIC-158): the account's email is synthetic,
+            // so the self-action rule compares the agent's REAL email and phone.
+            var portal = portalAgents.find(u.getId());
+            if (portal.isPresent()) {
+                return new SupportAgent(subject, u.getId(), u.getUserUuid(), portal.get().email(), null,
+                        portal.get().phone(), authorities);
+            }
+        }
         String contact = staffProfiles.findById(u.getId()).map(StaffProfile::getContactPhone).orElse(null);
         return new SupportAgent(subject, u.getId(), u.getUserUuid(), u.getEmail(), u.getPhoneNumber(), contact,
                 authorities);
