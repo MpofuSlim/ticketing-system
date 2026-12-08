@@ -898,6 +898,27 @@ spring:
                     # Fail-SAFE: public payment step — keep throttling if Redis is down.
                     rate-limiter: "#{@resilientRedisRateLimiter}"
 
+            # TIC-171: starting a payment (POST /payments) calls a partner (an
+            # InnBucks code, a Paynow payment, an EcoCash PIN prompt) and needs
+            # no sign-in. Under the write catch-all its limiter was keyed on the
+            # raw Authorization header, which the caller picks, so a new made-up
+            # value per request had no limit. Keyed on the caller's address
+            # (X-Real-IP, IPv6 by its /64) and fail-safe. Roomier than booking
+            # creation: Ticketize web re-sends POST /payments while a buyer waits.
+            - id: payment-create-route
+              uri: lb://payment-service
+              predicates:
+                - Path=/payments
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${PAYMENTS_CREATE_RATE_LIMIT_REPLENISH_PER_SECOND:2}
+                    redis-rate-limiter.burstCapacity: ${PAYMENTS_CREATE_RATE_LIMIT_BURST_CAPACITY:20}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@preAuthIpKeyResolver}"
+                    rate-limiter: "#{@resilientRedisRateLimiter}"
+
             - id: payment-service-write-route
               uri: lb://payment-service
               predicates:
