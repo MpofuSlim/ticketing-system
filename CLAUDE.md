@@ -366,10 +366,17 @@ remote address itself, and never keys on a full IPv6 address.
   `GatewayClientIpTest.aBackend_receivesTheRealIpUnchanged_andNoForwardedChain`
   pins both through a stand-in backend, and fails if `trusted-proxies` is set.
   **Consequence, pre-existing:** backend code that reads the left-most XFF
-  (`LoginRateLimiter`'s per-IP cap, `DeviceSecurityRequests.clientIp` and the
-  device OTP per-address ceiling, the staff-invite / internal-token / admin
-  audit IPs) gets the gateway pod's address, so every client shares one
-  counter. Moving those to `X-Real-IP` is their own change.
+  gets the gateway pod's address, so every client shares one counter.
+  **The login and refresh caps are fixed (FC-92, 2026-12-08):** they were one
+  counter for the whole cell, so one junk login every 3 seconds locked every
+  Foundry sign-in and one junk refresh a second stopped every session renewing.
+  `AuthController` now keys them, and its audit address, on `X-Real-IP`
+  through user-service's `ClientAddress` (a literal, never a lookup; an IPv6
+  client by its /64; no usable header = the remote address, as before), pinned
+  by `ClientAddressTest` and `LoginLimitPerRealIpPostgresIT`. **Still on XFF,
+  each its own change:** `DeviceSecurityRequests.clientIp` and the device OTP
+  per-address ceiling, the staff-invite / internal-token / admin audit IPs. A
+  new per-address limit in user-service uses `ClientAddress.rateLimitKey`.
 
 ## Internal endpoints — three files must agree
 

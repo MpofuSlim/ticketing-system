@@ -425,7 +425,7 @@ public class AuthController {
         // limiter hit. Email identifiers fall through (we can't resolve a
         // country from an email); JWT affinity catches them post-auth.
         cellAffinityChecker.requireDomesticIfMsisdn(request.getIdentifier());
-        loginRateLimiter.checkLogin(request.getIdentifier(), clientIp(httpRequest));
+        loginRateLimiter.checkLogin(request.getIdentifier(), rateLimitKey(httpRequest));
         // Untrusted, client-supplied header — clamp to WEB/MOBILE so a public
         // caller cannot assert USSD/WhatsApp to switch the second factor off
         // (MfaPolicy treats those channels as MFA-free). See AuthChannel.forPublicLogin.
@@ -862,7 +862,7 @@ public class AuthController {
         // null on a malformed/expired token — the per-IP bucket still
         // counts so a host spamming garbage tokens gets throttled.
         String subject = safeSubject(token);
-        loginRateLimiter.checkRefresh(subject, clientIp(request));
+        loginRateLimiter.checkRefresh(subject, rateLimitKey(request));
         AuthResponseDTO response = authService.refresh(token, deviceId, auditContext(request));
         return ResponseEntity.ok(ApiResult.ok("Token refreshed", response));
     }
@@ -1018,7 +1018,7 @@ public class AuthController {
         String token = authHeader.substring(7);
         // Same limiter as /auth/refresh: this is a rotation, and it must not be a
         // way around the refresh budget.
-        loginRateLimiter.checkRefresh(safeSubject(token), clientIp(request));
+        loginRateLimiter.checkRefresh(safeSubject(token), rateLimitKey(request));
         AuthResponseDTO response = authService.switchOrganization(token, deviceId,
                 body.getOrganizationId(), auditContext(request));
         return ResponseEntity.ok(ApiResult.ok("Organization selected", response));
@@ -1063,8 +1063,7 @@ public class AuthController {
 
     /**
      * Stamp the audit row with the request's source IP + user agent.
-     * Same X-Forwarded-For-aware IP resolution {@link #clientIp} uses,
-     * so the limiter bucket and the audit row agree on attribution.
+     * The address {@link #clientIp} resolves ({@code X-Real-IP}, FC-92).
      */
     /**
      * A gate sign-in's session (V57) is refused by JwtFilter on every path it
@@ -1091,20 +1090,22 @@ public class AuthController {
     }
 
     /**
-     * Best-effort source-IP extraction. Behind the api-gateway every
-     * request carries an {@code X-Forwarded-For} chain; the leftmost
-     * entry is the originating client. Falling back to
-     * {@code remoteAddr} keeps direct-to-service callers (curl, dev)
-     * from skipping the limit.
+     * The caller's address for the audit row: nginx's {@code X-Real-IP} when it
+     * is a usable literal, else the remote address (FC-92). Never
+     * {@code X-Forwarded-For}, which the gateway strips.
      */
     private static String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            int comma = forwarded.indexOf(',');
-            String first = (comma < 0 ? forwarded : forwarded.substring(0, comma)).trim();
-            if (!first.isEmpty()) return first;
-        }
-        return request.getRemoteAddr();
+        return com.innbucks.userservice.security.ClientAddress.forAudit(request);
+    }
+
+    /**
+     * The key the per-address login and refresh caps count this caller under
+     * (FC-92): {@code X-Real-IP}, an IPv6 client by its /64. It used to be the
+     * gateway pod's address for everyone, so one caller could exhaust the cap
+     * for the whole cell.
+     */
+    private static String rateLimitKey(HttpServletRequest request) {
+        return com.innbucks.userservice.security.ClientAddress.rateLimitKey(request);
     }
 
     private String safeSubject(String token) {
