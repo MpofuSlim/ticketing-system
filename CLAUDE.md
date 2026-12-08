@@ -889,6 +889,22 @@ design; neither works alone.
   limit); neither survives a restart unless the manifest says the same
   (`CONFIG REWRITE` does not work: Redis runs with no config file).
 
+## booking-service's Idempotency-Key cache is bounded too (TIC-172)
+
+**booking-service's `IdempotencyFilter` caches only `POST /bookings` and
+`POST /bookings/box-office` (`CACHED_POST_PATHS`), with a key of 1 to 64
+`[A-Za-z0-9_-]` (else 400 `IDEMPOTENCY_KEY_INVALID`).** A signed-in caller is
+scoped by the session's subject (or account); a guest by `X-Real-IP` (a literal,
+IPv6 by its /64), and a guest with no readable `X-Real-IP` is not cached at all.
+It used to cache every mutating path with any key, scoping a guest by
+`X-Forwarded-For` or the remote address: the gateway strips the first and is
+the second, so every guest shared one scope, and a public 200 like the promo-code
+check let anyone write 24-hour Redis entries. Same shape as TIC-169 below.
+
+- Never scope a guest by `X-Forwarded-For` or the remote address, and never put
+  callers into a shared fallback scope: run them uncached instead.
+- Pinned by `IdempotencyFilterTest`.
+
 ## payment-service's Idempotency-Key cache is bounded (TIC-169)
 
 **`IdempotencyFilter` caches a response only for a SIGNED-IN caller on one of
