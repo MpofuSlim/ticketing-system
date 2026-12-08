@@ -99,6 +99,14 @@ Done, and the owner moves it.**
   status itself is renamed in Jira's workflow it still reads "In Review
   (QA/UAT)"; that is the same status. Renaming it is a Jira admin change: check
   afterwards that the reassign-to-Tawanda automation still fires.
+- **Pick the board by product, not by repo (owner rule, 2026-12-08).** This
+  repo serves several products. Ticketing work (events, bookings, seats,
+  scanning, payments for tickets) goes on **Ticketize (TIC)**. Work for the
+  Foundry console and its users (staff and console accounts, roles,
+  organizations, customer support and the bank's support portal) goes on
+  **Foundry Console (FC)**. FC uses the same transition ids (31 In Progress,
+  41 Testing, 51 Done). The support-portal sign-in was first raised as TIC-158
+  by mistake; it is FC-61.
 - **In Progress** (id 31): as soon as the work starts (the owner's go on the
   build list), before any code. Don't wait to be asked.
 - **Testing:** as soon as the PR is open and ready (not a draft). In TIC the
