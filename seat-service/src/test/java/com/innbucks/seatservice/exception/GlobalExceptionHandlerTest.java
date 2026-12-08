@@ -91,6 +91,11 @@ class GlobalExceptionHandlerTest {
         ConstraintViolation<?> violation = Mockito.mock(ConstraintViolation.class);
         jakarta.validation.Path path = Mockito.mock(jakarta.validation.Path.class);
         Mockito.when(path.toString()).thenReturn("listBookings.size");
+        jakarta.validation.Path.Node methodNode = Mockito.mock(jakarta.validation.Path.Node.class);
+        Mockito.when(methodNode.getName()).thenReturn("listBookings");
+        jakarta.validation.Path.Node sizeNode = Mockito.mock(jakarta.validation.Path.Node.class);
+        Mockito.when(sizeNode.getName()).thenReturn("size");
+        Mockito.when(path.iterator()).thenAnswer(i -> java.util.List.of(methodNode, sizeNode).iterator());
         Mockito.when(violation.getPropertyPath()).thenReturn(path);
         Mockito.when(violation.getMessage()).thenReturn("must be less than or equal to 100");
 

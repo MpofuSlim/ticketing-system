@@ -291,18 +291,11 @@ public class GlobalExceptionHandler {
 
     /** The parameter's own name, never the Java method it belongs to ("getAllEvents.size" -> "size"). */
     static String parameterName(jakarta.validation.ConstraintViolation<?> v) {
-        jakarta.validation.Path path = v.getPropertyPath();
-        if (path == null) return "parameter";
         String name = null;
-        java.util.Iterator<jakarta.validation.Path.Node> nodes = path.iterator();
-        if (nodes != null) {
-            while (nodes.hasNext()) name = nodes.next().getName();
+        for (jakarta.validation.Path.Node node : v.getPropertyPath()) {
+            name = node.getName();
         }
-        if (name == null) {
-            String text = String.valueOf(path);
-            name = text.substring(text.lastIndexOf('.') + 1);
-        }
-        return name.isBlank() ? "parameter" : name;
+        return name == null || name.isBlank() ? "parameter" : name;
     }
 
     @ExceptionHandler(RuntimeException.class)
