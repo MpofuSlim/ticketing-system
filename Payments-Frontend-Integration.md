@@ -217,14 +217,31 @@ this on user-initiated logout — `SESSION_SUPERSEDED` doesn't need it
 ### 2.1 When it's required
 
 The two endpoints that used to *require* `Idempotency-Key`
-(`POST /payments/transfer`, `POST /payments/withdraw`) are gone. No
-endpoint requires it today: `/payments`, `/payments/shop-checkout` and the
-other mutating paths accept the header and honour it, but don't reject a
-request that omits it.
+(`POST /payments/transfer`, `POST /payments/withdraw`) are gone. Only
+`POST /payments/innbucks` requires it today.
 
-Send it anyway on anything that moves money or creates an order — the
-replay semantics below are what stop a retried request from charging
-twice.
+The header is **Optional** on `POST /payments` and
+`POST /payments/shop-checkout`, and honoured (replayed) **only when the
+call is signed in** (a Bearer token). Every other path ignores it
+(TIC-169, 2026-12-08). An anonymous `POST /payments` (guest checkout) is
+not cached, and needs no key to be safe to retry: a repeat for the same
+booking returns the payment that is already open.
+
+**The key must be 1 to 64 letters, digits, `-` or `_`.** A UUID from
+`crypto.randomUUID()` fits. Anything else is refused before the request
+runs:
+
+```json
+{
+  "code": "400 BAD_REQUEST",
+  "message": "Idempotency-Key must be 1 to 64 letters, digits, '-' or '_' (send a UUID)",
+  "data": null,
+  "errorCode": "idempotency_key_invalid"
+}
+```
+
+Send it on anything that moves money or creates an order — the replay
+semantics below are what stop a retried request from charging twice.
 
 ### 2.2 How to mint it
 

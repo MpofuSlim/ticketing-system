@@ -2,7 +2,13 @@ package innbucks.paymentservice.idempotency;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.HttpServletResponse;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -18,6 +24,28 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class IdempotencyFilterTest {
+
+    private static final String CALLER = "customer@example.com";
+
+    @BeforeEach
+    void signIn() {
+        signInAs(CALLER);
+    }
+
+    @AfterEach
+    void signOut() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private static void signInAs(String name) {
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                name, null, AuthorityUtils.createAuthorityList("ROLE_CUSTOMER")));
+    }
+
+    /** The cache key the filter builds for the signed-in caller. */
+    private static String keyFor(String path, String key) {
+        return "POST " + path + "#" + IdempotencyFilter.callerScope() + "#" + key;
+    }
 
     /** SHA-256 hex of the bytes — same algorithm the filter uses internally. */
     private static String sha256(String body) throws Exception {
@@ -41,7 +69,7 @@ class IdempotencyFilterTest {
                 200, "application/json",
                 "{\"transactionId\":\"f04f203f\"}".getBytes(),
                 sha256(body));
-        when(store.get("POST /payments/shop-checkout#abc-123")).thenReturn(Optional.of(cached));
+        when(store.get(keyFor("/payments/shop-checkout", "abc-123"))).thenReturn(Optional.of(cached));
 
         MockHttpServletRequest req = postWithBody("/payments/shop-checkout", body);
         req.addHeader("Idempotency-Key", "abc-123");
@@ -73,7 +101,7 @@ class IdempotencyFilterTest {
                 sha256("{\"amount\":\"1.00\"}"));
         when(store.get(any())).thenReturn(Optional.of(cached));
 
-        MockHttpServletRequest req = postWithBody("/payments/transfer", "{\"amount\":\"1000.00\"}");
+        MockHttpServletRequest req = postWithBody("/payments/shop-checkout", "{\"amount\":\"1000.00\"}");
         req.addHeader("Idempotency-Key", "abc-123");
         MockHttpServletResponse res = new MockHttpServletResponse();
         FilterChain chain = mock(FilterChain.class);
@@ -154,8 +182,7 @@ class IdempotencyFilterTest {
     void shouldNotFilter_bypassesOptionalPath_whenHeaderIsMissing() {
         // /payments/shop-checkout is not in REQUIRED_PATHS — a missing
         // header is still legal there (existing FE behavior). Only the
-        // money-movement paths (/payments/transfer, /payments/withdraw)
-        // require the header.
+        // REQUIRED_PATHS (/payments/innbucks) require the header.
         IdempotencyFilter filter = new IdempotencyFilter(mock(IdempotencyStore.class));
 
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/payments/shop-checkout");
@@ -177,9 +204,9 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void returns400_whenIdempotencyKeyMissingOnTransferPath() throws Exception {
+    void returns400_whenIdempotencyKeyMissingOnARequiredPath() throws Exception {
         IdempotencyFilter filter = new IdempotencyFilter(mock(IdempotencyStore.class));
-        MockHttpServletRequest req = postWithBody("/payments/transfer", "{}");
+        MockHttpServletRequest req = postWithBody("/payments/innbucks", "{}");
         MockHttpServletResponse res = new MockHttpServletResponse();
         FilterChain chain = mock(FilterChain.class);
 
@@ -192,17 +219,8 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void returns400_whenIdempotencyKeyMissingOnWithdrawPath() throws Exception {
-        IdempotencyFilter filter = new IdempotencyFilter(mock(IdempotencyStore.class));
-        MockHttpServletRequest req = postWithBody("/payments/withdraw", "{}");
-        MockHttpServletResponse res = new MockHttpServletResponse();
-        FilterChain chain = mock(FilterChain.class);
-
-        filter.doFilterInternal(req, res, chain);
-
-        verify(chain, never()).doFilter(any(), any());
-        assertEquals(400, res.getStatus());
-        assertTrue(res.getContentAsString().contains("idempotency_key_required"));
+    void theRetiredTransferAndWithdrawPaths_areNoLongerRequired() {
+        assertEquals(java.util.Set.of("/payments/innbucks"), IdempotencyFilter.REQUIRED_PATHS);
     }
 
     @Test
@@ -210,7 +228,7 @@ class IdempotencyFilterTest {
         // A header present-but-blank is treated the same as missing — the
         // FE shouldn't get a free pass by sending "Idempotency-Key: ".
         IdempotencyFilter filter = new IdempotencyFilter(mock(IdempotencyStore.class));
-        MockHttpServletRequest req = postWithBody("/payments/transfer", "{}");
+        MockHttpServletRequest req = postWithBody("/payments/innbucks", "{}");
         req.addHeader("Idempotency-Key", "   ");
         MockHttpServletResponse res = new MockHttpServletResponse();
 
@@ -230,7 +248,7 @@ class IdempotencyFilterTest {
         IdempotencyFilter filter = new IdempotencyFilter(store);
         String body = "{\"accountID\":\"A000001\",\"amount\":\"10.00\"}";
 
-        MockHttpServletRequest req = postWithBody("/payments/withdraw", body);
+        MockHttpServletRequest req = postWithBody("/payments/shop-checkout", body);
         req.addHeader("Idempotency-Key", "key-1");
         MockHttpServletResponse res = new MockHttpServletResponse();
 
@@ -274,8 +292,128 @@ class IdempotencyFilterTest {
             http.getWriter().write("{\"paymentCode\":\"123456\"}");
         }));
 
-        verify(store).put(eq("POST /payments/innbucks#oom-1"), any(), anyLong());
+        verify(store).put(eq(keyFor("/payments/innbucks", "oom-1")), any(), anyLong());
         assertEquals(202, res.getStatus());
         assertEquals("{\"paymentCode\":\"123456\"}", res.getContentAsString());
+    }
+
+    // ── TIC-169: what an anonymous caller can write ─────────────────────────
+
+    @Test
+    void partnerWebhooks_andOtherPaths_areNeverCached_whateverTheyCarry() {
+        // The webhooks answer 200 to anyone: cached, each request wrote a
+        // 24-hour Redis entry under a key of the caller's choosing.
+        IdempotencyFilter filter = new IdempotencyFilter(mock(IdempotencyStore.class));
+        for (String path : java.util.List.of("/payments/paynow/result", "/payments/ecocash/notify",
+                "/payments/internal/recon/run", "/payments/0f1e2d3c/otp", "/payments/", "/payments/transfer")) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", path);
+            req.addHeader("Idempotency-Key", "k-1");
+            assertTrue(filter.shouldNotFilter(req), path + " must not be cached");
+        }
+    }
+
+    @Test
+    void anAnonymousCaller_isNeverCached_onAnOptionalPath() {
+        IdempotencyFilter filter = new IdempotencyFilter(mock(IdempotencyStore.class));
+        SecurityContextHolder.clearContext();
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/payments");
+        req.addHeader("Idempotency-Key", "k-1");
+        assertTrue(filter.shouldNotFilter(req), "no authentication: bypass");
+
+        SecurityContextHolder.getContext().setAuthentication(new AnonymousAuthenticationToken(
+                "key", "anonymousUser", AuthorityUtils.createAuthorityList("ROLE_ANONYMOUS")));
+        assertTrue(filter.shouldNotFilter(req), "Spring's anonymous token: bypass");
+    }
+
+    @Test
+    void aSignedInCaller_isCached_onPostPayments() throws Exception {
+        IdempotencyStore store = new InMemoryIdempotencyStore();
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+        MockHttpServletRequest req = postWithBody("/payments", "{\"bookingId\":\"b1\"}");
+        req.addHeader("Idempotency-Key", "9b2f4c1e-7a1d-4c8e-9a51-0f6d2b7c3e10");
+        assertFalse(filter.shouldNotFilter(req));
+
+        filter.doFilterInternal(req, new MockHttpServletResponse(), (rq, rs) -> {
+            ((HttpServletResponse) rs).setStatus(200);
+            rs.getWriter().write("{\"ok\":true}");
+        });
+        assertTrue(store.get(keyFor("/payments", "9b2f4c1e-7a1d-4c8e-9a51-0f6d2b7c3e10")).isPresent());
+    }
+
+    @Test
+    void anAnonymousCallOnARequiredPath_runsUncached() throws Exception {
+        // SecurityConfig refuses it first; the filter is only a backstop.
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+        SecurityContextHolder.clearContext();
+        MockHttpServletRequest req = postWithBody("/payments/innbucks", "{}");
+        req.addHeader("Idempotency-Key", "k-1");
+        FilterChain chain = mock(FilterChain.class);
+
+        filter.doFilterInternal(req, new MockHttpServletResponse(), chain);
+
+        verify(chain).doFilter(any(), any());
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void aKeyThatIsTooLongOrOddlyShaped_is400_andNothingIsStoredOrRun() throws Exception {
+        for (String bad : java.util.List.of("a".repeat(65), "has space", "semi;colon", "x\u0000y", "ключ")) {
+            IdempotencyStore store = mock(IdempotencyStore.class);
+            IdempotencyFilter filter = new IdempotencyFilter(store);
+            MockHttpServletRequest req = postWithBody("/payments/shop-checkout", "{}");
+            req.addHeader("Idempotency-Key", bad);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            FilterChain chain = mock(FilterChain.class);
+
+            filter.doFilterInternal(req, res, chain);
+
+            assertEquals(400, res.getStatus(), "key of length " + bad.length());
+            assertTrue(res.getContentAsString().contains("idempotency_key_invalid"));
+            verify(chain, never()).doFilter(any(), any());
+            verifyNoInteractions(store);
+        }
+    }
+
+    @Test
+    void aKeyOf64Characters_isAccepted() {
+        assertTrue(IdempotencyFilter.KEY_SHAPE.matcher("a".repeat(64)).matches());
+        assertTrue(IdempotencyFilter.KEY_SHAPE.matcher("9b2f4c1e-7a1d-4c8e-9a51-0f6d2b7c3e10").matches());
+    }
+
+    @Test
+    void oneCallersKey_neverReplaysAnotherCallersResponse() throws Exception {
+        IdempotencyStore store = new InMemoryIdempotencyStore();
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+        String body = "{\"shopId\":\"s1\"}";
+
+        MockHttpServletRequest first = postWithBody("/payments/shop-checkout", body);
+        first.addHeader("Idempotency-Key", "same-key");
+        filter.doFilterInternal(first, new MockHttpServletResponse(), (rq, rs) -> {
+            ((HttpServletResponse) rs).setStatus(200);
+            rs.getWriter().write("{\"owner\":\"first\"}");
+        });
+
+        signInAs("someone-else@example.com");
+        AtomicInteger ran = new AtomicInteger();
+        MockHttpServletRequest second = postWithBody("/payments/shop-checkout", body);
+        second.addHeader("Idempotency-Key", "same-key");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        filter.doFilterInternal(second, res, (rq, rs) -> {
+            ran.incrementAndGet();
+            ((HttpServletResponse) rs).setStatus(200);
+            rs.getWriter().write("{\"owner\":\"second\"}");
+        });
+
+        assertEquals(1, ran.get(), "the second caller's request must run, not replay the first's");
+        assertEquals("{\"owner\":\"second\"}", res.getContentAsString());
+    }
+
+    @Test
+    void theCallerScope_namesNoEmailOrPhone() {
+        String scope = IdempotencyFilter.callerScope();
+        assertNotNull(scope);
+        assertFalse(scope.contains("@") || scope.contains("customer"), scope);
+        assertEquals(25, scope.length());
     }
 }

@@ -882,6 +882,31 @@ design; neither works alone.
   limit); neither survives a restart unless the manifest says the same
   (`CONFIG REWRITE` does not work: Redis runs with no config file).
 
+## payment-service's Idempotency-Key cache is bounded (TIC-169)
+
+**`IdempotencyFilter` caches a response only for a SIGNED-IN caller on one of
+three paths (`POST /payments`, `/payments/shop-checkout`, `/payments/innbucks`),
+under a key that names the caller.** It used to cache any mutating request
+that carried the header, on every path, for 24 hours, with the key taken as
+sent. The partner webhooks (`/payments/paynow/result`,
+`/payments/ecocash/notify`) answer 200 to anyone, so an anonymous caller
+could write one Redis entry per request with a key of any size and fill the
+cell's Redis (256 MB, `noeviction`), after which every write in the cell
+fails. And with no caller in the key, one caller's key could replay another
+caller's stored response.
+
+- **A new cached path is added to `CACHED_PATHS`**, never by widening the
+  filter. A path anyone can call without a session must never be cached.
+- **The key must be 1 to 64 of `[A-Za-z0-9_-]`** (`KEY_SHAPE`), else 400
+  `idempotency_key_invalid`, before anything is read, run or stored.
+- **The cache key is `METHOD path#c<24 hex>#key`**: the hex is a SHA-256 of the
+  session's subject, so no email or phone sits in a Redis key name.
+- **An anonymous `POST /payments` is not cached**: the one-payment-per-order
+  guard already makes a repeat answer the open attempt.
+- Residual, stated: a signed-in caller can still write one entry per request
+  (about 2 KB, 24 h), bounded by the gateway's IP-keyed payment write limit.
+- Pinned by `IdempotencyFilterTest`.
+
 ## The node clock: chronyd must run, and it is watched
 
 **Every pod reads the node's clock, and nothing in the fleet corrects for it
