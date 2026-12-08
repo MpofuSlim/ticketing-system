@@ -277,13 +277,25 @@ public class OtpService {
         issueAndDeliver(email, code -> sendResetEmail(email, code));
     }
 
-    static final String RESET_EMAIL_SUBJECT = "Your InnBucks password reset code";
+    // The password reset here is the Foundry portal's, so the message names Foundry, not InnBucks.
+    static final String RESET_EMAIL_SUBJECT_PREFIX = "Your Foundry password reset code is ";
+
+    /**
+     * The code is in the subject and in a box of its own, as well as in the text:
+     * that is what lets Gmail and other clients offer to copy it. The subject adds
+     * no exposure: the first line of the body, which every inbox previews, already
+     * carries the code. Subjects are never logged.
+     */
+    static String resetEmailSubject(String code) {
+        return RESET_EMAIL_SUBJECT_PREFIX + code;
+    }
 
     private void sendResetEmail(String email, String code) {
-        emailNotificationClient.sendEmail(email, RESET_EMAIL_SUBJECT,
-                "Your password reset code is " + code + ". It expires in " + OTP_TTL.toMinutes()
+        emailNotificationClient.sendEmail(email, resetEmailSubject(code),
+                "Your Foundry password reset code is " + code + ". It expires in " + OTP_TTL.toMinutes()
                         + " minutes. If you didn't request this, you can ignore this message.",
-                "PWDRESET-OTP-" + System.currentTimeMillis());
+                "PWDRESET-OTP-" + System.currentTimeMillis(), null,
+                new com.innbucks.common.email.BrandedEmailRenderer.OneTimeCode(code));
     }
 
     /**
@@ -599,7 +611,7 @@ public class OtpService {
     }
 
     private void dispatchResetCode(String phoneNumber, String code) {
-        dispatchMessage(phoneNumber, "Your InnBucks password reset code is " + code
+        dispatchMessage(phoneNumber, "Your Foundry password reset code is " + code
                 + ". It expires in " + OTP_TTL.toMinutes()
                 + " minutes. If you didn't request this, you can ignore this message.");
     }

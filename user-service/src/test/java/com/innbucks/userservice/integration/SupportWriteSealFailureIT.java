@@ -130,7 +130,8 @@ class SupportWriteSealFailureIT extends SupportItSupport {
 
         refusedAsUnsealed(write(agent, merchant.getId(), "send-password-reset", lookup, UUID.randomUUID().toString()));
 
-        verify(email, after(2_000).never()).sendEmail(eq(merchant.getEmail()), anyString(), anyString(), anyString());
+        verify(email, after(2_000).never()).sendEmail(eq(merchant.getEmail()), anyString(), anyString(), anyString(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         assertThat(supportActions(merchant.getId())).isZero();
         // No live code was left behind either: the OTP row rolled back with the action.
         assertThat(count("SELECT count(*) FROM otps WHERE phone_number = ?1", merchant.getEmail())).isZero();
@@ -138,7 +139,7 @@ class SupportWriteSealFailureIT extends SupportItSupport {
         dropTheTrigger();
         write(agent, merchant.getId(), "send-password-reset", lookup, UUID.randomUUID().toString())
                 .andExpect(status().isOk());
-        verify(email, timeout(10_000)).sendEmail(eq(merchant.getEmail()), eq("Your InnBucks password reset code"),
-                anyString(), anyString());
+        verify(email, timeout(10_000)).sendEmail(eq(merchant.getEmail()), org.mockito.ArgumentMatchers.startsWith("Your Foundry password reset code is "),
+                anyString(), anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
 }

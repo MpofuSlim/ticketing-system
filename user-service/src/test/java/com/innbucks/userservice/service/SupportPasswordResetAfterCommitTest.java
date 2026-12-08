@@ -92,8 +92,10 @@ class SupportPasswordResetAfterCommitTest {
 
         commit();
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(email).sendEmail(eq("tariro@example.com"), eq("Your InnBucks password reset code"), body.capture(),
-                anyString());
+        verify(email).sendEmail(eq("tariro@example.com"), org.mockito.ArgumentMatchers.startsWith("Your Foundry password reset code is "), body.capture(),
+                anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        // The password is the Foundry portal's, so the email says Foundry, not InnBucks.
+        assertThat(body.getValue()).startsWith("Your Foundry password reset code is ");
         String code = body.getValue().replaceAll(".*code is (\\d{6}).*", "$1");
         assertThat(row.getValue().getCode()).isEqualTo(HASHER.hash(code));
         assertThat(delivered).containsExactly(true);
@@ -117,7 +119,7 @@ class SupportPasswordResetAfterCommitTest {
     void rollbackSendsNothing() {
         otpService.sendPasswordResetOtpToEmailAfterCommit("tariro@example.com", delivered::add);
         rollback();
-        verify(email, never()).sendEmail(anyString(), anyString(), anyString(), anyString());
+        verify(email, never()).sendEmail(anyString(), anyString(), anyString(), anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         assertThat(delivered).isEmpty();
     }
 
@@ -125,7 +127,7 @@ class SupportPasswordResetAfterCommitTest {
     @DisplayName("a failed send is reported, never thrown into the (already committed) action")
     void failedSendIsReported() {
         doThrow(new RuntimeException("gateway 403")).when(email).sendEmail(anyString(), anyString(), anyString(),
-                anyString());
+                anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         otpService.sendPasswordResetOtpToEmailAfterCommit("tariro@example.com", delivered::add);
         commit();
         assertThat(delivered).containsExactly(false);

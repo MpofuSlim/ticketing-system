@@ -378,7 +378,7 @@ class OtpServiceTest {
         verify(otpRepo).save(saved.capture());
         assertEquals("user@example.com", saved.getValue().getPhoneNumber());
         verify(email).sendEmail(eq("user@example.com"), contains("password reset"),
-                contains("password reset code"), anyString());
+                contains("password reset code"), anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         verifyNoInteractions(sms, whatsApp);
     }
 

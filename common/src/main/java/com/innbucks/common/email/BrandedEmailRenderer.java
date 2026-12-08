@@ -94,7 +94,37 @@ public final class BrandedEmailRenderer {
      * form renders.
      */
     public static String render(String subject, String plainBody, String logoUrl, CallToAction cta) {
-        String paragraphs = toParagraphs(plainBody) + (cta == null ? "" : button(cta));
+        return render(subject, plainBody, logoUrl, cta, null);
+    }
+
+    /**
+     * A one-time code shown on its own, large, above the message, so the reader
+     * (and a mail client that offers to copy codes, like Gmail) finds it at once.
+     * Letters and digits only, 4 to 12 of them: anything else is refused, so a
+     * caller can never put markup or a sentence in the box. Callers keep the code
+     * in the plain text too, for the plain-text path.
+     */
+    public record OneTimeCode(String value) {
+
+        private static final java.util.regex.Pattern CODE =
+                java.util.regex.Pattern.compile("^[A-Za-z0-9]{4,12}$");
+
+        public OneTimeCode {
+            if (value == null || !CODE.matcher(value).matches()) {
+                throw new IllegalArgumentException("A one-time code is 4 to 12 letters or digits");
+            }
+        }
+    }
+
+    /**
+     * As {@link #render(String, String, String, CallToAction)}, with an optional
+     * one-time code box above the message; {@code code} null renders exactly what
+     * the 4-argument form renders.
+     */
+    public static String render(String subject, String plainBody, String logoUrl, CallToAction cta,
+                                OneTimeCode code) {
+        String paragraphs = (code == null ? "" : codeBox(code)) + toParagraphs(plainBody)
+                + (cta == null ? "" : button(cta));
         String logo = (logoUrl == null || logoUrl.isBlank())
                 ? cssRoundel()
                 : "<img src=\"" + escapeAttr(logoUrl) + "\" width=\"180\" alt=\"InnBucks\" "
@@ -182,6 +212,22 @@ public final class BrandedEmailRenderer {
             + "<a href=\"" + escapeAttr(cta.url()) + "\" target=\"_blank\" rel=\"noopener noreferrer\" "
             +   "style=\"display:inline-block;padding:12px 28px;font-size:15px;font-weight:700;color:#ffffff;"
             +   "text-decoration:none;border-radius:8px;\">" + escape(cta.label()) + "</a>"
+            + "</td></tr></table>";
+    }
+
+    /**
+     * The code alone in a light box: large, spaced, monospace digits that are one
+     * text node (no per-digit cells), so a double-click or a copy takes the whole
+     * code and nothing else.
+     */
+    private static String codeBox(OneTimeCode code) {
+        return "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" "
+            +   "style=\"margin:0 0 22px;\"><tr>"
+            + "<td align=\"center\" bgcolor=\"#f1f4f8\" style=\"background:#f1f4f8;border-radius:10px;"
+            +   "padding:20px 12px;\">"
+            + "<span style=\"font-family:'SFMono-Regular',Menlo,Consolas,'Courier New',monospace;"
+            +   "font-size:32px;font-weight:700;letter-spacing:6px;color:" + NAVY + ";\">"
+            +   escape(code.value()) + "</span>"
             + "</td></tr></table>";
     }
 

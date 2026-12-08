@@ -290,8 +290,8 @@ class ConsoleSupportWritesIT extends SupportItSupport {
                 + merchant.getEmail() + " now.");
         assertThat(count("SELECT count(*) FROM audit_events WHERE event_type = 'SUPPORT_CONSOLE_PASSWORD_RESET_SENT' "
                 + "AND target_id = ?1", String.valueOf(merchant.getId()))).isEqualTo(1);
-        verify(email, timeout(10_000)).sendEmail(eq(merchant.getEmail()), eq("Your InnBucks password reset code"),
-                anyString(), anyString());
+        verify(email, timeout(10_000)).sendEmail(eq(merchant.getEmail()), org.mockito.ArgumentMatchers.startsWith("Your Foundry password reset code is "),
+                anyString(), anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         verify(email, never()).sendEmail(eq(merchant.getPhoneNumber()), anyString(), anyString(), anyString());
     }
 

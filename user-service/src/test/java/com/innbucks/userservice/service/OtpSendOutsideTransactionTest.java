@@ -131,7 +131,8 @@ class OtpSendOutsideTransactionTest {
     void resetSendsRunOutsideTheTransaction() {
         List<Boolean> sent = new ArrayList<>();
         doAnswer(inv -> sent.add(inTransaction())).when(sms).sendSms(anyString(), anyString(), anyString());
-        doAnswer(inv -> sent.add(inTransaction())).when(email).sendEmail(anyString(), anyString(), anyString(), anyString());
+        doAnswer(inv -> sent.add(inTransaction())).when(email).sendEmail(anyString(), anyString(), anyString(), anyString(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
 
         service.sendPasswordResetOtpToPhone(PHONE);
         service.sendPasswordResetOtpToEmail("tariro@example.com");
@@ -204,7 +205,7 @@ class OtpSendOutsideTransactionTest {
                 .thenReturn(Optional.empty())
                 .thenAnswer(inv -> Optional.of(savedOtps.get(savedOtps.size() - 1)));
         org.mockito.Mockito.doThrow(new NotificationDeliveryException("down"))
-                .when(email).sendEmail(anyString(), anyString(), anyString(), anyString());
+                .when(email).sendEmail(anyString(), anyString(), anyString(), anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
 
         assertThatThrownBy(() -> service.sendPasswordResetOtpToEmail(address))
                 .isInstanceOf(NotificationDeliveryException.class);
