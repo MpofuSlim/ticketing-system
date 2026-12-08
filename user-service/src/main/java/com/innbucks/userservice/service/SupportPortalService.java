@@ -347,15 +347,16 @@ public class SupportPortalService {
     /** The portal-wide daily ceiling. Fails CLOSED too. */
     private void countToday() {
         String day = LocalDate.now(ZoneOffset.UTC).format(DateTimeFormatter.BASIC_ISO_DATE);
-        Long n;
+        long n;
         try {
+            // Unboxed inside the try: a null answer is "could not count", refused like an outage.
             n = redis.execute(COUNT_TODAY, List.of(DAILY_KEY_PREFIX + portal + ":" + day),
                     String.valueOf(DAILY_TTL.toMillis()));
         } catch (RuntimeException e) {
             log.error("Support portal daily counter unavailable — refusing: {}", e.toString());
             throw SupportPortalException.unavailable();
         }
-        if (n != null && n > dailyLimit) {
+        if (n > dailyLimit) {
             meters.counter(METRIC, "outcome", "rejected", "reason", "daily_limit").increment();
             log.warn("Support portal daily limit reached portal={} count={} limit={}", portal, n, dailyLimit);
             throw SupportPortalException.dailyLimit();

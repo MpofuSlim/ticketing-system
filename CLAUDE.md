@@ -103,8 +103,9 @@ Done, and the owner moves it.**
   repo serves several products. Ticketing work (events, bookings, seats,
   scanning, payments for tickets) goes on **Ticketize (TIC)**. Work for the
   Foundry console and its users (staff and console accounts, roles,
-  organizations, customer support and the bank's support portal) goes on
-  **Foundry Console (FC)**. FC uses the same transition ids (31 In Progress,
+  organizations, customer support and the bank's support portal), and all
+  **Marketplace** and **InnRewards** work, goes on **Foundry Console (FC)**,
+  in this repo and in theirs. FC uses the same transition ids (31 In Progress,
   41 Testing, 51 Done). The support-portal sign-in was first raised as TIC-158
   by mistake; it is FC-61.
 - **In Progress** (id 31): as soon as the work starts (the owner's go on the
