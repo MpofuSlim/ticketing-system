@@ -72,7 +72,18 @@ import java.util.regex.Pattern;
  *   <li>Every refusal of the key, the address or the note is one opaque
  *       {@code 401 support_portal_rejected}.</li>
  *   <li>The note is single-use (Redis SETNX), and the whole portal has a daily
- *       ceiling of exchanges; both fail CLOSED when Redis cannot answer.</li>
+ *       ceiling of exchanges; both fail CLOSED when Redis cannot answer. Every
+ *       exchange that gets past the key and the address counts against the
+ *       ceiling, a refused note included (FC-85): a stolen key spraying bad notes
+ *       must use the ceiling up, not slip under it.</li>
+ *   <li>A phone on the note must be a number this cell can read, else the note
+ *       is refused ({@code note_bad_phone}, FC-85): kept as null it would switch
+ *       the self-action rule off for that agent. A note with no phone is
+ *       accepted (the claim is optional), and {@code SupportAgentResolver} then
+ *       keeps that agent away from every support write.</li>
+ *   <li>These accounts sign in ONLY here: forgot-password, reset-password, the
+ *       password login and the mint refuse them ({@link
+ *       com.innbucks.userservice.security.SupportPortalAgents}).</li>
  * </ul>
  */
 @Service
@@ -82,7 +93,8 @@ public class SupportPortalService {
     static final String METRIC = "user.support_portal.exchange";
     static final String JTI_KEY_PREFIX = "auth:support-portal:jti:";
     static final String DAILY_KEY_PREFIX = "auth:support-portal:daily:";
-    static final String EMAIL_DOMAIN_SUFFIX = ".support-portal.invalid";
+    /** The agent account's synthetic address ends in this; reserved everywhere else (FC-85). */
+    static final String EMAIL_DOMAIN_SUFFIX = "." + com.innbucks.userservice.security.SupportPortalAgents.RESERVED_DOMAIN;
     private static final Duration JTI_GRACE = Duration.ofSeconds(60);
     private static final Duration DAILY_TTL = Duration.ofDays(2);
     private static final Pattern PORTAL_NAME = Pattern.compile("^[a-z0-9-]{2,20}$");
@@ -200,16 +212,26 @@ public class SupportPortalService {
         if (!allowList.allows(clientIp)) {
             throw rejectedUnaudited("ip_not_allowed");
         }
+        // Counted BEFORE the note is read (FC-85): the ceiling bounds what the key
+        // can do, and a refused note is the key being used too.
+        countToday();
         AgentNote agent;
         try {
             agent = verifier.verify(note);
         } catch (NoteInvalidException e) {
             throw rejected("note_" + e.getMessage(), null);
         }
+        String contactPhone = null;
+        if (agent.phone() != null) {
+            contactPhone = MsisdnValidator.normalizeToE164(agent.phone(), deploymentCountry).orElse(null);
+            if (contactPhone == null) {
+                throw rejected("note_bad_phone", agent.agentId());
+            }
+        }
         claimNoteOnce(agent);
-        countToday();
 
-        Minted m = tx.execute(status -> materialise(agent));
+        final String phone = contactPhone;
+        Minted m = tx.execute(status -> materialise(agent, phone));
         if (m == null) throw SupportPortalException.unavailable();
 
         List<String> roles = List.copyOf(m.roles());
@@ -235,15 +257,16 @@ public class SupportPortalService {
 
     // ------------------------------------------------------------------
 
-    /** Finds or creates the agent's account, under a per-agent lock. Runs in one transaction. */
-    private Minted materialise(AgentNote agent) {
+    /**
+     * Finds or creates the agent's account, under a per-agent lock. Runs in one transaction.
+     * {@code contactPhone} is the note's phone in E.164, or null when the note named none.
+     */
+    private Minted materialise(AgentNote agent, String contactPhone) {
         // Two first exchanges for one agent must not both create an account.
         jdbc.query("SELECT pg_advisory_xact_lock(hashtext(?))", rs -> null,
                 "support-portal:" + portal + ":" + agent.agentId());
 
         Set<String> roles = rolesFor(agent);
-        String contactPhone = agent.phone() == null ? null
-                : MsisdnValidator.normalizeToE164(agent.phone(), deploymentCountry).orElse(null);
         String[] names = splitName(agent.name());
 
         List<Long> existing = jdbc.queryForList(

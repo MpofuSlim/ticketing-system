@@ -53,6 +53,12 @@ import java.util.Set;
  *   <li><b>{@code jti} and {@code iat} are required</b> so
  *       {@code FederatedLoginService} can hold every assertion to its
  *       one-use replay guard.</li>
+ *   <li><b>{@code iat} may not be in the future</b> beyond the
+ *       {@link #CLOCK_SKEW_SECONDS} skew (FC-85, 2026-12-08). jjwt checks only
+ *       {@code exp} and {@code nbf}, so an assertion dated a year ahead with a
+ *       five-minute life was accepted and stayed usable until then. Loyalty's
+ *       {@code RegistrationAssertionVerifier} (InnRewards) is this contract's
+ *       twin and needs the same check.</li>
  * </ul>
  *
  * <p>A second, "previous" public key can be configured so a key rotation has an
@@ -65,6 +71,9 @@ import java.util.Set;
 @Component
 @Slf4j
 public class FederationAssertionVerifier {
+
+    /** The clock skew allowed on {@code exp} and on a future {@code iat}. */
+    public static final long CLOCK_SKEW_SECONDS = 30;
 
     /** Signature algorithms we accept. Asymmetric only — see the class javadoc. */
     private static final Set<String> ALLOWED_ALGS = Set.of("RS256", "RS384", "RS512", "ES256", "ES384", "ES512");
@@ -163,6 +172,11 @@ public class FederationAssertionVerifier {
         if (ttl > maxTtlSeconds) {
             throw new AssertionInvalidException("lifetime " + ttl + "s exceeds the permitted " + maxTtlSeconds + "s");
         }
+        // jjwt never looks at iat: a post-dated assertion would otherwise be
+        // accepted with any lifetime of its choosing, measured from a future iat.
+        if (issuedAt.isAfter(Instant.now().plusSeconds(CLOCK_SKEW_SECONDS))) {
+            throw new AssertionInvalidException("iat is in the future");
+        }
         return new VerifiedAssertion(subject, issuedAt, expiresAt, jti);
     }
 
@@ -186,7 +200,7 @@ public class FederationAssertionVerifier {
                 .keyLocator(allowListedKeyLocator(key))
                 .requireIssuer(issuer)
                 .requireAudience(audience)
-                .clockSkewSeconds(30)
+                .clockSkewSeconds(CLOCK_SKEW_SECONDS)
                 .build()
                 .parseSignedClaims(compactJws)
                 .getPayload();

@@ -145,6 +145,23 @@ class RegisterRolesFieldTest {
     }
 
     @Test
+    @DisplayName("FC-85: the support portal's synthetic domain (any subdomain, any case): 400 email_domain_reserved, "
+            + "before the duplicate check")
+    void supportPortalDomainReserved() throws Exception {
+        when(users.existsByEmailIgnoreCase(anyString())).thenReturn(true);
+        for (String email : new String[]{"ag-1042@bank.support-portal.invalid", "AG-1042@Bank.Support-Portal.Invalid",
+                "x@support-portal.invalid"}) {
+            register(email, null)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("This email address can't be used here."))
+                    .andExpect(jsonPath("$.data.errorCode").value("email_domain_reserved"))
+                    .andExpect(jsonPath("$.data.field").value("email"));
+        }
+        verify(users, never()).existsByEmailIgnoreCase(anyString());
+        verify(users, never()).save(any(User.class));
+    }
+
+    @Test
     @DisplayName("a letter-case variant of an address already held: 400 Email already registered (V49)")
     void caseVariantIsADuplicate() throws Exception {
         when(users.existsByEmailIgnoreCase("Rudo@Chikwanha-Traders.co.zw")).thenReturn(true);

@@ -41,6 +41,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 import static com.innbucks.userservice.controller.AdminSupportController.AGENT_NOT_RESOLVED_EXAMPLE;
+import static com.innbucks.userservice.controller.AdminSupportController.AGENT_PHONE_EXAMPLE;
 import static com.innbucks.userservice.controller.AdminSupportController.AUDIT_UNAVAILABLE_EXAMPLE;
 import static com.innbucks.userservice.controller.AdminSupportController.CONSOLE_STAFF_EXAMPLE;
 import static com.innbucks.userservice.controller.AdminSupportController.DISABLED_EXAMPLE;
@@ -163,6 +164,7 @@ public class AdminSupportAppController {
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
                             @ExampleObject(name = "agent_not_resolved", value = AGENT_NOT_RESOLVED_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE),
                             @ExampleObject(name = "staff_target_requires_supervisor", value = STAFF_TARGET_EXAMPLE)
                     })),
@@ -219,6 +221,7 @@ public class AdminSupportAppController {
             @ApiResponse(responseCode = "403", description = "Missing device-security:fraud, or not on this customer",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE),
                             @ExampleObject(name = "staff_target_requires_supervisor", value = STAFF_TARGET_EXAMPLE)
                     })),
@@ -268,6 +271,7 @@ public class AdminSupportAppController {
                             @ExampleObject(name = "fraud_desk_required", value = """
                                     { "code": "403 FORBIDDEN", "message": "Only the fraud desk can lift this block. Escalate with reference SEC-2B6N9R.", "data": { "errorCode": "fraud_desk_required" } }
                                     """),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE)
                     })),
             @ApiResponse(responseCode = "404", description = "No such phone, or not on a number of this search",
@@ -313,6 +317,7 @@ public class AdminSupportAppController {
             @ApiResponse(responseCode = "403", description = "Missing permission, or not on this customer",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE)
                     })),
             @ApiResponse(responseCode = "404", description = "No such phone, or not on a number of this search",
@@ -358,6 +363,7 @@ public class AdminSupportAppController {
             @ApiResponse(responseCode = "403", description = "Missing permission, or not on this customer",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE)
                     })),
             @ApiResponse(responseCode = "404", description = "No such phone, or not on a number of this search",
@@ -406,6 +412,7 @@ public class AdminSupportAppController {
             @ApiResponse(responseCode = "403", description = "Missing device-security:fraud, or not on this customer",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE)
                     })),
             @ApiResponse(responseCode = "404", description = "Not a number of this search",
@@ -448,6 +455,7 @@ public class AdminSupportAppController {
             @ApiResponse(responseCode = "403", description = "Missing permission, or not on this customer",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE)
                     })),
             @ApiResponse(responseCode = "404", description = "Not a number of this search",
@@ -500,6 +508,7 @@ public class AdminSupportAppController {
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
                             @ExampleObject(name = "console_staff_account", value = CONSOLE_STAFF_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE),
                             @ExampleObject(name = "staff_target_requires_supervisor", value = STAFF_TARGET_EXAMPLE)
                     })),

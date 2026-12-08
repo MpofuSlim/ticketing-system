@@ -38,7 +38,10 @@ public class SupportPortalController {
                     + "iss, aud=innbucks-support, sub (the agent's id in the bank's system, a-z 0-9 . _ -, "
                     + "up to 64), jti (unique per note), iat, exp (at most 60 seconds after iat), name, "
                     + "role (AGENT or SUPERVISOR); optional fraudDesk (boolean), email and phone (the "
-                    + "agent's own).",
+                    + "agent's own). iat may be at most 30 seconds ahead of our clock. A phone that is not a "
+                    + "valid mobile number refuses the note. Without a phone the agent can search and view, "
+                    + "but every support action answers 403 agent_phone_required: the rule that stops an agent "
+                    + "acting on their own account needs their number. Markup in name is removed.",
                     example = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJiYW5rLXN1cHBvcnQtcG9ydGFsIiwiYXVkIjoiaW5uYnVja3Mtc3VwcG9ydCIsInN1YiI6ImFnLTEwNDIifQ.c2lnbmF0dXJl")
             String assertion) {}
 
@@ -56,8 +59,13 @@ public class SupportPortalController {
                     name, contact details and role up to date. A note is used once. There is no refresh token: \
                     ask for a new token shortly before `expiresIn` runs out.
 
-                    A wrong key, an address outside the list, a bad, expired or replayed note, and an agent \
-                    InnBucks has switched off are all the same `401 support_portal_rejected`.""")
+                    A wrong key, an address outside the list, a bad, expired, post-dated or replayed note, and an \
+                    agent InnBucks has switched off are all the same `401 support_portal_rejected`. Every call that \
+                    gets past the key and the address counts against the portal's daily limit, a refused note \
+                    included.
+
+                    The agent's InnBucks account signs in only here: it has no password, and forgot-password, \
+                    reset-password and the password login refuse it.""")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Token issued",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """

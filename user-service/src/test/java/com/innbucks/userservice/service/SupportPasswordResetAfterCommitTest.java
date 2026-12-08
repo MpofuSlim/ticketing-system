@@ -140,7 +140,7 @@ class SupportPasswordResetAfterCommitTest {
         UserRepository users = mock(UserRepository.class);
         StaffEligibility eligibility = mock(StaffEligibility.class);
         PasswordResetService service = new PasswordResetService(otp, users, null, null, null, null, null, null,
-                eligibility);
+                eligibility, org.mockito.Mockito.mock(com.innbucks.userservice.security.SupportPortalAgents.class));
         when(users.findByEmail("tariro@example.com")).thenReturn(Optional.of(User.builder().id(1L)
                 .email("tariro@example.com").active(true).approved(true).build()));
         when(users.findByEmail("off@example.com")).thenReturn(Optional.of(User.builder().id(2L)

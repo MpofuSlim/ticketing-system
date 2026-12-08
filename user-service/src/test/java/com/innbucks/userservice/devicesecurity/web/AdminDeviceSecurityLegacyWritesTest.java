@@ -7,6 +7,7 @@ import com.innbucks.userservice.devicesecurity.dto.SupportDTOs.BanRequest;
 import com.innbucks.userservice.devicesecurity.dto.SupportDTOs.BlockRequest;
 import com.innbucks.userservice.devicesecurity.dto.SupportDTOs.FraudFlagRequest;
 import com.innbucks.userservice.devicesecurity.dto.SupportDTOs.NoteRequest;
+import com.innbucks.userservice.security.SupportPortalAgents;
 import com.innbucks.userservice.support.DeviceSecurityReadAccess;
 import com.innbucks.userservice.support.SupportProperties;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -24,6 +26,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -34,6 +38,10 @@ import static org.mockito.Mockito.when;
  * {@code support.legacy-device-writes-enabled}: on (the default) they work as
  * before; off, every one answers {@code 410 use_support_endpoints} before the
  * service is touched, so nothing can reach a customer's phones without a lookup.
+ *
+ * <p>FC-85: a bank support-portal agent gets {@code 403 use_support_endpoints}
+ * from every one of them even while they are on, so an agent acts only through
+ * the writes bound to their own search.
  */
 class AdminDeviceSecurityLegacyWritesTest {
 
@@ -42,6 +50,7 @@ class AdminDeviceSecurityLegacyWritesTest {
     private DeviceSupportService service;
     private DeviceSecurityReadAccess access;
     private SupportProperties props;
+    private JdbcTemplate jdbc;
     private AdminDeviceSecurityController controller;
     private final Authentication auth = new UsernamePasswordAuthenticationToken("agent.one@innbucks.co.zw", null,
             List.of());
@@ -52,11 +61,17 @@ class AdminDeviceSecurityLegacyWritesTest {
         service = mock(DeviceSupportService.class);
         props = new SupportProperties();
         access = mock(DeviceSecurityReadAccess.class);
-        controller = new AdminDeviceSecurityController(service, access, props);
+        jdbc = mock(JdbcTemplate.class);
+        controller = new AdminDeviceSecurityController(service, access, props,
+                new SupportPortalAgents(jdbc));
         when(service.block(any(), any(), any(), any())).thenReturn(new ActionResult(null, "Blocked."));
     }
 
     private List<Executable> everyWrite() {
+        return everyWrite(auth);
+    }
+
+    private List<Executable> everyWrite(Authentication auth) {
         NoteRequest note = new NoteRequest("Caller verified.");
         return List.of(
                 () -> controller.block(DEVICE, new BlockRequest("UNTIL_UNLOCKED", null, "Caller verified."), auth,
@@ -97,6 +112,43 @@ class AdminDeviceSecurityLegacyWritesTest {
     void readsStay() {
         props.setLegacyDeviceWritesEnabled(false);
         assertThat(controller.overview("+263771234567", auth, request).getStatusCode().value()).isEqualTo(200);
+        verify(access).read(any(), any(), any(), any(), any(), any());
+    }
+
+    private static Authentication as(String subject) {
+        return new UsernamePasswordAuthenticationToken(subject, null, List.of());
+    }
+
+    private void assertPortalAgentRefusedEverywhere(Authentication agent) {
+        for (Executable write : everyWrite(agent)) {
+            assertThatThrownBy(write::execute).isInstanceOfSatisfying(DeviceSecurityException.class, e -> {
+                assertThat(e.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                assertThat(e.getErrorCode()).isEqualTo("use_support_endpoints");
+                assertThat(e.getData()).containsEntry("use", "/admin/support/innbucks-app");
+            });
+        }
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    @DisplayName("FC-85: a support-portal agent (its synthetic address) is 403 use_support_endpoints on every write")
+    void portalAgent_byAddress_isRefusedEveryWrite() {
+        assertThat(props.isLegacyDeviceWritesEnabled()).isTrue();
+        assertPortalAgentRefusedEverywhere(as("ag-1042@bank.support-portal.invalid"));
+    }
+
+    @Test
+    @DisplayName("FC-85: an account linked in support_portal_agents is refused too, whatever its address")
+    void portalAgent_byLink_isRefusedEveryWrite() {
+        when(jdbc.queryForObject(anyString(), eq(Boolean.class), eq("ag-7@bank.example"))).thenReturn(true);
+        assertPortalAgentRefusedEverywhere(as("ag-7@bank.example"));
+    }
+
+    @Test
+    @DisplayName("FC-85: the reads stay open to a portal agent (counted and logged as before)")
+    void portalAgent_readsStay() {
+        assertThat(controller.overview("+263771234567", as("ag-1042@bank.support-portal.invalid"), request)
+                .getStatusCode().value()).isEqualTo(200);
         verify(access).read(any(), any(), any(), any(), any(), any());
     }
 }

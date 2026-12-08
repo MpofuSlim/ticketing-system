@@ -1951,14 +1951,67 @@ role's permissions. Every existing support endpoint (user-service
 - **The staff rules see these accounts as ineligible holders and that is
   harmless today:** their tokens carry `perms`, so `JwtFilter` never runs the
   perms-less `StaffMintFilter` path, and they never pass `AuthService.buildResponse`
-  (no refresh token is issued). Flipping `STAFF_ELIGIBILITY_ENFORCEMENT=enforce`
+  (no refresh token is issued; since FC-85 the mint REFUSES them, below). Flipping `STAFF_ELIGIBILITY_ENFORCEMENT=enforce`
   does not touch them; a change that routes them through either path must.
 - **The self-action rule uses the agent's REAL contacts** (the note's email
   and phone, kept on the link row): `SupportAgentResolver` reads them for a
   portal agent, so an agent cannot act on their own InnBucks account.
+- **Agent accounts sign in ONLY through the portal's exchange** (FC-85, owner
+  decision 2026-12-08). Before it, an attacker with nothing but an agent's
+  address could take the account: forgot-password issued a code for it, a guessed
+  code set a password, and the password login forced 2FA enrolment with the
+  attacker's own authenticator and minted a full support session (no portal
+  key, address or signature; nothing withheld in `watch`). Now:
+  - **One helper says who an agent is:** `SupportPortalAgents` (an email on
+    `support-portal.invalid` or any subdomain, OR a `support_portal_agents`
+    link; either alone is enough). Never re-derive it inline.
+  - **forgot-password** is the generic silent 200, nothing issued or sent;
+    support's console reset issues nothing either.
+  - **reset-password** answers "Invalid or expired code" BEFORE the code is
+    looked at (OTP rows carry no purpose, so a code from any flow must not
+    work).
+  - **The password login** answers exactly like an unknown identifier: same
+    `Invalid credentials`, no password check, no strike, no lockout, no mfaToken
+    (audit `AUTH_LOGIN_FAILURE` reason `support_portal_agent`, metric
+    `security.auth.login.failure{reason=support_portal_agent}`; a rise is an
+    attack signal).
+  - **The mint refuses them** (`AuthService`: `issueToken`,
+    `issuePhoneProofToken`, `issueGateScannerToken` before a refresh family is
+    written, and `buildResponse` as the backstop), so no refresh row ever exists
+    for an agent. Their only token is the exchange's, minted by `JwtUtil`
+    directly. Don't route the exchange through `buildResponse`.
+  - **The unbound `/admin/device-security` writes** are `403
+    use_support_endpoints` for an agent whatever `SUPPORT_LEGACY_DEVICE_WRITES_ENABLED`
+    says; the reads stay (counted and logged).
+  - **The domain is reserved** at every self-service email writer
+    (`StaffEligibility.requireEmailNotReserved`: 400 `email_domain_reserved`,
+    "This email address can't be used here.", before the duplicate check), and
+    adding one as an organization member answers like an unknown email. Only
+    `SupportPortalService` writes it.
+- **A note's `phone` is optional, and is checked when present** (FC-85). The
+  Swagger and this section document `email` and `phone` as optional. A phone
+  that does not normalise for the cell refuses the note (`note_bad_phone`,
+  audited, before the note is claimed): kept as null it silently switched the
+  self-action rule off. A note with NO phone is accepted and the agent can search
+  and read, but every support write the self-action rule guards (the console's
+  three, the InnBucks app's eight, sign-out included) is `403
+  agent_phone_required`, before the lookup is read (`SupportAgent.ownPhoneUnknown`,
+  set by `SupportAgentResolver` for a portal agent with no phone on its link
+  row). Foundry staff agents are unaffected. Making `phone` required at the
+  exchange instead (a phone-less agent cannot sign in at all) is the owner's
+  call, and needs the bank told first.
+- **A post-dated note is refused** (`iat` more than the 30 s skew ahead,
+  `note_iat_future`; jjwt never checks `iat`), and the **`name` is cleaned**
+  like an admin note (`MfaService.cleanNote`: markup stripped, entities decoded,
+  control and bidi characters removed; nothing left = `bad_name`): it becomes the
+  account's display name in the console and the audit.
 - **A portal-wide daily ceiling** (`SUPPORT_PORTAL_DAILY_TOKEN_LIMIT`, 5000;
   Lua INCR+PEXPIRE, 2-day TTL) answers `429 support_portal_daily_limit` past
-  it; the per-agent support limiter still applies to every call.
+  it; the per-agent support limiter still applies to every call. **Every
+  exchange that passes the key and the address counts, a refused note
+  included** (FC-85): the ceiling bounds what a stolen key can do, and a key
+  spraying bad notes is the key being used. A wrong key or address never
+  counts (the ceiling is the key's, not the internet's).
 - **The bank must run 2FA on its own portal login**: a portal sign-in is the
   only authentication behind these tokens. Said in the integration guide.
 - **Switch:** `SUPPORT_PORTAL_ENABLED` (false = 404). On with any of the name,
@@ -1970,9 +2023,24 @@ role's permissions. Every existing support endpoint (user-service
   `user-auth-route`); `GatewayRouteTableTest`.
 - **Deploy order:** user-service, then api-gateway. V58 is one new table.
   Rollback is clean: the old image ignores the table, the agents' accounts stay
-  and hold no session it can renew.
+  and hold no session it can renew. **Never roll user-service back past FC-85
+  while the portal is on**: the previous image lets an agent account be taken
+  over by forgot-password (above). FC-85 itself has no migration.
+- **Residual, stated (FC-85):** loyalty-service and marketplace-service take
+  the agent's token directly on `/loyalty/support/**` and
+  `/marketplace/support/**`; whatever self-action rule they apply reads the
+  token, which carries the synthetic address and no phone, so it cannot see a
+  portal agent's real contacts. Check those repos before the portal is switched
+  on anywhere.
 - Pinned by `SupportPortalAssertionVerifierTest`, `SupportPortalServiceTest`,
-  `RoleWriterInventoryTest` and `GatewayRouteTableTest`.
+  `SupportPortalAgentsTest`, `SupportPortalAgentSignInTest` (forgot, reset,
+  login and every mint refused, by address and by link alone),
+  `AdminDeviceSecurityLegacyWritesTest`, `SupportAgentResolverTest`,
+  `ConsoleSupportActionsTest` / `InnbucksAppSupportActionsTest`
+  (`agent_phone_required`), `RegisterRolesFieldTest` /
+  `ReservedDomainAtEveryEmailWriterTest` (the reserved domain),
+  `FederationAssertionVerifierTest` (future `iat`), `RoleWriterInventoryTest`
+  and `GatewayRouteTableTest`.
 
 ## Bookings carry WHO is coming (booking-service V22)
 
@@ -2632,6 +2700,13 @@ no further change and cannot tell how the customer proved themselves.
   shape for the whole fleet; keep them in lock-step. The **audience differs on
   purpose** (`innbucks-foundry` vs `innbucks-loyalty`): a registration proof must
   never double as a login, and the verifier requires both `iss` and `aud`.
+- **A post-dated assertion is refused** (FC-85, 2026-12-08): an `iat` more than
+  30 s ahead (`FederationAssertionVerifier.CLOCK_SKEW_SECONDS`, the same skew as
+  `exp`) is `iat is in the future`. jjwt checks only `exp` and `nbf`, so an
+  assertion dated a year ahead with a five-minute life was accepted and stayed
+  usable (once) until then. **Still open in the twin:** loyalty-service's
+  `RegistrationAssertionVerifier` (InnRewards repo) is kept in lock-step with
+  this verifier and needs the same check; nothing in this repo flags it.
 - **Only ever a CUSTOMER — enforced in TWO places, because the guard alone was a
   hole.** `FederatedLoginService` refuses a phone belonging to an account with NO
   customer role (`not_a_customer`), except a business owner, who gains CUSTOMER
@@ -3132,7 +3207,9 @@ agent token can call directly — it would bypass all of it.
   `SUPPORT_LEGACY_DEVICE_WRITES_ENABLED`** (true until the console has moved;
   false = `410 use_support_endpoints` before anything is read, Swagger
   `deprecated`). Their reads are untouched. Flip it per cell once the console
-  calls the bound routes.
+  calls the bound routes. **A bank support-portal agent gets `403
+  use_support_endpoints` from all seven, whatever the switch says** (FC-85), so
+  the portal acts only through the lookup-bound routes.
 - **"Sign out of the Super app"** (`POST /admin/support/innbucks-app/sign-out`,
   `device-security:manage`) is for a lost or stolen phone, in one transaction:
   `DeviceSupportService.blockForSignOut` bans every phone of the number not

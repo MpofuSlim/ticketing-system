@@ -57,7 +57,9 @@ import java.util.UUID;
  *       lookup, fresh, that returned the console section, with the target among
  *       its accounts.</li>
  *   <li><b>Self-action</b>: 403 {@code support_self_action} when the lookup's keys
- *       are the agent's own.</li>
+ *       are the agent's own. Before the lookup is read, a bank support-portal
+ *       agent with no phone on record is refused 403 {@code agent_phone_required}
+ *       (FC-85): the rule cannot see whether the customer's number is theirs.</li>
  *   <li><b>Staff targets</b>: when the keys reach an InnBucks staff account (a
  *       FRESH read, not the flag stored with the lookup) the agent needs
  *       {@code support-staff-targets:manage} — 403
@@ -249,6 +251,9 @@ public class ConsoleSupportActions {
         String lookupId = body.lookupId();
         SupportLookupBinding.Bound bindingResult = null;
         try {
+            // 2a. The self-action rule must be able to see the agent's own phone
+            // (FC-85): a portal agent whose note named none acts on nobody.
+            agent.requireOwnPhoneKnown();
             // 2. Lookup binding.
             bindingResult = binding.bind(agent, lookupId, ConsoleSupportSection.NAME, String.valueOf(userId));
             SupportLookupBinding.Bound bound = bindingResult;

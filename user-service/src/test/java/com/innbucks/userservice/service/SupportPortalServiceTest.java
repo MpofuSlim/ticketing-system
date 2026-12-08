@@ -267,6 +267,67 @@ class SupportPortalServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("FC-85: a note refused after the key and address passed still counts against the daily ceiling")
+    void rejectedNotesCount() {
+        SupportPortalService s = service();
+        assertThat(errorCode(() -> s.exchange(KEY, note(b -> b.claim("role", "ADMIN")), IP)))
+                .isEqualTo("401 support_portal_rejected");
+        verify(redis).execute(any(RedisScript.class), anyList(), any());
+
+        // Past the ceiling, a stolen key spraying bad notes is stopped by the ceiling too.
+        when(redis.execute(any(RedisScript.class), anyList(), any())).thenReturn(4L);
+        assertThat(errorCode(() -> s.exchange(KEY, "not-even-a-jwt", IP))).isEqualTo("429 support_portal_daily_limit");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("a wrong key or address never reaches the counter (the ceiling is the key's, not the internet's)")
+    void keylessCallersDoNotCount() {
+        SupportPortalService s = service();
+        assertThat(errorCode(() -> s.exchange("ibsp_wrong", note(), IP))).isEqualTo("401 support_portal_rejected");
+        assertThat(errorCode(() -> s.exchange(KEY, note(), "198.51.100.9"))).isEqualTo("401 support_portal_rejected");
+        verify(redis, never()).execute(any(RedisScript.class), anyList(), any());
+    }
+
+    @Test
+    @DisplayName("FC-85: a phone on the note that is not a readable number refuses the note, nothing is created")
+    void unreadablePhone() {
+        when(jdbc.queryForList(anyString(), eq(Long.class), any(), any())).thenReturn(List.of());
+        when(users.findByEmail(anyString())).thenReturn(Optional.empty());
+        for (String phone : List.of("12345", "not-a-phone", "+1")) {
+            assertThat(errorCode(() -> service().exchange(KEY, note(b -> b.claim("phone", phone)), IP)))
+                    .isEqualTo("401 support_portal_rejected");
+        }
+        verify(audit, org.mockito.Mockito.times(3)).recordFailure(eq(AuditEventType.SUPPORT_PORTAL_TOKEN_REJECTED),
+                any(), any(), any(), any(), eq("note_bad_phone"), any(), any());
+        verify(users, never()).saveAndFlush(any());
+        // Refused before it is claimed: the bank may sign a corrected note.
+        verify(values, never()).setIfAbsent(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
+    @DisplayName("FC-85: a note with no phone is accepted (the claim is optional) and stores no phone")
+    void noPhone() {
+        when(jdbc.queryForList(anyString(), eq(Long.class), any(), any())).thenReturn(List.of());
+        when(users.findByEmail(anyString())).thenReturn(Optional.empty());
+
+        Map<String, Object> claims = new java.util.HashMap<>(Map.of("name", "Tariro Moyo", "role", "AGENT"));
+        Instant now = Instant.now();
+        String noPhone = Jwts.builder()
+                .issuer("bank-support-portal")
+                .audience().add(SupportPortalAssertionVerifier.AUDIENCE).and()
+                .subject("ag-1042").id("n-" + System.nanoTime())
+                .issuedAt(Date.from(now)).expiration(Date.from(now.plusSeconds(60)))
+                .claims(claims)
+                .signWith(bank.getPrivate(), Jwts.SIG.RS256).compact();
+
+        assertThat(service().exchange(KEY, noPhone, IP).token()).isEqualTo("tok");
+        verify(jdbc).update(anyString(), eq(77L), eq("bank"), eq("ag-1042"), eq("Tariro Moyo"), any(),
+                org.mockito.ArgumentMatchers.isNull(), eq("AGENT"), eq(false));
+    }
+
+    @Test
     @DisplayName("names split into first and last; a single name keeps a placeholder surname")
     void names() {
         assertThat(SupportPortalService.splitName("Tariro  Moyo Chikwanha"))
