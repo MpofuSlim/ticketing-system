@@ -26,7 +26,6 @@ import com.innbucks.userservice.service.AuditEventType;
 import com.innbucks.userservice.service.AuditService;
 import com.innbucks.userservice.util.MsisdnMasking;
 import com.innbucks.userservice.util.MsisdnValidator;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -62,7 +61,6 @@ import java.util.UUID;
  * path a fraudster would take.
  */
 @Service
-@Slf4j
 public class DeviceSupportService {
 
     private static final Set<BanReason> FRAUD_DESK_ONLY = EnumSet.of(BanReason.SHARED_DEVICE,

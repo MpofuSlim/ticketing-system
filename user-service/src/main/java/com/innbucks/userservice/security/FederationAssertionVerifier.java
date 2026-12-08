@@ -7,7 +7,6 @@ import io.jsonwebtoken.Locator;
 import io.jsonwebtoken.ProtectedHeader;
 import io.jsonwebtoken.security.SignatureException;
 import jakarta.annotation.PostConstruct;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -69,7 +68,6 @@ import java.util.Set;
  * trying each key is the only way to tell which one signed it.
  */
 @Component
-@Slf4j
 public class FederationAssertionVerifier {
 
     /** The clock skew allowed on {@code exp} and on a future {@code iat}. */

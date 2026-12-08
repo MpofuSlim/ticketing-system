@@ -1,6 +1,5 @@
 package com.innbucks.bookingservice.client;
 
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
@@ -21,7 +20,6 @@ import org.springframework.stereotype.Component;
  * {@code EventChangeNotificationService}) are unchanged. Failures surface as
  * {@link NotificationDeliveryException} so callers keep best-effort semantics.
  */
-@Slf4j
 @Component
 public class SmsNotificationClient {
 

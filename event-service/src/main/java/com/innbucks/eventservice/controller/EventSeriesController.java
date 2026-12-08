@@ -23,7 +23,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.bind.annotation.RequestPart;
@@ -56,7 +55,6 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/events/series")
 @Validated
-@Slf4j
 @Tag(name = "Event series", description = "Recurring events: one set-up, a date for every start in the booking "
         + "window. Set the template up with the ordinary event endpoints.")
 public class EventSeriesController {

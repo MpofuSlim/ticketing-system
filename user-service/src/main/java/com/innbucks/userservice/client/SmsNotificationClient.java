@@ -1,6 +1,5 @@
 package com.innbucks.userservice.client;
 
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
@@ -21,7 +20,6 @@ import org.springframework.stereotype.Component;
  * {@link NotificationDeliveryException} so callers keep best-effort / fallback
  * semantics. Never logs the message body — it may contain an OTP or password.
  */
-@Slf4j
 @Component
 public class SmsNotificationClient {
 

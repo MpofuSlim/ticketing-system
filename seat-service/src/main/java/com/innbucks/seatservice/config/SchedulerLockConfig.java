@@ -4,8 +4,7 @@ import jakarta.annotation.PostConstruct;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.provider.jdbctemplate.JdbcTemplateLockProvider;
 import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,11 +31,10 @@ import javax.sql.DataSource;
  * the idempotent CREATE in {@link #ensureShedlockTable()} for the H2
  * test profile where Flyway is disabled).
  */
+@Slf4j
 @Configuration
 @EnableSchedulerLock(defaultLockAtMostFor = "PT5M")
 public class SchedulerLockConfig {
-
-    private static final Logger log = LoggerFactory.getLogger(SchedulerLockConfig.class);
 
     private final DataSource dataSource;
 

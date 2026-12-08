@@ -12,7 +12,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -35,7 +34,6 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/bookings/queue")
 @Tag(name = "On-sale queue", description = "Join a high-demand event's queue and get an admission pass (TIC-52)")
-@Slf4j
 public class QueueController {
 
     private final QueueService queue;

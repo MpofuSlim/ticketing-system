@@ -18,7 +18,6 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -40,7 +39,6 @@ import java.util.UUID;
  * the checkout checks one before booking; {@code POST /bookings} applies it
  * (its {@code promoCode} field). Rides the gateway's {@code /bookings/**} route.
  */
-@Slf4j
 @RestController
 @RequestMapping("/bookings/promo-codes")
 @RequiredArgsConstructor

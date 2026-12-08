@@ -13,7 +13,6 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -38,7 +37,6 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/invoices/billing-config")
 @RequiredArgsConstructor
-@Slf4j
 @Tag(name = "Invoice Billing Config",
         description = "Per-organizer commission rate + billing cycle used when generating invoices. "
                 + "Organizers without an entry use the deployment defaults.")
