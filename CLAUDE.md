@@ -4355,6 +4355,14 @@ answering a different way round it:
   a booking nobody can pay for is only a hold. IP, not the catch-all's raw
   `Authorization` key, which the caller picks. Tills and the super app book with
   no session, so they were IP-keyed already. Pinned in `GatewayRouteTableTest`.
+- **Gateway `payment-create-route`** (TIC-171): POST, exact path `/payments`,
+  IP-keyed (`preAuthIpKeyResolver`), fail-safe, 2/s burst 20
+  (`PAYMENTS_CREATE_RATE_LIMIT_*`), ahead of `payment-service-write-route`. Under
+  the write catch-all `POST /payments` was keyed on the raw `Authorization`
+  header, so a made-up value per request had no limit, and each request is a
+  partner call (an InnBucks code, a Paynow payment, an EcoCash prompt). Roomier
+  than booking creation because Ticketize web re-sends `POST /payments` while a
+  buyer waits. Pinned in `GatewayRouteTableTest`.
 - **booking-service, per purchaser phone**: at most 5 unpaid (PENDING or
   CANCELLED) bookings made in 15 minutes (`app.booking.unpaid-per-number.*`,
   `BOOKING_UNPAID_PER_NUMBER_MAX` / `_WINDOW`; 0 = off). The next is `429

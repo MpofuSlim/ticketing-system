@@ -63,7 +63,7 @@ class GatewayRouteTableTest {
             "payment-internal-deny", "payment-service-read-route",
             "payments-innbucks-write-route", "ecocash-notify-write-route",
             "paynow-result-write-route", "payment-otp-write-route",
-            "payment-service-write-route",
+            "payment-create-route", "payment-service-write-route",
             "loyalty-internal-deny", "loyalty-partner-registration-route",
             "loyalty-session-refresh-route", "loyalty-voucher-partner-route", "loyalty-service-route",
             "marketplace-internal-deny", "marketplace-service-route",
@@ -119,7 +119,7 @@ class GatewayRouteTableTest {
             "scans-route", "brand-assets-route",
             "payment-service-read-route", "payments-innbucks-write-route",
             "ecocash-notify-write-route", "paynow-result-write-route", "payment-otp-write-route",
-            "payment-service-write-route",
+            "payment-create-route", "payment-service-write-route",
             "loyalty-partner-registration-route", "loyalty-session-refresh-route",
             "loyalty-voucher-partner-route",
             "loyalty-service-route", "marketplace-service-route", "loans-service-route");
@@ -157,7 +157,7 @@ class GatewayRouteTableTest {
             "auth-support-portal-token-route",
             "payment-service-read-route", "payments-innbucks-write-route",
             "ecocash-notify-write-route", "paynow-result-write-route", "payment-otp-write-route",
-            "payment-service-write-route",
+            "payment-create-route", "payment-service-write-route",
             // Not SMS-cost or payment, but the same fail-open hazard: this route
             // is unauthenticated and enumerable, so its limiter is the only
             // access control it has.
@@ -415,6 +415,27 @@ class GatewayRouteTableTest {
                 .filter(f -> "RequestRateLimiter".equals(f.getName()))
                 .flatMap(f -> f.getArgs().values().stream())
                 .anyMatch(v -> v != null && v.contains(text));
+    }
+
+    @Test
+    void paymentCreateRouteIsPostOnlyExactPathIpKeyedAndFailsSafe_beforeTheWriteCatchAll() {
+        // TIC-171: keyed on the Authorization header, a made-up value per
+        // request had no limit at all.
+        assertThat(predicateArgs("payment-create-route", "Method")).containsExactly("POST");
+        assertThat(predicateArgs("payment-create-route", "Path")).containsExactly("/payments");
+        var args = route("payment-create-route").getFilters().stream()
+                .filter(f -> "RequestRateLimiter".equals(f.getName()))
+                .findFirst().orElseThrow().getArgs();
+        assertThat(args.get("key-resolver"))
+                .as("must key on IP, never the caller-chosen Authorization header")
+                .contains("preAuthIpKeyResolver");
+        assertThat(args.get("redis-rate-limiter.replenishRate")).isEqualTo("2");
+        assertThat(args.get("redis-rate-limiter.burstCapacity")).isEqualTo("20");
+        assertThat(usesResilientLimiter("payment-create-route")).isTrue();
+        List<String> order = routes().stream().map(RouteDefinition::getId).toList();
+        assertThat(order.indexOf("payment-create-route"))
+                .as("payment-create-route must match before the /payments/** write catch-all")
+                .isBetween(0, order.indexOf("payment-service-write-route") - 1);
     }
 
     @Test
