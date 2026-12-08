@@ -28,6 +28,8 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+// FC-89: these cases drive the retired customer sign-up endpoints, so they switch them back on.
+@org.springframework.test.context.TestPropertySource(properties = "auth.customer-registration.enabled=true")
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")

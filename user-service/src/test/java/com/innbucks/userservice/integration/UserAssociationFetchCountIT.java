@@ -66,6 +66,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * refresh 19 → 18; a customer support search 47 → 45. Sign-in, the mint and
  * JwtFilter are unchanged (10 / 15 / 21 and 7 / 11).
  */
+// FC-89: these cases drive the retired customer sign-up endpoints, so they switch them back on.
+@org.springframework.test.context.TestPropertySource(properties = "auth.customer-registration.enabled=true")
 class UserAssociationFetchCountIT extends SupportItSupport {
 
     @Autowired TenantProfileRepository tenantProfiles;
