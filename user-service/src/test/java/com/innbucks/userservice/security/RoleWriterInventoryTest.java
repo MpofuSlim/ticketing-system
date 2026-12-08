@@ -93,6 +93,14 @@ class RoleWriterInventoryTest {
                         + "MERCHANT_ADMIN (mayAlsoBeCustomer: never a staff, shop or team role), and the session it "
                         + "mints is scoped to CUSTOMER.",
                 "new_user", 1, "mutate_roles", 1);
+        writer("service/SupportPortalService.java",
+                "GUARDED — the bank support portal's agents (FC-61): creates an account only under its own "
+                        + "synthetic <id>@<portal>.support-portal.invalid address (never a staff domain, never "
+                        + "deliverable), and sets roles only on accounts it created (linked in "
+                        + "support_portal_agents), only to CALL_CENTER_AGENT / CALL_CENTER_SUPERVISOR / "
+                        + "FRAUD_DESK, after the portal key, its address allow-list and the bank's signed note. "
+                        + "A role change bumps the token version.",
+                "new_user", 1, "set_roles", 1);
         writer("service/BusinessRegistrationService.java",
                 "GUARDED — sets the email of a customer-only account (no staff profile) that holds the "
                         + "registering phone, after the phone is proven with a code; register has already run "

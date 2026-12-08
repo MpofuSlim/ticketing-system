@@ -99,6 +99,15 @@ Done, and the owner moves it.**
   status itself is renamed in Jira's workflow it still reads "In Review
   (QA/UAT)"; that is the same status. Renaming it is a Jira admin change: check
   afterwards that the reassign-to-Tawanda automation still fires.
+- **Pick the board by product, not by repo (owner rule, 2026-12-08).** This
+  repo serves several products. Ticketing work (events, bookings, seats,
+  scanning, payments for tickets) goes on **Ticketize (TIC)**. Work for the
+  Foundry console and its users (staff and console accounts, roles,
+  organizations, customer support and the bank's support portal), and all
+  **Marketplace** and **InnRewards** work, goes on **Foundry Console (FC)**,
+  in this repo and in theirs. FC uses the same transition ids (31 In Progress,
+  41 Testing, 51 Done). The support-portal sign-in was first raised as TIC-158
+  by mistake; it is FC-61.
 - **In Progress** (id 31): as soon as the work starts (the owner's go on the
   build list), before any code. Don't wait to be asked.
 - **Testing:** as soon as the PR is open and ready (not a draft). In TIC the
@@ -1894,6 +1903,76 @@ Loyalty needed no change.
   endpoints ride `user-admin-route`.
 - **Rotation:** issue the new key, let the partner switch, then revoke the old
   one. A merchant can hold several live keys.
+
+## The bank's support portal signs agents in (user-service V58, FC-61)
+
+**Customer support runs on the bank's own support portal, not the Foundry
+console (owner decision, 2026-12-08: "we only have one portal for support...
+anyone with access to it will be doing support").** The portal holds ONE portal
+key; for each agent it signs a short note, and trades key + note at
+`POST /auth/support-portal/token` for a 15-minute token carrying the support
+role's permissions. Every existing support endpoint (user-service
+`/admin/support/**`, loyalty `/loyalty/support/**`, marketplace
+`/marketplace/support/**`) then works unchanged.
+
+- **Two credentials, checked in order:** `X-Api-Key` (compared constant-time
+  against `SUPPORT_PORTAL_API_KEY_SHA256`; only the hash is configured) and the
+  caller's `X-Real-IP` against `SUPPORT_PORTAL_ALLOWED_IPS` (literals/CIDR,
+  `PosIpAllowList`). Both refusals are one opaque `401 support_portal_rejected`,
+  counted and logged, **never audited**: a keyless caller must not be able to
+  write to the audit chain. Only refusals after the key and address passed
+  (a bad note, a replay, a deactivated agent) are audited
+  `SUPPORT_PORTAL_TOKEN_REJECTED`.
+- **The note** (`SupportPortalAssertionVerifier`): RS256/384/512 only, signed
+  with the BANK's key (`SUPPORT_PORTAL_ASSERTION_PUBLIC_KEY`, `_PREVIOUS_` for
+  rotation), `iss` = `SUPPORT_PORTAL_ASSERTION_ISSUER`, `aud` =
+  `innbucks-support` (never the federation audience), `exp − iat ≤ 60s`, `jti`
+  single-use (Redis SETNX, fail closed 503). Claims: `sub` (the bank's agent id,
+  `[a-z0-9._-]{1,64}` after lower-casing), `name`, `role` (`AGENT` |
+  `SUPERVISOR`), optional `fraudDesk` (boolean only), `email`, `phone`. A text
+  claim with a control or format character is refused. A malformed key fails
+  the boot.
+- **Each agent is a real account** (`support_portal_agents` links it), created
+  at its first token under `<id>@<portal>.support-portal.invalid` (never a staff
+  domain, never deliverable) with an unusable password. That is what makes
+  `JwtFilter`'s live `(token_version, active)` read, the support access log, the
+  per-agent limit, the audit trail and loyalty's and marketplace's `perms`
+  checks work with no change. Roles follow the note on every exchange:
+  `CALL_CENTER_AGENT` or `CALL_CENTER_SUPERVISOR`, plus `FRAUD_DESK`; a change
+  goes through `setRoles` + `TokenVersionBumper.bump`, so the old token dies.
+  Nothing else can hold these accounts' roles: they are never staff-profiled
+  and never promoted.
+- **The kill switch is ours:** deactivating the account
+  (`PUT /admin/users/{id}/active false`) refuses its next exchange
+  (`agent_deactivated`) and ends its live token at once. Known residual:
+  reactivating it through the same endpoint answers 409
+  `use_staff_endpoints` (it holds a staff role) and `/admin/staff/{id}/reactivate`
+  needs a staff profile it lacks; until that is decided, reactivate by SQL.
+- **The staff rules see these accounts as ineligible holders and that is
+  harmless today:** their tokens carry `perms`, so `JwtFilter` never runs the
+  perms-less `StaffMintFilter` path, and they never pass `AuthService.buildResponse`
+  (no refresh token is issued). Flipping `STAFF_ELIGIBILITY_ENFORCEMENT=enforce`
+  does not touch them; a change that routes them through either path must.
+- **The self-action rule uses the agent's REAL contacts** (the note's email
+  and phone, kept on the link row): `SupportAgentResolver` reads them for a
+  portal agent, so an agent cannot act on their own InnBucks account.
+- **A portal-wide daily ceiling** (`SUPPORT_PORTAL_DAILY_TOKEN_LIMIT`, 5000;
+  Lua INCR+PEXPIRE, 2-day TTL) answers `429 support_portal_daily_limit` past
+  it; the per-agent support limiter still applies to every call.
+- **The bank must run 2FA on its own portal login**: a portal sign-in is the
+  only authentication behind these tokens. Said in the integration guide.
+- **Switch:** `SUPPORT_PORTAL_ENABLED` (false = 404). On with any of the name,
+  key hash, addresses or public key missing = 503
+  `support_portal_unconfigured` + a HALF-PROVISIONED boot ERROR. Metric
+  `user.support_portal.exchange{outcome,reason}`.
+- **Gateway:** `auth-support-portal-token-route` (POST, exact path, IP-keyed,
+  fail-safe, `AUTH_SUPPORT_PORTAL_TOKEN_RATE_LIMIT_*` 10/60, before
+  `user-auth-route`); `GatewayRouteTableTest`.
+- **Deploy order:** user-service, then api-gateway. V58 is one new table.
+  Rollback is clean: the old image ignores the table, the agents' accounts stay
+  and hold no session it can renew.
+- Pinned by `SupportPortalAssertionVerifierTest`, `SupportPortalServiceTest`,
+  `RoleWriterInventoryTest` and `GatewayRouteTableTest`.
 
 ## Bookings carry WHO is coming (booking-service V22)
 

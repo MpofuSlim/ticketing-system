@@ -193,6 +193,25 @@ spring:
                     key-resolver: "#{@preAuthIpKeyResolver}"
                     rate-limiter: "#{@resilientRedisRateLimiter}"
 
+            # The bank support portal's sign-in (FC-61): a portal key plus a
+            # signed agent note for a 15-minute support token. Unauthenticated
+            # and session-minting, so IP-keyed and fail-safe like the POS token.
+            # The bank's servers send every agent's call from a few addresses,
+            # so the burst is sized for a call centre, not one till.
+            - id: auth-support-portal-token-route
+              uri: lb://user-service
+              predicates:
+                - Path=/auth/support-portal/token
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${AUTH_SUPPORT_PORTAL_TOKEN_RATE_LIMIT_REPLENISH_PER_SECOND:10}
+                    redis-rate-limiter.burstCapacity: ${AUTH_SUPPORT_PORTAL_TOKEN_RATE_LIMIT_BURST_CAPACITY:60}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@preAuthIpKeyResolver}"
+                    rate-limiter: "#{@resilientRedisRateLimiter}"
+
             # 2FA endpoints: rate-limit per-IP to bound TOTP/backup-code brute
             # force. Keyed by the hardcoded-IP preAuthIpKeyResolver — the default
             # gatewayKeyResolver keys on the raw unvalidated bearer, which a

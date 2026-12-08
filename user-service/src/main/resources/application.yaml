@@ -283,6 +283,21 @@ sales-agent-invite:
 # which comes only from the dedicated user-service-support-signing Secret.
 support:
   enabled: ${SUPPORT_ENABLED:true}
+  # The bank's support portal signs its agents in (FC-61). Off = 404.
+  # On needs ALL of: the key's SHA-256 (hex; the key itself is never stored),
+  # the portal servers' addresses, and the bank's RSA public key. Missing any
+  # is a HALF-PROVISIONED boot ERROR and a 503 on every exchange.
+  portal:
+    enabled: ${SUPPORT_PORTAL_ENABLED:false}
+    name: ${SUPPORT_PORTAL_NAME:bank}
+    api-key-sha256: ${SUPPORT_PORTAL_API_KEY_SHA256:}
+    allowed-ips: ${SUPPORT_PORTAL_ALLOWED_IPS:}
+    daily-token-limit: ${SUPPORT_PORTAL_DAILY_TOKEN_LIMIT:5000}
+    assertion:
+      public-key: ${SUPPORT_PORTAL_ASSERTION_PUBLIC_KEY:}
+      previous-public-key: ${SUPPORT_PORTAL_ASSERTION_PREVIOUS_PUBLIC_KEY:}
+      issuer: ${SUPPORT_PORTAL_ASSERTION_ISSUER:bank-support-portal}
+      max-ttl-seconds: ${SUPPORT_PORTAL_ASSERTION_MAX_TTL_SECONDS:60}
   # How long a lookup can back a detail read or a write.
   lookup-binding-ttl: ${SUPPORT_LOOKUP_BINDING_TTL:PT30M}
   limiter:

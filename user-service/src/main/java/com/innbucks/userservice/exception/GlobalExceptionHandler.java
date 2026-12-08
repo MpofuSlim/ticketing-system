@@ -338,6 +338,18 @@ public class GlobalExceptionHandler {
                 .body(ApiResult.of(ex.getStatus(), ex.getMessage(), data));
     }
 
+    /** The support portal's token exchange (FC-61). Same shape as the POS key's. */
+    @ExceptionHandler(SupportPortalException.class)
+    public ResponseEntity<ApiResult<Map<String, String>>> handleSupportPortal(SupportPortalException ex) {
+        log.info("Support portal request refused status={} errorCode={}",
+                ex.getStatus().value(), ex.getErrorCode());
+        Map<String, String> data = new LinkedHashMap<>();
+        data.put("errorCode", ex.getErrorCode());
+        return ResponseEntity.status(ex.getStatus())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(ApiResult.of(ex.getStatus(), ex.getMessage(), data));
+    }
+
     /** Where {@link #handleStaffPolicy} answers {@code no-store}: the customer-support surface. */
     static final String SUPPORT_PATH_PREFIX = "/admin/support/";
 

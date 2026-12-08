@@ -388,6 +388,17 @@ public enum AuditEventType {
     SUPPORT_CONSOLE_PASSWORD_RESET_SENT,
     SUPPORT_CONSOLE_MFA_RESET,
     /**
+     * The bank's support portal (FC-61): an agent's account created at its
+     * first exchange, an agent's support roles changed by the portal's note,
+     * and an exchange refused after the portal key and address were accepted
+     * (a bad note, a replay, an agent InnBucks switched off). A wrong key or
+     * address is counted and logged only, never audited: an attacker without
+     * the key must not be able to write to the chain.
+     */
+    SUPPORT_PORTAL_AGENT_CREATED,
+    SUPPORT_PORTAL_AGENT_ROLES_CHANGED,
+    SUPPORT_PORTAL_TOKEN_REJECTED,
+    /**
      * An InnBucks app (DTX) write made through customer support
      * ({@code /admin/support/innbucks-app/**}): block, ban, unlock, remove,
      * reset trust, fraud flag or cancel codes. REQUIRED, sealed last like the
