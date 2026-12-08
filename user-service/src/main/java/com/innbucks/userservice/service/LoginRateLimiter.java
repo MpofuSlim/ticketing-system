@@ -141,8 +141,8 @@ public class LoginRateLimiter {
      * @param identifier email or msisdn from the login request body;
      *                   {@code null}/blank is treated as a missing-key
      *                   case and only the per-IP bucket is incremented.
-     * @param ip         client IP (X-Forwarded-For if present, else
-     *                   {@code request.getRemoteAddr}).
+     * @param ip         the per-address key, {@code ClientAddress.rateLimitKey}
+     *                   (nginx's X-Real-IP; an IPv6 client by its /64, FC-92).
      */
     public void checkLogin(String identifier, String ip) {
         enforce("login", identifier, ip,

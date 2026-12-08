@@ -36,7 +36,7 @@ public abstract class SupportItSupport extends StaffItSupport {
 
     /**
      * A real session for an ENROLLED account (password, then TOTP); returns
-     * "Bearer …". Signs in from its own forwarded address: the login limiter's
+     * "Bearer …". Signs in from its own address (X-Real-IP, as nginx sets it; FC-92): the login limiter's
      * per-IP window is shared by every IT in a cached context (CI has no Redis,
      * so it is the in-memory window), and these ITs sign many agents in — they
      * must not spend the budget the other ITs' 127.0.0.1 sign-ins rely on.
@@ -45,14 +45,14 @@ public abstract class SupportItSupport extends StaffItSupport {
         String ip = "10.77." + java.util.concurrent.ThreadLocalRandom.current().nextInt(256) + "."
                 + java.util.concurrent.ThreadLocalRandom.current().nextInt(1, 255);
         String mfaToken = data(mockMvc.perform(post("/auth/login")
-                        .header("X-Device-Id", DEVICE).header("X-Forwarded-For", ip)
+                        .header("X-Device-Id", DEVICE).header("X-Real-IP", ip)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("identifier", account.getEmail(),
                                 "password", PASSWORD))))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk()))
                 .at("/mfaToken").asText();
         JsonNode session = data(mockMvc.perform(post("/auth/login/mfa")
-                        .header("X-Device-Id", DEVICE).header("X-Forwarded-For", ip)
+                        .header("X-Device-Id", DEVICE).header("X-Real-IP", ip)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("mfaToken", mfaToken,
                                 "code", totp(TOTP_SECRET)))))
