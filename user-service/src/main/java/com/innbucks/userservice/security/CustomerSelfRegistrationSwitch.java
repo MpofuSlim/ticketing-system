@@ -56,11 +56,7 @@ public class CustomerSelfRegistrationSwitch {
 
     /** Whether {@code request} is one of the retired customer sign-up paths. */
     static boolean isRetired(HttpServletRequest request) {
-        String path = PATHS.getPathWithinApplication(request);
-        if (path == null) {
-            return false;
-        }
-        String normalised = path.replaceAll("/{2,}", "/");
+        String normalised = PATHS.getPathWithinApplication(request).replaceAll("/{2,}", "/");
         for (String prefix : RETIRED_PREFIXES) {
             String bare = prefix.substring(0, prefix.length() - 1);
             if (normalised.startsWith(prefix) || normalised.equals(bare)) {
