@@ -100,7 +100,7 @@ class IdempotencyFilterTest {
         IdempotencyFilter filter = new IdempotencyFilter(store);
 
         MockHttpServletRequest reqA = new MockHttpServletRequest("POST", "/bookings");
-        reqA.setRemoteAddr("10.0.0.1");
+        reqA.addHeader("X-Real-IP", "10.0.0.1");
         reqA.addHeader("Idempotency-Key", "guest-key");
         MockHttpServletResponse resA = new MockHttpServletResponse();
         filter.doFilterInternal(reqA, resA, (req, res) -> {
@@ -111,7 +111,7 @@ class IdempotencyFilterTest {
 
         // Same key, different IP — must not replay.
         MockHttpServletRequest reqB = new MockHttpServletRequest("POST", "/bookings");
-        reqB.setRemoteAddr("10.0.0.2");
+        reqB.addHeader("X-Real-IP", "10.0.0.2");
         reqB.addHeader("Idempotency-Key", "guest-key");
         MockHttpServletResponse resB = new MockHttpServletResponse();
         AtomicInteger executed = new AtomicInteger();
@@ -124,30 +124,87 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void xForwardedFor_takesPrecedenceOverRemoteAddr() throws Exception {
-        IdempotencyStore store = new InMemoryIdempotencyStore();
+    void guestsBehindTheGateway_withNoRealIp_areNeverCached_andNeverShareAScope() throws Exception {
+        // TIC-172: the gateway strips X-Forwarded-For and its own address is
+        // every guest's remote address, so without X-Real-IP there is no scope.
+        IdempotencyStore store = mock(IdempotencyStore.class);
         IdempotencyFilter filter = new IdempotencyFilter(store);
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings");
+        req.setRemoteAddr("10.42.0.7");
+        req.addHeader("X-Forwarded-For", "203.0.113.5");
+        req.addHeader("Idempotency-Key", "guest-key");
+        FilterChain chain = mock(FilterChain.class);
 
-        MockHttpServletRequest reqA = new MockHttpServletRequest("POST", "/bookings");
-        reqA.setRemoteAddr("10.0.0.1"); // gateway IP
-        reqA.addHeader("X-Forwarded-For", "203.0.113.5, 10.0.0.1");
-        reqA.addHeader("Idempotency-Key", "guest-key");
-        MockHttpServletResponse resA = new MockHttpServletResponse();
-        filter.doFilterInternal(reqA, resA, (req, res) -> ((HttpServletResponse) res).setStatus(201));
+        filter.doFilterInternal(req, new MockHttpServletResponse(), chain);
 
-        // Second guest with same key but different real IP behind the same gateway.
-        MockHttpServletRequest reqB = new MockHttpServletRequest("POST", "/bookings");
-        reqB.setRemoteAddr("10.0.0.1");
-        reqB.addHeader("X-Forwarded-For", "198.51.100.7, 10.0.0.1");
-        reqB.addHeader("Idempotency-Key", "guest-key");
-        MockHttpServletResponse resB = new MockHttpServletResponse();
-        AtomicInteger executed = new AtomicInteger();
-        filter.doFilterInternal(reqB, resB, (req, res) -> {
-            executed.incrementAndGet();
-            ((HttpServletResponse) res).setStatus(201);
-        });
+        verify(chain).doFilter(any(), any());
+        verifyNoInteractions(store);
+    }
 
-        assertEquals(1, executed.get(), "different real-client IPs must not share a scope");
+    @Test
+    void realIp_isALiteralOnly_andAnIpv6GuestIsScopedByItsSlash64() {
+        MockHttpServletRequest r = new MockHttpServletRequest();
+        r.addHeader("X-Real-IP", "203.0.113.5");
+        assertEquals("203.0.113.5", IdempotencyFilter.realIp(r));
+
+        MockHttpServletRequest twice = new MockHttpServletRequest();
+        twice.addHeader("X-Real-IP", "203.0.113.5");
+        twice.addHeader("X-Real-IP", "203.0.113.5");
+        assertEquals("203.0.113.5", IdempotencyFilter.realIp(twice));
+
+        MockHttpServletRequest disagree = new MockHttpServletRequest();
+        disagree.addHeader("X-Real-IP", "203.0.113.5, 198.51.100.7");
+        assertNull(IdempotencyFilter.realIp(disagree));
+
+        MockHttpServletRequest name = new MockHttpServletRequest();
+        name.addHeader("X-Real-IP", "evil.example");
+        assertNull(IdempotencyFilter.realIp(name), "never resolve a name");
+
+        MockHttpServletRequest v6a = new MockHttpServletRequest();
+        v6a.addHeader("X-Real-IP", "2001:db8:1:2::abcd");
+        MockHttpServletRequest v6b = new MockHttpServletRequest();
+        v6b.addHeader("X-Real-IP", "2001:db8:1:2:ffff::1");
+        assertEquals("2001:db8:1:2::/64", IdempotencyFilter.realIp(v6a));
+        assertEquals(IdempotencyFilter.realIp(v6a), IdempotencyFilter.realIp(v6b));
+    }
+
+    @Test
+    void onlyBookingCreationAndTheBoxOffice_areCached() {
+        IdempotencyFilter filter = new IdempotencyFilter(mock(IdempotencyStore.class));
+        for (String path : List.of("/bookings", "/bookings/box-office")) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", path);
+            req.addHeader("Idempotency-Key", "k-1");
+            assertFalse(filter.shouldNotFilter(req), path);
+        }
+        for (String path : List.of("/bookings/promo-codes/check", "/bookings/queue/e1",
+                "/bookings/ticket-check", "/bookings/view/abc/refund", "/tickets/scan", "/bookings/")) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", path);
+            req.addHeader("Idempotency-Key", "k-1");
+            assertTrue(filter.shouldNotFilter(req), path + " must not be cached");
+        }
+        MockHttpServletRequest put = new MockHttpServletRequest("PUT", "/bookings");
+        put.addHeader("Idempotency-Key", "k-1");
+        assertTrue(filter.shouldNotFilter(put));
+    }
+
+    @Test
+    void aKeyThatIsTooLongOrOddlyShaped_is400_andNothingIsStoredOrRun() throws Exception {
+        for (String bad : List.of("a".repeat(65), "has space", "semi;colon", "ключ")) {
+            IdempotencyStore store = mock(IdempotencyStore.class);
+            IdempotencyFilter filter = new IdempotencyFilter(store);
+            authenticate("alice@example.com");
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings");
+            req.addHeader("Idempotency-Key", bad);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            FilterChain chain = mock(FilterChain.class);
+
+            filter.doFilterInternal(req, res, chain);
+
+            assertEquals(400, res.getStatus());
+            assertTrue(res.getContentAsString().contains("IDEMPOTENCY_KEY_INVALID"));
+            verify(chain, never()).doFilter(any(), any());
+            verifyNoInteractions(store);
+        }
     }
 
     @Test
@@ -295,7 +352,7 @@ class IdempotencyFilterTest {
 
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings");
         req.addHeader("Idempotency-Key", "oom-1");
-        req.setRemoteAddr("10.0.0.9");
+        req.addHeader("X-Real-IP", "10.0.0.9");
         MockHttpServletResponse res = new MockHttpServletResponse();
 
         assertDoesNotThrow(() -> filter.doFilterInternal(req, res, (rq, rs) -> {

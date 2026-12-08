@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Intercepts mutating requests that carry an {@code Idempotency-Key} header.
@@ -30,8 +31,10 @@ import java.util.UUID;
  * entry that survives for {@link #COMPLETED_TTL_SECONDS}; on non-2xx or
  * exception the reservation is released so a client retry can proceed.
  *
- * <p>The cache key is namespaced by caller identity (JWT email if
- * authenticated, else client IP) so user B cannot replay user A's cached
+ * <p>Only {@link #CACHED_POST_PATHS} are cached, with a key matching
+ * {@link #KEY_SHAPE} (TIC-172). The cache key is namespaced by caller identity
+ * (the session's subject or account; a guest by the {@code X-Real-IP} address,
+ * and uncached when there is none) so user B cannot replay user A's cached
  * response by guessing or stealing the Idempotency-Key.
  */
 @Component
@@ -40,7 +43,6 @@ import java.util.UUID;
 public class IdempotencyFilter extends OncePerRequestFilter {
 
     public static final String HEADER = "Idempotency-Key";
-    private static final Set<String> MUTATING_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
     // 24 hours — same as payment-service's filter. The previous 10-min TTL was
     // shorter than realistic payment-processor retry windows: a payment-service
     // call that timed out and retried at minute 11 would find the cache expired,
@@ -56,9 +58,23 @@ public class IdempotencyFilter extends OncePerRequestFilter {
 
     private final IdempotencyStore store;
 
+    /**
+     * The ONLY paths whose responses are cached (TIC-172): creating a booking
+     * and a box office sale. Every other path passes straight through,
+     * whatever headers it carries. Cached on any path, a public endpoint that
+     * answers 200 to anyone (the promo-code check) let an anonymous caller write
+     * a 24-hour Redis entry per request, under a key of any size, and fill the
+     * cell's Redis ({@code noeviction}). A new path is cached only by adding it.
+     */
+    static final Set<String> CACHED_POST_PATHS = Set.of("/bookings", "/bookings/box-office");
+
+    /** A key is a client-minted token (a UUID): bounded, and safe in a log line and a Redis key. */
+    static final Pattern KEY_SHAPE = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !MUTATING_METHODS.contains(request.getMethod().toUpperCase())
+        return !"POST".equalsIgnoreCase(request.getMethod())
+                || !CACHED_POST_PATHS.contains(request.getRequestURI())
                 || isBlank(request.getHeader(HEADER));
     }
 
@@ -69,7 +85,23 @@ public class IdempotencyFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
 
         String key = request.getHeader(HEADER);
+        if (!KEY_SHAPE.matcher(key).matches()) {
+            response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+            response.setContentType("application/json");
+            response.getWriter().write("{\"code\":\"400 BAD_REQUEST\","
+                    + "\"message\":\"Idempotency-Key must be 1 to 64 letters, digits, '-' or '_' (send a UUID).\","
+                    + "\"data\":{\"errorCode\":\"IDEMPOTENCY_KEY_INVALID\"}}");
+            log.warn("Idempotency-Key refused (bad shape, length={}) path={}",
+                    key.length(), RequestPaths.forLog(request.getRequestURI()));
+            return;
+        }
         String scope = resolveScope(request);
+        if (scope == null) {
+            // A guest whose address we cannot read: never one shared scope
+            // (one guest would replay another's answer); run it uncached.
+            chain.doFilter(request, response);
+            return;
+        }
         String cacheKey = request.getMethod() + " " + request.getRequestURI() + "#" + scope + "#" + key;
 
         Optional<IdempotencyEntry> existing = store.get(cacheKey);
@@ -168,8 +200,8 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     /**
      * Namespace the cache by caller identity so user B can't replay user A's
      * cached response with a known/guessed Idempotency-Key. Authenticated
-     * callers scope by JWT subject; guests scope by IP (X-Forwarded-For
-     * left-most token if present, else the immediate peer).
+     * callers scope by JWT subject; guests by their X-Real-IP address, or not
+     * at all (null) when there is none to read.
      */
     private String resolveScope(HttpServletRequest request) {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
@@ -194,18 +226,53 @@ public class IdempotencyFilter extends OncePerRequestFilter {
         if (userUuid != null) {
             return "account:" + userUuid;
         }
-        return "ip:" + extractClientIp(request);
+        String ip = realIp(request);
+        return ip == null ? null : "ip:" + ip;
     }
 
-    private String extractClientIp(HttpServletRequest request) {
-        String xff = request.getHeader("X-Forwarded-For");
-        if (xff != null && !xff.isBlank()) {
-            int comma = xff.indexOf(',');
-            return (comma >= 0 ? xff.substring(0, comma) : xff).trim();
+    /**
+     * TIC-172: a guest is scoped by the address nginx puts in {@code X-Real-IP}
+     * (the gateway passes it through; it strips {@code X-Forwarded-For}, and the
+     * remote address is the gateway pod's, so both put every guest in one
+     * scope). Accepted only as an address literal, the same value if repeated,
+     * never looked up; an IPv6 address is scoped by its /64. Anything else is
+     * null: the request runs uncached.
+     */
+    static String realIp(HttpServletRequest request) {
+        java.util.Enumeration<String> headers = request.getHeaders("X-Real-IP");
+        String value = null;
+        if (headers == null) return null;
+        while (headers.hasMoreElements()) {
+            for (String part : headers.nextElement().split(",")) {
+                String v = part.trim();
+                if (v.isEmpty()) continue;
+                if (value != null && !value.equals(v)) return null;
+                value = v;
+            }
         }
-        String remote = request.getRemoteAddr();
-        return remote != null ? remote : "unknown";
+        if (value == null) return null;
+        if (IPV4.matcher(value).matches()) return value;
+        if (value.indexOf(':') >= 0 && IPV6_CHARS.matcher(value).matches()) {
+            try {
+                // A literal of hex digits, ':' and '.' only: no name to resolve.
+                java.net.InetAddress a = java.net.InetAddress.getByName(value);
+                if (a instanceof java.net.Inet6Address) {
+                    byte[] b = a.getAddress();
+                    return String.format("%x:%x:%x:%x::/64",
+                            ((b[0] & 0xff) << 8) | (b[1] & 0xff), ((b[2] & 0xff) << 8) | (b[3] & 0xff),
+                            ((b[4] & 0xff) << 8) | (b[5] & 0xff), ((b[6] & 0xff) << 8) | (b[7] & 0xff));
+                }
+                return a.getHostAddress();
+            } catch (java.net.UnknownHostException e) {
+                return null;
+            }
+        }
+        return null;
     }
+
+    private static final Pattern IPV4 = Pattern.compile(
+            "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$");
+    private static final Pattern IPV6_CHARS = Pattern.compile("^[0-9A-Fa-f:.]{2,45}$");
 
     private static boolean isBlank(String s) {
         return s == null || s.isBlank();
