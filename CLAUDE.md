@@ -3587,6 +3587,21 @@ query per category under every seat query.
   reading its items, one statement more each: 4 / 5 / 6. See "Booking stock:
   one lock order".)
 
+- **No interval job ticks during a booking-service IT (TIC-170).** Every IT
+  context has its own scheduler with ONE thread. A `fixedDelay` job with no
+  initial delay ticks as the context starts, inside the first test. That added
+  the expiry sweep's candidate query to `LazyAssociationsPostgresIT`'s
+  extend-hold count (5, not 4). A tick that calls a mocked client while a test
+  stubs it takes the stub (Mockito is not thread-safe for that): the
+  event-cancellation sweep left `BookingPromoCodePostgresIT`'s ownership lookup
+  unstubbed, so the create got a 403. `application-it.yaml` puts the first tick
+  and every later one of the queue, expiry and event-cancellation jobs a day
+  away (`app.booking.queue.initial-delay-ms` and
+  `app.booking.expiration-initial-delay-ms`, both 0 by default in
+  production). A new interval job needs an `initialDelayString` property set
+  there too, or `IntegrationProfileQuietSchedulerTest` fails. Tests call a job
+  directly when they want it.
+
 ## user-service fetch plan: what is lazy, what stays eager, and why
 
 Open-in-view is off, so a lazy relation touched outside a transaction throws
