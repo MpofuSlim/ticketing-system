@@ -1849,6 +1849,24 @@ staff address.
   back only as an emergency, and re-invite the INVITED accounts after rolling
   forward.
 
+## Every wrong reset code is counted (user-service, FC-88)
+
+**A password-reset code dies after three wrong guesses, whatever the reset
+call then does.** `OtpService.verifyPasswordResetOtp` consumes the code in its
+OWN committed transaction (`requiresNew`), like the gate, business-registration
+and sales-agent codes. It used to join `PasswordResetService.resetPassword`'s
+transaction, which throws `PasswordChangeException` on a wrong code, so the
+failed-attempt count and the third-miss delete rolled back with the refusal:
+a reset code could be guessed for its whole 5 minutes, limited only by the
+gateway's per-address rate. A right code is now consumed for good even if the
+reset then fails (the person asks for a new code: the safe side).
+
+- **A new caller of a code check that then throws must not undo the count.**
+  Count in a transaction of its own, or the check is decoration.
+- Pinned by `PasswordResetWrongGuessesPostgresIT` (real Postgres, through
+  `POST /auth/reset-password`: one wrong code is counted, three void the code,
+  the right code first time still resets).
+
 ## POS API keys — a machine sign-in for a merchant's till system (user-service V51)
 
 **A merchant's point-of-sale backend (e.g. GAAP's cloud) signs in with an API

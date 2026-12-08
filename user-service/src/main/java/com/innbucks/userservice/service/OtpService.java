@@ -382,10 +382,20 @@ public class OtpService {
      * semantics as {@link #verifyOtp} but WITHOUT {@link #finalizeVerification}
      * — a forgot-password caller is an existing user proving phone ownership,
      * not a customer registration to materialise (or a phoneVerified flip).
+     *
+     * <p><b>Commits on its own</b> (FC-88), like the business-registration and
+     * gate codes. {@code PasswordResetService.resetPassword} calls this inside
+     * its own transaction and throws on a wrong code, which rolled the
+     * failed-attempt count (and the third-miss delete) back with it: a reset
+     * code could be guessed for its whole life, limited only by the gateway's
+     * per-address rate. A wrong guess now stays counted whatever the caller
+     * does next. A right one is consumed for good too, so a reset that then
+     * fails needs a new code — the safe side.
      */
-    @Transactional
     public boolean verifyPasswordResetOtp(String phoneNumber, String code) {
-        boolean ok = consumeOtp(phoneNumber, code);
+        if (code == null || code.isBlank()) return false;
+        boolean ok = Boolean.TRUE.equals(TransactionPhases.inTransaction(requiresNew,
+                () -> consumeOtp(phoneNumber, code)));
         log.info("Password-reset OTP verify phone={} ok={}", MsisdnMasking.mask(phoneNumber), ok);
         return ok;
     }
