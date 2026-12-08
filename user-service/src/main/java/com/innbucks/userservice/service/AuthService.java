@@ -1683,7 +1683,9 @@ public class AuthService implements ApplicationEventPublisherAware {
                 user.getUserUuid(), organizerUuid, user.isMustChangePassword() && !gateOnly, orgScope,
                 // The account's home cell, not its phone prefix: shop staff may
                 // hold any number (a South African till operator lives here).
-                user.getHomeCountry());
+                user.getHomeCountry(),
+                // FC-90: marks a phone-only session, refused on the business surfaces.
+                phoneProof);
 
         return AuthResponseDTO.builder()
                 .token(newToken)

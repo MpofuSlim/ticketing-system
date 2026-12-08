@@ -154,6 +154,13 @@ public class JwtFilter extends OncePerRequestFilter {
                 writeGateSessionOnly(response);
                 return;
             }
+            // FC-90: a session proved by a phone alone (the Super app, a gate
+            // sign-in) never administers a business: no password or second
+            // factor stands behind it. Refused before the session read.
+            if (jwtUtil.extractPhoneProof(claims) && PhoneProofSession.isBusinessPath(request)) {
+                writePhoneSessionNotAllowed(response);
+                return;
+            }
 
             String email = jwtUtil.extractEmail(claims);
 
@@ -324,6 +331,17 @@ public class JwtFilter extends OncePerRequestFilter {
         response.getWriter().write(
                 "{\"code\":\"" + code + "\",\"message\":\"" + message + "\",\"data\":null}"
         );
+    }
+
+    /** FC-90: 403 for a phone-only session on a business surface ({@link PhoneProofSession}). */
+    private void writePhoneSessionNotAllowed(HttpServletResponse response) throws IOException {
+        SecurityContextHolder.clearContext();
+        response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        response.setContentType("application/json");
+        response.setCharacterEncoding("UTF-8");
+        response.getWriter().write(
+                "{\"code\":\"403 FORBIDDEN\",\"message\":\"Sign in to the Foundry portal to manage your business.\","
+                        + "\"data\":{\"errorCode\":\"phone_session_not_allowed\"}}");
     }
 
     /**

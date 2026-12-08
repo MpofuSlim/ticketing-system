@@ -2642,6 +2642,21 @@ the marketplace onto it.
 - **Phone-proof sessions carry no organization claims and cannot switch**
   (403 `organization_context_not_allowed`), for the same reason they carry no
   `merchantId`: a phone proof is not a staff login.
+- **Nor can they administer a business (FC-90, 2026-12-08).** The claims alone
+  were not enough: `/organizations/**` and `/users/me/service-requests` identify
+  the caller by `userUuid` and read authority from the live
+  `organization_members` row, so a stolen Super app session could add an
+  attacker's own account as ADMIN or OWNER. Every phone-only mint (the Super
+  app's `/auth/exchange`, a gate sign-in) now carries `phoneProof: true`
+  (`JwtUtil.PHONE_PROOF_CLAIM`, omitted on every other token), and `JwtFilter`
+  answers it 403 `phone_session_not_allowed` on those paths
+  (`PhoneProofSession.isBusinessPath`, decoded path) before the session read.
+  Business administration is the Foundry portal's, behind password and 2FA.
+  The Super app never called them (staging logs; its "team members" are gate
+  scanners, in event-service, untouched). **A new business surface in
+  user-service goes in `isBusinessPath`.** Residual: a token minted before the
+  deploy carries no marker, for up to its 15 minutes. Pinned by
+  `JwtFilterPhoneProofSessionTest` and `PhoneProofScopeTest`.
 - **Belonging to an organization requires 2FA** (`MfaPolicy.isSystemUser`),
   whatever the roles say: a plain CUSTOMER added as STAFF now works for a
   business and is challenged like staff. Fails CLOSED. The **refresh MFA guard skips phone-proof
