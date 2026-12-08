@@ -2157,4 +2157,24 @@ class AuthServiceTest {
                 eq("tariro.moyo@innbucks.co.zw"), any(), any(), any(), eq("staff_invite_pending"), any(), any());
         verifyNoInteractions(refreshRepo);
     }
+
+    @Test
+    void changePassword_refusesARefreshTokenAsItsBearer() {
+        // FC-94: the refresh token is signed like an access token; it must not
+        // change a password. Refused before anything is read.
+        UserRepository userRepo = mock(UserRepository.class);
+        JwtUtil jwt = mock(JwtUtil.class);
+        when(jwt.isTokenValid(anyString())).thenReturn(true);
+        when(jwt.isRefreshToken(anyString())).thenReturn(true);
+        TokenRevocationService rev = mock(TokenRevocationService.class);
+
+        AuthService svc = withLockoutConfig(new AuthService(userRepo, mock(TenantProfileRepository.class),
+                mock(CustomerProfileRepository.class), mock(PasswordEncoder.class), jwt, rev,
+                mock(RefreshTokenService.class), mock(RefreshTokenRepository.class), mock(AuditService.class)));
+
+        assertThrows(AuthService.PasswordChangeException.class, () -> svc.changePassword("a-refresh-token",
+                changeReq("current", "new-pw"), com.innbucks.userservice.service.AuditContext.none()));
+        verifyNoInteractions(userRepo);
+        verify(rev, never()).requireCurrentSession(anyString(), anyLong());
+    }
 }

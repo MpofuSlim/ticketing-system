@@ -141,6 +141,13 @@ public class JwtFilter extends OncePerRequestFilter {
                 writeUnauthorized(response, "INVALID_TOKEN", "Token is invalid or expired");
                 return;
             }
+            // FC-94: a refresh token is never an access token (no userUuid, so no
+            // revocation reaches it, and it lives for days). Same answer as an
+            // invalid token, so a client simply refreshes.
+            if (JwtUtil.isRefreshToken(claims)) {
+                writeUnauthorized(response, "INVALID_TOKEN", "Token is invalid or expired");
+                return;
+            }
             if (tokenRevocationService.isRevoked(token)) {
                 writeUnauthorized(response, "TOKEN_REVOKED", "Token has been revoked");
                 return;
