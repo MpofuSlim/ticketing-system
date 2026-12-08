@@ -2807,6 +2807,34 @@ no further change and cannot tell how the customer proved themselves.
   over the public key. Until then the endpoint stays off and the super app has no
   path to any `CUSTOMER`-gated endpoint — that is the documented state, not a bug.
 
+## Our own customer sign-up is retired (user-service, FC-89)
+
+**Super app customers register and sign in through the InnBucks IT
+middleware, which reaches us only at `POST /auth/exchange` (owner decision,
+2026-12-08: "anything to do with the customer is done by IT authentication,
+not ours").** Our own customer sign-up, `/auth/customer/**` (tier 1 to 4 and
+the tier lookup) and `/auth/otp/**` (the customer OTP request and verify), is
+switched off: `auth.customer-registration.enabled` (`AUTH_CUSTOMER_REGISTRATION_ENABLED`,
+default false) makes every request under those prefixes, any method, a 404
+before anything is read (`CustomerSelfRegistrationSwitch`, a servlet filter
+ahead of security; the path is matched decoded).
+
+- **Why.** nginx logs showed 0 calls to them in about 10 days on staging and on
+  production, against 26 and 351 calls to `/auth/exchange`. Live and unused,
+  they carried three holes: tier 2 takes the phone from the body and only
+  checks it was verified in the last 30 minutes (every Super app sign-in
+  refreshes that), so anyone could set a customer's email and reset their
+  password; tier 1 sent an SMS to any number behind a limiter keyed on a
+  bearer the caller makes up; and both said whether a number was registered.
+- **Never switch it back on as it is.** The code is still there, holes
+  included. A host that needs it back needs tier 2 to take the phone from the
+  caller's session first.
+- Untouched: `/auth/exchange`, gate sign-in, business registration and its
+  phone code, password reset, the device-security paths.
+- Pinned by `CustomerSelfRegistrationSwitchTest`. `AuthControllerIT` and
+  `UserAssociationFetchCountIT` switch it on for themselves, since they drive
+  the old endpoints.
+
 ## One account for the app and the business (user-service, owner's go 2026-11-04)
 
 **An InnBucks app customer can register a business on the number their app

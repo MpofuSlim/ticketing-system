@@ -129,6 +129,11 @@ mfa:
 # Off by default (404). Enabled with no key = 503 on every call + a
 # HALF-PROVISIONED boot ERROR (FederationProvisioningCheck).
 auth:
+  # FC-89: our own Super app customer sign-up (/auth/customer/**, /auth/otp/**)
+  # is retired; customers sign up through the IT middleware and reach us at
+  # /auth/exchange. false = every one of those paths is a 404.
+  customer-registration:
+    enabled: ${AUTH_CUSTOMER_REGISTRATION_ENABLED:false}
   federation:
     enabled: ${AUTH_FEDERATION_ENABLED:false}
     public-key: ${AUTH_FEDERATION_PUBLIC_KEY:}
