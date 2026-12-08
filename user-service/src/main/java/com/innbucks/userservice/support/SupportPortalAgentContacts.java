@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * The real contact details of a bank support-portal agent (TIC-158,
+ * The real contact details of a bank support-portal agent (FC-61,
  * {@code support_portal_agents}). Their account's email is synthetic, so the
  * support self-action rule must compare the customer against THESE instead:
  * an agent must never act on their own InnBucks account.

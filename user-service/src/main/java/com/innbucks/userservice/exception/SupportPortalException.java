@@ -3,7 +3,7 @@ package com.innbucks.userservice.exception;
 import org.springframework.http.HttpStatus;
 
 /**
- * Refusals of the support portal's token exchange (TIC-158). Rendered like
+ * Refusals of the support portal's token exchange (FC-61). Rendered like
  * {@link PosApiKeyException}: {@code data.errorCode}, {@code no-store}.
  *
  * <p>Every refusal of the key, the address or the agent note is ONE opaque

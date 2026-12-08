@@ -283,7 +283,7 @@ sales-agent-invite:
 # which comes only from the dedicated user-service-support-signing Secret.
 support:
   enabled: ${SUPPORT_ENABLED:true}
-  # The bank's support portal signs its agents in (TIC-158). Off = 404.
+  # The bank's support portal signs its agents in (FC-61). Off = 404.
   # On needs ALL of: the key's SHA-256 (hex; the key itself is never stored),
   # the portal servers' addresses, and the bank's RSA public key. Missing any
   # is a HALF-PROVISIONED boot ERROR and a 503 on every exchange.

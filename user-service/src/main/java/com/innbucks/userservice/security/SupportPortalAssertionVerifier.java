@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
 
 /**
  * Verifies the agent note the bank's support portal signs for every token
- * exchange (TIC-158): a compact RS256/RS384/RS512 JWS, signed with the bank's
+ * exchange (FC-61): a compact RS256/RS384/RS512 JWS, signed with the bank's
  * private key, of which InnBucks holds only the public half.
  *
  * <p>Claims: {@code iss} (configured), {@code aud} = {@code innbucks-support},

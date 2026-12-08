@@ -152,7 +152,7 @@ class GatewayRouteTableTest {
             // Unauthenticated and session-minting from a POS API key (V51): the
             // per-IP cap is the only brake on guessing keys.
             "auth-pos-token-route",
-            // The same for the bank support portal's token (TIC-158): the
+            // The same for the bank support portal's token (FC-61): the
             // per-IP cap is the only brake on guessing the portal key.
             "auth-support-portal-token-route",
             "payment-service-read-route", "payments-innbucks-write-route",

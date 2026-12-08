@@ -44,7 +44,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * The bank's support portal signs its agents in (TIC-158, owner's go 2026-12-08).
+ * The bank's support portal signs its agents in (FC-61, owner's go 2026-12-08).
  *
  * <p>The portal is the only support screen, and anyone the bank lets into it
  * does support, so its agents hold no InnBucks staff account, invite or InnBucks

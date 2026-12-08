@@ -51,7 +51,7 @@ public class SupportAgentResolver {
         }
         User u = account.get();
         if (portalAgents != null) {
-            // A bank support-portal agent (TIC-158): the account's email is synthetic,
+            // A bank support-portal agent (FC-61): the account's email is synthetic,
             // so the self-action rule compares the agent's REAL email and phone.
             var portal = portalAgents.find(u.getId());
             if (portal.isPresent()) {

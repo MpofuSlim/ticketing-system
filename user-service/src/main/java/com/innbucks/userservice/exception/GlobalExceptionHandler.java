@@ -338,7 +338,7 @@ public class GlobalExceptionHandler {
                 .body(ApiResult.of(ex.getStatus(), ex.getMessage(), data));
     }
 
-    /** The support portal's token exchange (TIC-158). Same shape as the POS key's. */
+    /** The support portal's token exchange (FC-61). Same shape as the POS key's. */
     @ExceptionHandler(SupportPortalException.class)
     public ResponseEntity<ApiResult<Map<String, String>>> handleSupportPortal(SupportPortalException ex) {
         log.info("Support portal request refused status={} errorCode={}",

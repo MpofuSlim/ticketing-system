@@ -21,7 +21,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The bank's support portal signs an agent in (TIC-158). Server to server only:
+ * The bank's support portal signs an agent in (FC-61). Server to server only:
  * the portal's key never goes to a browser.
  */
 @RestController

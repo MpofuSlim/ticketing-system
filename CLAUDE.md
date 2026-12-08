@@ -1895,7 +1895,7 @@ Loyalty needed no change.
 - **Rotation:** issue the new key, let the partner switch, then revoke the old
   one. A merchant can hold several live keys.
 
-## The bank's support portal signs agents in (user-service V58, TIC-158)
+## The bank's support portal signs agents in (user-service V58, FC-61)
 
 **Customer support runs on the bank's own support portal, not the Foundry
 console (owner decision, 2026-12-08: "we only have one portal for support...

@@ -94,7 +94,7 @@ class RoleWriterInventoryTest {
                         + "mints is scoped to CUSTOMER.",
                 "new_user", 1, "mutate_roles", 1);
         writer("service/SupportPortalService.java",
-                "GUARDED — the bank support portal's agents (TIC-158): creates an account only under its own "
+                "GUARDED — the bank support portal's agents (FC-61): creates an account only under its own "
                         + "synthetic <id>@<portal>.support-portal.invalid address (never a staff domain, never "
                         + "deliverable), and sets roles only on accounts it created (linked in "
                         + "support_portal_agents), only to CALL_CENTER_AGENT / CALL_CENTER_SUPERVISOR / "

@@ -20,7 +20,7 @@ import java.util.function.Consumer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** TIC-158: the bank portal's signed agent note. */
+/** FC-61: the bank portal's signed agent note. */
 class SupportPortalAssertionVerifierTest {
 
     static final String ISSUER = "bank-support-portal";

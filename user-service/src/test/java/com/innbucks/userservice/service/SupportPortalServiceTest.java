@@ -48,7 +48,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** TIC-158: the bank support portal's token exchange. */
+/** FC-61: the bank support portal's token exchange. */
 class SupportPortalServiceTest {
 
     static final String KEY = "ibsp_k3Zr9QxT0b1LmN8pWcVd2eFgHh4iJj5k";

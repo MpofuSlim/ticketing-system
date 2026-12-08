@@ -193,7 +193,7 @@ spring:
                     key-resolver: "#{@preAuthIpKeyResolver}"
                     rate-limiter: "#{@resilientRedisRateLimiter}"
 
-            # The bank support portal's sign-in (TIC-158): a portal key plus a
+            # The bank support portal's sign-in (FC-61): a portal key plus a
             # signed agent note for a 15-minute support token. Unauthenticated
             # and session-minting, so IP-keyed and fail-safe like the POS token.
             # The bank's servers send every agent's call from a few addresses,

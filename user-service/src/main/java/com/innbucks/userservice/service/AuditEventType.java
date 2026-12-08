@@ -388,7 +388,7 @@ public enum AuditEventType {
     SUPPORT_CONSOLE_PASSWORD_RESET_SENT,
     SUPPORT_CONSOLE_MFA_RESET,
     /**
-     * The bank's support portal (TIC-158): an agent's account created at its
+     * The bank's support portal (FC-61): an agent's account created at its
      * first exchange, an agent's support roles changed by the portal's note,
      * and an exchange refused after the portal key and address were accepted
      * (a bad note, a replay, an agent InnBucks switched off). A wrong key or
