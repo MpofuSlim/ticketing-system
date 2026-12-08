@@ -111,6 +111,7 @@ public class EventReminderController {
     }
 
     private static String phoneOf(Authentication authentication) {
-        return AuthenticatedCaller.phoneNumber(authentication);
+        // TIC-174: only a phone-proved session's number is the caller's own.
+        return AuthenticatedCaller.provenPhone(authentication);
     }
 }

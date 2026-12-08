@@ -62,6 +62,16 @@ public final class AuthenticatedCaller {
         return details == null ? null : details.phoneNumber();
     }
 
+    /**
+     * The session's phone when a phone proved it, else null (TIC-174). Every
+     * read that treats the number as the caller's OWN (their tickets, their
+     * bookings, a refund, reminders) uses this, never {@link #phoneNumber}.
+     */
+    public static String provenPhone(Authentication auth) {
+        JwtAuthDetails details = details(auth);
+        return details == null ? null : details.provenPhone();
+    }
+
     private static JwtAuthDetails details(Authentication auth) {
         if (auth == null) return null;
         Object details = auth.getDetails();

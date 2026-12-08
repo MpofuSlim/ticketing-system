@@ -1805,6 +1805,34 @@ none, so it worked there as a signed-in session for days, after sign-out too.
 - Pinned by each service's `JwtFilterParseOnceTest.aRefreshToken_*` and
   `AuthServiceTest.changePassword_refusesARefreshTokenAsItsBearer`.
 
+## The session's phone counts only when a phone proved it (TIC-174)
+
+**booking-service and event-service treat a token's `phoneNumber` as the
+caller's OWN number only when the token also carries `phoneProof: true`**
+(FC-90: the Super app's `/auth/exchange` and the gate sign-in, kept on refresh).
+user-service puts `users.phone_number` on every token, Foundry password logins
+included, and business registration stores a NEW number without proving it. So
+whoever registered a business with a buyer's number and was approved could read
+that buyer's tickets and QR codes (`GET /bookings/me/tickets`), their bookings
+(`GET /bookings/phone/{own}`), refund their booking (signed-in postponement
+refund), subscribe them to reminders, and act on gate invites sent to them.
+
+- booking-service: `JwtAuthDetails.provenPhone()` / `AuthenticatedCaller.provenPhone`.
+  Every read that treats the number as the caller's own uses it, never
+  `phoneNumber()`. `POST /bookings` still stamps the raw session phone: the
+  payer is the one typing it, and a guest can type any phone anyway.
+- event-service: `JwtFilter` stashes the phone only for a phone-proof session.
+- A Foundry password session gets the "no phone" answer on those endpoints; an
+  organizer reads their own tickets in the Super app.
+- **Deploy order:** user-service with FC-90 live first, or the Super app loses
+  "my tickets".
+- **Still open (part 2, needs the Foundry sign-up form):** proving the phone at
+  registration, and `/auth/exchange` adding CUSTOMER to a business account
+  registered on someone else's number ("One account for the app and the
+  business").
+- Pinned by `TicketCheckAndMyTicketsPostgresIT`, `OrganizerBookingScopePostgresIT`
+  and `ScannerEndpointsSecurityTest` (`gate_aPasswordSessionsPhone_*`).
+
 ## Staff accounts are INVITED, never registered (user-service V44)
 
 **An InnBucks staff account is created by `POST /admin/staff` (`staff:create`,

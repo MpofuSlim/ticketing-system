@@ -51,7 +51,7 @@ class PriceTierReminderPostgresIT extends BookingStockPostgresTestBase {
     }
 
     private String customer() {
-        return bearer(PHONE, List.of("CUSTOMER"), Map.of("phoneNumber", PHONE));
+        return bearer(PHONE, List.of("CUSTOMER"), Map.of("phoneNumber", PHONE, "phoneProof", true));
     }
 
     @Test

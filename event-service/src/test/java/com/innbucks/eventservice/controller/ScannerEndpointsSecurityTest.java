@@ -122,7 +122,7 @@ class ScannerEndpointsSecurityTest {
                 .claim("tier", 1)
                 .claim("userUuid", userUuid.toString());
         if (phone != null) {
-            builder.claim("phoneNumber", phone);
+            builder.claim("phoneNumber", phone).claim("phoneProof", true);
         }
         return builder.issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + 60_000))
@@ -156,6 +156,7 @@ class ScannerEndpointsSecurityTest {
                 .claim("tier", 1)
                 .claim("userUuid", userUuid.toString())
                 .claim("phoneNumber", phone)
+                .claim("phoneProof", true)
                 .issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + 60_000))
                 .signWith(KEY, Jwts.SIG.HS256)
@@ -215,6 +216,32 @@ class ScannerEndpointsSecurityTest {
         mvc.perform(get("/events/gate").header("Authorization", "Bearer " + customerToken(account, null)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.data.errorCode").value("phone_required"));
+    }
+
+    @Test
+    void gate_aPasswordSessionsPhone_isNotTheCallers_soItPassesNull() throws Exception {
+        // TIC-174: a Foundry password session carries the number its account
+        // registered with, never proven. It must not see or act on the gate
+        // invites sent to that number.
+        UUID account = UUID.randomUUID();
+        when(scannerService.gate(account, null)).thenThrow(new ApiProblemException(HttpStatus.BAD_REQUEST,
+                ScannerService.PHONE_REQUIRED, "Sign in with the InnBucks app to scan tickets."));
+        String passwordSession = Jwts.builder()
+                .subject("organizer@example.com")
+                .issuer(JwtUtil.TOKEN_ISSUER)
+                .audience().add(JwtUtil.TOKEN_AUDIENCE).and()
+                .claim("roles", List.of("CUSTOMER", "EVENT_ORGANIZER"))
+                .claim("userUuid", account.toString())
+                .claim("phoneNumber", "+263771234567")
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + 60_000))
+                .signWith(KEY, Jwts.SIG.HS256)
+                .compact();
+
+        mvc.perform(get("/events/gate").header("Authorization", "Bearer " + passwordSession))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.errorCode").value("phone_required"));
+        verify(scannerService, never()).gate(eq(account), eq("+263771234567"));
     }
 
     @Test

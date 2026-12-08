@@ -73,21 +73,23 @@ class OrganizerBookingScopePostgresIT extends BookingStockPostgresTestBase {
 
         mvc.perform(get("/bookings/phone/" + customerPhone)
                         .header("Authorization", bearer("buyer@example.com", List.of("CUSTOMER"),
-                                Map.of("phoneNumber", customerPhone))))
+                                Map.of("phoneNumber", customerPhone, "phoneProof", true))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data", hasSize(2)));
     }
 
     @Test
-    void phoneLookup_anOrganizerReadingTheirOwnNumberSeesAllTheirOwnTickets() throws Exception {
-        // Organizer A also bought a ticket to organizer B's event, as a customer.
-        Booking ownTicketElsewhere = seed(organizerB, customerPhone);
+    void phoneLookup_anOrganizersPasswordSession_doesNotReadItsPhoneAsItsOwn() throws Exception {
+        // TIC-174: an organizer's Foundry token carries the number the account
+        // registered with, which nothing proved. A booking on that number at
+        // another organizer's event is not theirs to read here; their own
+        // tickets are in the Super app, whose session proved the phone.
+        seed(organizerB, customerPhone);
 
         mvc.perform(get("/bookings/phone/" + customerPhone)
                         .header("Authorization", organizer(organizerA, customerPhone)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data", hasSize(1)))
-                .andExpect(jsonPath("$.data[0].confirmationNumber").value(ownTicketElsewhere.getConfirmationNumber()));
+                .andExpect(jsonPath("$.data", hasSize(0)));
     }
 
     @Test

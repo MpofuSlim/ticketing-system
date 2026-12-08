@@ -15,6 +15,10 @@ import java.util.UUID;
  * CUSTOMER and EVENT_ORGANIZER tokens (see user-service JwtUtil).
  * The scan boundary uses them to render a human display name on the rejection
  * toast; consumers fall back to {@code email} when absent.
+ *
+ * <p>{@code phoneNumber} is what the token says; it is the caller's OWN number
+ * only when {@code phoneProof} is true. Read {@link #provenPhone} wherever the
+ * number decides what the caller may see or do (TIC-174).
  */
 public record JwtAuthDetails(
         String email,
@@ -22,5 +26,23 @@ public record JwtAuthDetails(
         UUID userUuid,
         UUID organizerUuid,
         String firstName,
-        String lastName
-) { }
+        String lastName,
+        boolean phoneProof
+) {
+
+    /** The pre-TIC-174 shape: no phone proof, so {@link #provenPhone} is null. */
+    public JwtAuthDetails(String email, String phoneNumber, UUID userUuid, UUID organizerUuid,
+                          String firstName, String lastName) {
+        this(email, phoneNumber, userUuid, organizerUuid, firstName, lastName, false);
+    }
+
+    /**
+     * The session's phone when a phone proved it ({@code phoneProof: true},
+     * the Super app and the gate sign-in), else null (TIC-174). A Foundry
+     * password session carries whatever number its account registered with,
+     * never proven, so it must never be read as the caller's own.
+     */
+    public String provenPhone() {
+        return phoneProof ? phoneNumber : null;
+    }
+}

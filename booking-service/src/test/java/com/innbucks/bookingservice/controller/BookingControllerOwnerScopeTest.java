@@ -87,7 +87,9 @@ class BookingControllerOwnerScopeTest {
                 .map(SimpleGrantedAuthority::new)
                 .collect(Collectors.toList());
         var token = new UsernamePasswordAuthenticationToken(email, null, authorities);
-        token.setDetails(new JwtAuthDetails(email, phone, null, organizerUuid, null, null));
+        // A phone on the session is a phone-proved one (the Super app's), as
+        // every read here that treats it as the caller's own requires (TIC-174).
+        token.setDetails(new JwtAuthDetails(email, phone, null, organizerUuid, null, null, phone != null));
         return token;
     }
 

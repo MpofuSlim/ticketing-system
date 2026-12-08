@@ -297,6 +297,21 @@ public class JwtUtil {
         }
     }
 
+    /**
+     * True when user-service minted this session from a phone proof
+     * ({@code phoneProof: true}: the Super app's {@code /auth/exchange} and the
+     * gate sign-in, kept on refresh). Only then is {@code phoneNumber} the
+     * caller's own proven number (TIC-174): a Foundry password session carries
+     * whatever number its account was registered with, never proven.
+     */
+    public boolean extractPhoneProof(Claims claims) {
+        try {
+            return Boolean.TRUE.equals(claims.get("phoneProof", Boolean.class));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private UUID extractUuidClaim(String token, String name) {
         try {
             return uuidClaim(getClaims(token), name);
