@@ -111,7 +111,10 @@ public class BookingExpirationService {
 
     // Deliberately NOT @Transactional: a transaction here would span every
     // booking of the run, which is exactly what this class exists to avoid.
-    @Scheduled(fixedDelayString = "${app.booking.expiration-poll-interval-ms:30000}")
+    // initialDelay 0 by default (a sweep as the pod starts, as before); the it
+    // profile moves the first tick out of the test run (TIC-170).
+    @Scheduled(fixedDelayString = "${app.booking.expiration-poll-interval-ms:30000}",
+            initialDelayString = "${app.booking.expiration-initial-delay-ms:0}")
     @SchedulerLock(name = "BookingExpirationService.expirePending",
             lockAtMostFor = "PT5M",
             lockAtLeastFor = "PT5S")

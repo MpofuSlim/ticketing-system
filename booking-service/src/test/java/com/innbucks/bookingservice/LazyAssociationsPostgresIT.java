@@ -97,11 +97,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.booking.reminder-cron=-",
         "app.booking.organizer-reminder-cron=-",
         "app.booking.expiration-poll-interval-ms=86400000",
-        // The cancellation catch-up (TIC-58) first runs 30 s after start and
-        // reads its table every minute after; one such read landing inside a
-        // measured request made extend-hold count 5 instead of 4.
-        "app.booking.event-cancellation.initial-delay-ms=86400000",
-        "app.booking.event-cancellation.poll-interval-ms=86400000",
+        // The polling jobs' FIRST ticks (queue, expiry, event cancellation)
+        // are kept out by the it profile (TIC-170): the expiry sweep's startup
+        // tick, queued behind the queue job's, landed inside the first measured
+        // request and made extend-hold count 5 instead of 4.
         "app.booking.tier-reminder-cron=-",
         "app.booking.answers-retention-cron=-",
         "app.invoicing.scheduler-enabled=false",

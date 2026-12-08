@@ -30,7 +30,10 @@ public class QueueAdmissionJob {
         this.bookings = bookings;
     }
 
-    @Scheduled(fixedDelayString = "${app.booking.queue.tick-ms:5000}")
+    // initialDelay 0 by default, as before; the it profile moves the first tick
+    // out of the test run (TIC-170).
+    @Scheduled(fixedDelayString = "${app.booking.queue.tick-ms:5000}",
+            initialDelayString = "${app.booking.queue.initial-delay-ms:0}")
     @SchedulerLock(name = "QueueAdmissionJob.advance", lockAtMostFor = "PT1M", lockAtLeastFor = "PT2S")
     public void advance() {
         java.util.Set<UUID> events;

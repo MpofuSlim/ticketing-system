@@ -28,9 +28,23 @@ app:
   # times for one phone to exercise stock and concurrency, which the cap would
   # refuse. UnpaidBookingsPerNumberPostgresIT switches it back on.
   booking:
-    # The queue's admission job (TIC-52) would poll an absent Redis every 5s.
+    # No polling job may tick during a test (TIC-170). Each IT context has its
+    # own scheduler, ONE thread, and every job below used to tick in it: the
+    # queue and expiry jobs once as the context starts, the event-cancellation
+    # sweep 30 s in and every minute after. A tick inside a measured request
+    # adds a statement to LazyAssociationsPostgresIT's counts; a tick that
+    # calls a mocked client while a test stubs it steals the stub (Mockito is
+    # not thread-safe for that), which is how BookingPromoCodePostgresIT's
+    # ownership lookup answered null and its create got a 403. Tests drive
+    # these jobs by calling them directly.
     queue:
       tick-ms: 86400000
+      initial-delay-ms: 86400000
+    expiration-poll-interval-ms: 86400000
+    expiration-initial-delay-ms: 86400000
+    event-cancellation:
+      initial-delay-ms: 86400000
+      poll-interval-ms: 86400000
     unpaid-per-number:
       max: 0
   idempotency:
