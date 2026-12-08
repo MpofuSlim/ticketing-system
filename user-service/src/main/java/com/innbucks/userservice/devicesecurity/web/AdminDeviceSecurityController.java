@@ -16,6 +16,7 @@ import com.innbucks.userservice.devicesecurity.dto.SupportDTOs.SupportDeviceView
 import com.innbucks.userservice.devicesecurity.dto.SupportDTOs.SupportRefLookup;
 import com.innbucks.userservice.dto.ApiResult;
 import com.innbucks.userservice.security.PermissionCatalog;
+import com.innbucks.userservice.security.SupportPortalAgents;
 import com.innbucks.userservice.service.AuditContext;
 import com.innbucks.userservice.support.DeviceSecurityReadAccess;
 import com.innbucks.userservice.support.SupportCustomerKeys;
@@ -91,6 +92,14 @@ public class AdminDeviceSecurityController {
      * answer {@code 410 use_support_endpoints} before anything is read or changed.
      */
     private final SupportProperties supportProperties;
+    /**
+     * Bank support-portal agents (FC-85, owner decision 2026-12-08) never use the
+     * unbound writes, whatever the switch says: 403 {@code use_support_endpoints}.
+     * Their only writes are the lookup-bound twins under
+     * {@code /admin/support/innbucks-app}, so an agent acts only on a customer
+     * their own search returned. The reads are unchanged (counted and logged).
+     */
+    private final SupportPortalAgents supportPortalAgents;
 
     static final String USE_SUPPORT_ENDPOINTS = "use_support_endpoints";
     static final String USE_SUPPORT_ENDPOINTS_MESSAGE = "This action has moved to customer support. Search for the "
@@ -98,9 +107,14 @@ public class AdminDeviceSecurityController {
     private static final String GONE_EXAMPLE = """
             { "code": "410 GONE", "message": "This action has moved to customer support. Search for the customer, then act from their InnBucks app section.", "data": { "errorCode": "use_support_endpoints", "use": "/admin/support/innbucks-app" } }
             """;
+    private static final String PORTAL_AGENT_EXAMPLE = """
+            { "code": "403 FORBIDDEN", "message": "This action has moved to customer support. Search for the customer, then act from their InnBucks app section.", "data": { "errorCode": "use_support_endpoints", "use": "/admin/support/innbucks-app" } }
+            """;
+    private static final String PORTAL_AGENT_DESCRIPTION =
+            "A bank support-portal agent: use the same action under /admin/support/innbucks-app";
     private static final String MOVED = " Being retired: use the same action under /admin/support/innbucks-app, which "
             + "is bound to your search for the customer. Where SUPPORT_LEGACY_DEVICE_WRITES_ENABLED=false this answers "
-            + "410 use_support_endpoints.";
+            + "410 use_support_endpoints. A bank support-portal agent always gets 403 use_support_endpoints here.";
 
     // ---- look up -------------------------------------------------------------------
 
@@ -344,12 +358,14 @@ public class AdminDeviceSecurityController {
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
                             { "code": "409 CONFLICT", "message": "This phone is already blocked (reference SEC-5T9W1H).", "data": { "errorCode": "device_already_blocked" } }
                             """))),
+            @ApiResponse(responseCode = "403", description = PORTAL_AGENT_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = PORTAL_AGENT_EXAMPLE))),
             @ApiResponse(responseCode = "410", description = "Retired on this server (SUPPORT_LEGACY_DEVICE_WRITES_ENABLED=false)",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = GONE_EXAMPLE)))
     })
     public ResponseEntity<ApiResult<ActionResult>> block(@PathVariable UUID deviceId, @Valid @RequestBody BlockRequest body,
                                                          Authentication auth, HttpServletRequest request) {
-        requireLegacyWrites();
+        requireLegacyWrites(auth);
         ActionResult r = service.block(deviceId, body, auth.getName(), audit(request));
         log.info("Support blocked device={} mode={} by={}", deviceId, body.mode(), auth.getName());
         return ResponseEntity.ok(ApiResult.ok("Phone blocked", r));
@@ -365,16 +381,19 @@ public class AdminDeviceSecurityController {
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
                             { "code": "200 OK", "message": "Phone banned", "data": { "device": { "deviceId": "0f8d2c3a-5b6e-4f71-8a9b-0c1d2e3f4a5b", "msisdn": "+263771234512", "label": "Samsung SM-A155F · Android 15", "platform": "android", "osVersion": "15", "model": "SM-A155F", "manufacturer": "samsung", "appVersion": "2.4.0", "state": "BANNED", "stateReason": "CONFIRMED_FRAUD", "blockedAt": "2026-09-29T17:02:00+02:00", "blockedUntil": null, "supportRef": "SEC-2B6N9R", "ussdUnlockable": false, "unlockableAfter": null, "trustedUntil": null, "boundAt": "2026-07-02T08:16:40+02:00", "coolingUntil": null, "otpVerifiedAt": "2026-07-02T08:15:52+02:00", "firstSeenAt": "2026-07-02T08:14:03+02:00", "lastSeenAt": "2026-09-29T16:14:51+02:00", "lastSeenNear": "Harare", "lastIp": "41.221.147.12", "lastUnlockedAt": null, "deviceWideBan": { "reason": "CONFIRMED_FRAUD", "supportRef": "SEC-2B6N9R", "bannedAt": "2026-09-29T17:02:00+02:00", "bannedBy": "SUPPORT:fraud.desk@innbucks.co.zw" }, "otherAccountsOnDevice": 0, "agentGuidance": "Blocked on EVERY account on this phone (CONFIRMED_FRAUD). Fraud desk only — escalate with reference SEC-2B6N9R. Do not unlock on the caller's word." }, "whatHappensNext": "The phone is now blocked for EVERY account on it. Only the fraud desk can lift this. Reference SEC-2B6N9R." } }
                             """))),
-            @ApiResponse(responseCode = "403", description = "Missing device-security:fraud",
-                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+            @ApiResponse(responseCode = "403", description = "Missing device-security:fraud; or " + PORTAL_AGENT_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "missing_permission", value = """
                             { "code": "403 FORBIDDEN", "message": "Forbidden - insufficient role", "data": null }
-                            """))),
+                            """),
+                            @ExampleObject(name = "support_portal_agent", value = PORTAL_AGENT_EXAMPLE)
+                    })),
             @ApiResponse(responseCode = "410", description = "Retired on this server (SUPPORT_LEGACY_DEVICE_WRITES_ENABLED=false)",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = GONE_EXAMPLE)))
     })
     public ResponseEntity<ApiResult<ActionResult>> ban(@PathVariable UUID deviceId, @Valid @RequestBody BanRequest body,
                                                        Authentication auth, HttpServletRequest request) {
-        requireLegacyWrites();
+        requireLegacyWrites(auth);
         ActionResult r = service.ban(deviceId, body, auth.getName(), audit(request));
         log.info("Support banned device={} reason={} by={}", deviceId, body.reason(), auth.getName());
         return ResponseEntity.ok(ApiResult.ok("Phone banned", r));
@@ -391,10 +410,13 @@ public class AdminDeviceSecurityController {
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
                             { "code": "200 OK", "message": "Phone unlocked", "data": { "device": { "deviceId": "0f8d2c3a-5b6e-4f71-8a9b-0c1d2e3f4a5b", "msisdn": "+263771234512", "label": "Samsung SM-A155F · Android 15", "platform": "android", "osVersion": "15", "model": "SM-A155F", "manufacturer": "samsung", "appVersion": "2.4.0", "state": "STEP_UP", "stateReason": "UNLOCKED", "blockedAt": null, "blockedUntil": null, "supportRef": "SEC-3M7Q2X", "ussdUnlockable": false, "unlockableAfter": null, "trustedUntil": null, "boundAt": "2026-07-02T08:16:40+02:00", "coolingUntil": null, "otpVerifiedAt": "2026-07-02T08:15:52+02:00", "firstSeenAt": "2026-07-02T08:14:03+02:00", "lastSeenAt": "2026-09-29T16:14:51+02:00", "lastSeenNear": "Harare", "lastIp": "41.221.147.12", "lastUnlockedAt": "2026-09-29T16:22:07+02:00", "deviceWideBan": null, "otherAccountsOnDevice": 0, "agentGuidance": "The next sign-in on this phone asks for a code (it was just unlocked). If codes aren't arriving, check the counters and try the other channel." }, "whatHappensNext": "Unlocked. The next sign-in on this phone will ask for a code, then the PIN. The customer has been sent an SMS." } }
                             """))),
-            @ApiResponse(responseCode = "403", description = "Needs the fraud desk",
-                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+            @ApiResponse(responseCode = "403", description = "Needs the fraud desk; or " + PORTAL_AGENT_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "fraud_desk_required", value = """
                             { "code": "403 FORBIDDEN", "message": "Only the fraud desk can lift this block. Escalate with reference SEC-2B6N9R.", "data": { "errorCode": "fraud_desk_required" } }
-                            """))),
+                            """),
+                            @ExampleObject(name = "support_portal_agent", value = PORTAL_AGENT_EXAMPLE)
+                    })),
             @ApiResponse(responseCode = "409", description = "Not blocked",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
                             { "code": "409 CONFLICT", "message": "This phone isn't blocked, so there is nothing to unlock.", "data": { "errorCode": "device_not_blocked" } }
@@ -404,7 +426,7 @@ public class AdminDeviceSecurityController {
     })
     public ResponseEntity<ApiResult<ActionResult>> unlock(@PathVariable UUID deviceId, @Valid @RequestBody NoteRequest body,
                                                           Authentication auth, HttpServletRequest request) {
-        requireLegacyWrites();
+        requireLegacyWrites(auth);
         boolean fraud = auth.getAuthorities().stream()
                 .anyMatch(a -> PermissionCatalog.DEVICE_SECURITY_FRAUD.equals(a.getAuthority()));
         ActionResult r = service.unlock(deviceId, body.note(), auth.getName(), audit(request), fraud);
@@ -426,12 +448,14 @@ public class AdminDeviceSecurityController {
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
                             { "code": "409 CONFLICT", "message": "This phone has already been removed from the account.", "data": { "errorCode": "device_already_removed" } }
                             """))),
+            @ApiResponse(responseCode = "403", description = PORTAL_AGENT_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = PORTAL_AGENT_EXAMPLE))),
             @ApiResponse(responseCode = "410", description = "Retired on this server (SUPPORT_LEGACY_DEVICE_WRITES_ENABLED=false)",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = GONE_EXAMPLE)))
     })
     public ResponseEntity<ApiResult<ActionResult>> revoke(@PathVariable UUID deviceId, @Valid @RequestBody NoteRequest body,
                                                           Authentication auth, HttpServletRequest request) {
-        requireLegacyWrites();
+        requireLegacyWrites(auth);
         ActionResult r = service.revoke(deviceId, body.note(), auth.getName(), audit(request));
         log.info("Support revoked device={} by={}", deviceId, auth.getName());
         return ResponseEntity.ok(ApiResult.ok("Phone removed", r));
@@ -448,13 +472,15 @@ public class AdminDeviceSecurityController {
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
                             { "code": "200 OK", "message": "Phone reset", "data": { "device": { "deviceId": "0f8d2c3a-5b6e-4f71-8a9b-0c1d2e3f4a5b", "msisdn": "+263771234512", "label": "Samsung SM-A155F · Android 15", "platform": "android", "osVersion": "15", "model": "SM-A155F", "manufacturer": "samsung", "appVersion": "2.4.0", "state": "NEW", "stateReason": null, "blockedAt": null, "blockedUntil": null, "supportRef": null, "ussdUnlockable": false, "unlockableAfter": null, "trustedUntil": null, "boundAt": null, "coolingUntil": null, "otpVerifiedAt": "2026-07-02T08:15:52+02:00", "firstSeenAt": "2026-07-02T08:14:03+02:00", "lastSeenAt": "2026-09-29T16:14:51+02:00", "lastSeenNear": "Harare", "lastIp": "41.221.147.12", "lastUnlockedAt": null, "deviceWideBan": null, "otherAccountsOnDevice": 0, "agentGuidance": "This phone tried to sign in but was never confirmed. If the customer doesn't recognise it, block it (UNTIL_UNLOCKED)." }, "whatHappensNext": "Reset. The next sign-in on this phone is treated as a brand-new phone (code, then PIN)." } }
                             """))),
+            @ApiResponse(responseCode = "403", description = PORTAL_AGENT_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = PORTAL_AGENT_EXAMPLE))),
             @ApiResponse(responseCode = "410", description = "Retired on this server (SUPPORT_LEGACY_DEVICE_WRITES_ENABLED=false)",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = GONE_EXAMPLE)))
     })
     public ResponseEntity<ApiResult<ActionResult>> resetTrust(@PathVariable UUID deviceId,
                                                               @Valid @RequestBody NoteRequest body,
                                                               Authentication auth, HttpServletRequest request) {
-        requireLegacyWrites();
+        requireLegacyWrites(auth);
         ActionResult r = service.resetTrust(deviceId, body.note(), auth.getName(), audit(request));
         log.info("Support reset device trust device={} by={}", deviceId, auth.getName());
         return ResponseEntity.ok(ApiResult.ok("Phone reset", r));
@@ -470,13 +496,15 @@ public class AdminDeviceSecurityController {
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
                             { "code": "200 OK", "message": "Fraud flag updated", "data": { "preferredChannel": "WHATSAPP", "fraudFlagged": true, "fraudFlaggedAt": "2026-09-29T17:05:00+02:00", "fraudFlagNote": "Customer was the victim of a SIM-swap attempt on 2026-09-20.", "pinIssuedAt": "2026-07-02T08:15:30+02:00", "lastSignInAt": "2026-09-29T11:58:14+02:00" } }
                             """))),
+            @ApiResponse(responseCode = "403", description = PORTAL_AGENT_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = PORTAL_AGENT_EXAMPLE))),
             @ApiResponse(responseCode = "410", description = "Retired on this server (SUPPORT_LEGACY_DEVICE_WRITES_ENABLED=false)",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = GONE_EXAMPLE)))
     })
     public ResponseEntity<ApiResult<ProfileView>> fraudFlag(@PathVariable String msisdn,
                                                             @Valid @RequestBody FraudFlagRequest body,
                                                             Authentication auth, HttpServletRequest request) {
-        requireLegacyWrites();
+        requireLegacyWrites(auth);
         return ResponseEntity.ok(ApiResult.ok("Fraud flag updated",
                 service.setFraudFlag(msisdn, body, auth.getName(), audit(request))));
     }
@@ -491,22 +519,32 @@ public class AdminDeviceSecurityController {
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
                             { "code": "200 OK", "message": "1 open code cancelled", "data": { "cancelled": 1 } }
                             """))),
+            @ApiResponse(responseCode = "403", description = PORTAL_AGENT_DESCRIPTION,
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = PORTAL_AGENT_EXAMPLE))),
             @ApiResponse(responseCode = "410", description = "Retired on this server (SUPPORT_LEGACY_DEVICE_WRITES_ENABLED=false)",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(value = GONE_EXAMPLE)))
     })
     public ResponseEntity<ApiResult<Map<String, Object>>> cancelCodes(@PathVariable String msisdn,
                                                                       @Valid @RequestBody NoteRequest body,
                                                                       Authentication auth, HttpServletRequest request) {
-        requireLegacyWrites();
+        requireLegacyWrites(auth);
         int n = service.voidCodes(msisdn, body.note(), auth.getName(), audit(request));
         return ResponseEntity.ok(ApiResult.ok(n + (n == 1 ? " open code" : " open codes") + " cancelled",
                 Map.of("cancelled", n)));
     }
 
-    private void requireLegacyWrites() {
+    private void requireLegacyWrites(Authentication auth) {
         if (!supportProperties.isLegacyDeviceWritesEnabled()) {
             throw new DeviceSecurityException(HttpStatus.GONE, USE_SUPPORT_ENDPOINTS, USE_SUPPORT_ENDPOINTS_MESSAGE,
                     Map.of("use", "/admin/support/innbucks-app"), null);
+        }
+        // Before anything is read or changed: a portal agent acts only through a
+        // write bound to their own search (FC-85).
+        if (supportPortalAgents.isAgentSubject(auth == null ? null : auth.getName())) {
+            log.warn("Legacy device-security write refused for a support-portal agent by={}",
+                    auth == null ? null : auth.getName());
+            throw new DeviceSecurityException(HttpStatus.FORBIDDEN, USE_SUPPORT_ENDPOINTS,
+                    USE_SUPPORT_ENDPOINTS_MESSAGE, Map.of("use", "/admin/support/innbucks-app"), null);
         }
     }
 

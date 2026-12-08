@@ -54,6 +54,10 @@ public class SupportPolicyException extends RuntimeException {
             "This search matches an InnBucks staff account. Ask a supervisor.";
     public static final String CONSOLE_STAFF_ACCOUNT = "console_staff_account";
     public static final String CONSOLE_STAFF_ACCOUNT_MESSAGE = "This is an InnBucks staff account; ask a SUPER_ADMIN.";
+    public static final String AGENT_PHONE_REQUIRED = "agent_phone_required";
+    public static final String AGENT_PHONE_REQUIRED_MESSAGE =
+            "Support actions need your own mobile number on your support portal profile, so we can make sure you "
+                    + "never act on your own account. Ask your portal administrator to add it, then sign in again.";
     public static final String AGENT_NOT_RESOLVED = "agent_not_resolved";
     public static final String AGENT_NOT_RESOLVED_MESSAGE = "Your account couldn't be verified. Sign in again.";
 
@@ -149,6 +153,11 @@ public class SupportPolicyException extends RuntimeException {
 
     public static SupportPolicyException targetNotFound() {
         return new SupportPolicyException(HttpStatus.NOT_FOUND, TARGET_NOT_FOUND, TARGET_NOT_FOUND_MESSAGE);
+    }
+
+    /** 403 {@code agent_phone_required}: a portal agent with no phone on record (FC-85). */
+    public static SupportPolicyException agentPhoneRequired() {
+        return new SupportPolicyException(HttpStatus.FORBIDDEN, AGENT_PHONE_REQUIRED, AGENT_PHONE_REQUIRED_MESSAGE);
     }
 
     public static SupportPolicyException selfAction() {

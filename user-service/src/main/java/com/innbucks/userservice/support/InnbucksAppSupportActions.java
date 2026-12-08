@@ -186,6 +186,9 @@ public class InnbucksAppSupportActions {
         SupportLookupBinding.Bound bound = null;
         String msisdn;
         try {
+            // 2a. The self-action rule must be able to see the agent's own phone
+            // (FC-85): a portal agent whose note named none acts on nobody.
+            agent.requireOwnPhoneKnown();
             // 2. Lookup binding: the lookup first, then the number it must hold.
             bound = binding.bind(agent, lookupId, InnbucksAppSupportSection.NAME, null);
             msisdn = op.deviceTarget ? deviceNumber(target.deviceId()) : normalise(target.phone());

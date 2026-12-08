@@ -52,11 +52,14 @@ public class SupportAgentResolver {
         User u = account.get();
         if (portalAgents != null) {
             // A bank support-portal agent (FC-61): the account's email is synthetic,
-            // so the self-action rule compares the agent's REAL email and phone.
+            // so the self-action rule compares the agent's REAL email and phone. With
+            // no phone on the note it cannot compare a customer's number, and the
+            // agent is kept away from every write that rule guards (FC-85).
             var portal = portalAgents.find(u.getId());
             if (portal.isPresent()) {
+                String phone = portal.get().phone();
                 return new SupportAgent(subject, u.getId(), u.getUserUuid(), portal.get().email(), null,
-                        portal.get().phone(), authorities);
+                        phone, authorities, phone == null || phone.isBlank());
             }
         }
         String contact = staffProfiles.findById(u.getId()).map(StaffProfile::getContactPhone).orElse(null);

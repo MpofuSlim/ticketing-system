@@ -126,7 +126,8 @@ class OtpCallersSendOutsideTransactionTest {
         PasswordResetService service = new PasswordResetService(otp, users, mock(PasswordEncoder.class),
                 mock(RefreshTokenRepository.class), mock(AuditService.class),
                 mock(org.springframework.context.ApplicationEventPublisher.class), null,
-                new RoleGrantGuard(users, roles), mock(StaffEligibility.class));
+                new RoleGrantGuard(users, roles), mock(StaffEligibility.class),
+                org.mockito.Mockito.mock(com.innbucks.userservice.security.SupportPortalAgents.class));
         RecordingTransactionManager tm = new RecordingTransactionManager();
         service.setTransactionManager(tm);
         return new Reset(service, otp, users, tm);

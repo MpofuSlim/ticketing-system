@@ -17,6 +17,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -81,5 +82,48 @@ class SupportAgentResolverTest {
         }
         // An unresolved agent is still counted, and never as someone else.
         assertThat(resolver.resolve(auth("ghost@innbucks.co.zw")).limiterKey()).startsWith("sub-");
+    }
+
+    @Test
+    @DisplayName("FC-85: a support-portal agent resolves with the note's REAL contacts; with no phone on the "
+            + "note every support write is refused (agent_phone_required)")
+    void portalAgent() {
+        SupportPortalAgentContacts contacts = mock(SupportPortalAgentContacts.class);
+        resolver.setPortalAgents(contacts);
+        when(contacts.find(anyLong())).thenReturn(Optional.empty());
+        UUID uuid = UUID.randomUUID();
+        when(users.findByEmail("ag-1042@bank.support-portal.invalid")).thenReturn(Optional.of(User.builder().id(77L)
+                .userUuid(uuid).email("ag-1042@bank.support-portal.invalid").active(true).build()));
+
+        when(contacts.find(77L)).thenReturn(Optional.of(
+                new SupportPortalAgentContacts.Contacts("tariro.moyo@bank.example", "+263772000001")));
+        SupportAgent withPhone = resolver.require(auth("ag-1042@bank.support-portal.invalid"));
+        assertThat(withPhone.email()).isEqualTo("tariro.moyo@bank.example");
+        assertThat(withPhone.contactPhone()).isEqualTo("+263772000001");
+        assertThat(withPhone.ownPhoneUnknown()).isFalse();
+        withPhone.requireOwnPhoneKnown();
+
+        when(contacts.find(77L)).thenReturn(Optional.of(
+                new SupportPortalAgentContacts.Contacts("tariro.moyo@bank.example", null)));
+        SupportAgent noPhone = resolver.require(auth("ag-1042@bank.support-portal.invalid"));
+        assertThat(noPhone.resolved()).isTrue();
+        assertThat(noPhone.ownPhoneUnknown()).isTrue();
+        assertThatThrownBy(noPhone::requireOwnPhoneKnown)
+                .isInstanceOf(SupportPolicyException.class)
+                .satisfies(e -> {
+                    assertThat(((SupportPolicyException) e).getErrorCode()).isEqualTo("agent_phone_required");
+                    assertThat(((SupportPolicyException) e).getStatus().value()).isEqualTo(403);
+                });
+    }
+
+    @Test
+    @DisplayName("FC-85: a Foundry staff agent without a contact phone is unchanged (not a portal agent)")
+    void staffAgentWithoutAPhoneIsUnchanged() {
+        when(users.findByEmail("agent.two@innbucks.co.zw")).thenReturn(Optional.of(User.builder().id(9L)
+                .userUuid(UUID.randomUUID()).email("agent.two@innbucks.co.zw").active(true).build()));
+        when(profiles.findById(9L)).thenReturn(Optional.empty());
+        SupportAgent agent = resolver.require(auth("agent.two@innbucks.co.zw"));
+        assertThat(agent.ownPhoneUnknown()).isFalse();
+        agent.requireOwnPhoneKnown();
     }
 }

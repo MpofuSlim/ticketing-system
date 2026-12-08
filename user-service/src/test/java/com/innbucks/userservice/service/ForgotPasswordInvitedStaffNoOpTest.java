@@ -47,7 +47,8 @@ class ForgotPasswordInvitedStaffNoOpTest {
         otp = mock(OtpService.class);
         service = new PasswordResetService(otp, h.users, h.passwordEncoder, mock(RefreshTokenRepository.class),
                 h.audit, mock(ApplicationEventPublisher.class),
-                new InMemoryTokenVersionBumper(mock(TokenVersionPublisher.class)), h.guard, h.eligibility);
+                new InMemoryTokenVersionBumper(mock(TokenVersionPublisher.class)), h.guard, h.eligibility,
+                org.mockito.Mockito.mock(com.innbucks.userservice.security.SupportPortalAgents.class));
         account = h.account(EMAIL, "CALL_CENTER_AGENT");
         account.setPhoneNumber(PHONE);
         h.profileRows.put(account.getId(), StaffProfile.builder().userId(account.getId())

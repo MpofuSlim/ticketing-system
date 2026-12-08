@@ -23,13 +23,36 @@ import java.util.UUID;
  * @param authorities  what the request was authorized with — the service-layer
  *                     re-check of a higher tier reads these, like DTX's
  *                     {@code fraudAuthority}
+ * @param ownPhoneUnknown true for a bank support-portal agent whose note named no
+ *                     phone (FC-85): the self-action rule cannot compare a
+ *                     customer's number with the agent's own, so every support
+ *                     write it guards is refused ({@link #requireOwnPhoneKnown}).
+ *                     Searches and reads are unaffected.
  */
 public record SupportAgent(String subject, Long userId, UUID userUuid, String email, String phone,
-                           String contactPhone, Set<String> authorities) {
+                           String contactPhone, Set<String> authorities, boolean ownPhoneUnknown) {
 
     public SupportAgent {
         authorities = authorities == null ? Set.of() : Set.copyOf(authorities);
         email = email == null ? null : email.toLowerCase(Locale.ROOT);
+    }
+
+    /** Every agent but a phone-less portal agent: the self-action rule sees all of them. */
+    public SupportAgent(String subject, Long userId, UUID userUuid, String email, String phone,
+                        String contactPhone, Set<String> authorities) {
+        this(subject, userId, userUuid, email, phone, contactPhone, authorities, false);
+    }
+
+    /**
+     * 403 {@code agent_phone_required} when this agent's own phone is unknown
+     * (FC-85). Run first in every support write the self-action rule guards:
+     * without the agent's phone, "is this customer the agent?" cannot be
+     * answered, and a write that cannot be checked is not made.
+     */
+    public void requireOwnPhoneKnown() {
+        if (ownPhoneUnknown) {
+            throw com.innbucks.userservice.exception.SupportPolicyException.agentPhoneRequired();
+        }
     }
 
     /** True when the subject resolved to an active account. {@code /admin/support/**} requires it. */

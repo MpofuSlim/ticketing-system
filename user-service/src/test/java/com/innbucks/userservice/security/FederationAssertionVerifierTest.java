@@ -154,6 +154,31 @@ public class FederationAssertionVerifierTest {
     }
 
     @Test
+    @DisplayName("FC-85: a post-dated assertion (iat beyond the 30 s skew) is refused, however short its life")
+    void futureIssuedAt_isRefused() {
+        // jjwt never checks iat: a five-minute assertion dated a day ahead used to
+        // be accepted, and stayed usable (once) until then.
+        String postDated = assertion(keyPair.getPrivate(), PHONE, ISSUER, AUDIENCE,
+                Instant.now().plusSeconds(86_400), 120, "jti-1");
+        assertThatThrownBy(() -> verifier().verify(postDated))
+                .isInstanceOf(FederationAssertionVerifier.AssertionInvalidException.class)
+                .hasMessageContaining("iat is in the future");
+
+        String justBeyondSkew = assertion(keyPair.getPrivate(), PHONE, ISSUER, AUDIENCE,
+                Instant.now().plusSeconds(FederationAssertionVerifier.CLOCK_SKEW_SECONDS + 15), 120, "jti-2");
+        assertThatThrownBy(() -> verifier().verify(justBeyondSkew))
+                .isInstanceOf(FederationAssertionVerifier.AssertionInvalidException.class);
+    }
+
+    @Test
+    @DisplayName("FC-85: an iat a few seconds ahead (the middleware's clock) is still accepted")
+    void issuedAtWithinSkew_isAccepted() {
+        String slightlyAhead = assertion(keyPair.getPrivate(), PHONE, ISSUER, AUDIENCE,
+                Instant.now().plusSeconds(10), 120, "jti-1");
+        assertThat(verifier().verify(slightlyAhead).phoneNumber()).isEqualTo(PHONE);
+    }
+
+    @Test
     @DisplayName("a token for another issuer or audience is refused — loyalty's registration audience included")
     void wrongIssuerOrAudience_isRefused() {
         // The middleware signs the SAME assertion shape for loyalty's partner

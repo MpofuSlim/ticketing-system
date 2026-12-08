@@ -270,7 +270,8 @@ public class StaffEligibility {
      * otherwise a business owner could probe which addresses are InnBucks staff.
      */
     public boolean refusedAsUnknownAccount(String email, User person, String actor, String site) {
-        boolean reserved = email != null && emailPolicy.isReserved(email);
+        boolean reserved = email != null && (emailPolicy.isReserved(email)
+                || com.innbucks.userservice.security.SupportPortalAgents.isReservedEmail(email));
         boolean staff = person != null && isStaffAccount(person);
         if (!reserved && !staff) return false;
         roleGrantGuard.recordRefusal(actor, person, StaffPolicyException.STAFF_ACCOUNT_NOT_ELIGIBLE,
@@ -284,8 +285,21 @@ public class StaffEligibility {
      * {@code email_domain_reserved} when it sits on a staff domain. Run BEFORE
      * any duplicate-email check, so these paths cannot be used to discover which
      * staff addresses exist.
+     *
+     * <p>The bank support portal's synthetic domain
+     * ({@code *.support-portal.invalid}, {@link
+     * com.innbucks.userservice.security.SupportPortalAgents#RESERVED_DOMAIN}) is
+     * reserved the same way (FC-85): only {@code SupportPortalService} writes it,
+     * and an address there is how an agent's account is recognised, so nobody
+     * may register, add or approve one.
      */
     public void requireEmailNotReserved(String email, String actor, String site) {
+        if (com.innbucks.userservice.security.SupportPortalAgents.isReservedEmail(email)) {
+            roleGrantGuard.recordRefusal(actor, null, StaffPolicyException.EMAIL_DOMAIN_RESERVED,
+                    Map.of("site", site, "reservedFor", "support_portal"));
+            log.info("Refused a support-portal address at {}", site);
+            throw StaffPolicyException.supportPortalDomainReserved();
+        }
         if (!emailPolicy.isReserved(email)) return;
         roleGrantGuard.recordRefusal(actor, null, StaffPolicyException.EMAIL_DOMAIN_RESERVED, Map.of("site", site));
         log.info("Refused a staff-domain address at {}", site);

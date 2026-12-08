@@ -59,7 +59,8 @@ class PhoneResetNoOpForStaffTest {
         service = new PasswordResetService(otp, users, encoder, mock(RefreshTokenRepository.class),
                 mock(AuditService.class), mock(ApplicationEventPublisher.class),
                 new InMemoryTokenVersionBumper(mock(TokenVersionPublisher.class)),
-                new RoleGrantGuard(users, roles), org.mockito.Mockito.mock(com.innbucks.userservice.service.StaffEligibility.class));
+                new RoleGrantGuard(users, roles), org.mockito.Mockito.mock(com.innbucks.userservice.service.StaffEligibility.class),
+                org.mockito.Mockito.mock(com.innbucks.userservice.security.SupportPortalAgents.class));
     }
 
     private User account(String... roles) {

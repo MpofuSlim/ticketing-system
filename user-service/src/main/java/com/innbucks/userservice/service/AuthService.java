@@ -136,6 +136,34 @@ public class AuthService implements ApplicationEventPublisherAware {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.innbucks.userservice.security.ServiceSuspensionFilter serviceSuspensionFilter;
 
+    /**
+     * Bank support-portal agents (FC-85): their accounts sign in ONLY through
+     * {@code POST /auth/support-portal/token}, so the password login and the mint
+     * refuse them. Required in the running service; null only in a plain unit
+     * test, where the reserved address alone still identifies an agent.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.innbucks.userservice.security.SupportPortalAgents supportPortalAgents;
+
+    private boolean isSupportPortalAgent(User user) {
+        return supportPortalAgents != null
+                ? supportPortalAgents.isAgent(user)
+                : com.innbucks.userservice.security.SupportPortalAgents.isReservedEmail(user.getEmail());
+    }
+
+    /**
+     * The mint's refusal of a support-portal agent (FC-85): the ordinary
+     * invalid-credentials answer. Run before a refresh family is written, so no
+     * refresh row ever exists for such an account, and again in
+     * {@link #buildResponse} as the backstop no path can skip.
+     */
+    private void refuseSupportPortalAgentMint(User user) {
+        if (isSupportPortalAgent(user)) {
+            log.error("Mint refused — support-portal agent account userId={} (portal sign-in only)", user.getId());
+            throw new InvalidCredentialsException();
+        }
+    }
+
     /** Null-safe security-metric emit — no-op when SecurityMetrics isn't wired
      *  (plain unit tests). Keeps the call sites free of repeated null checks. */
     private void sec(java.util.function.Consumer<com.innbucks.userservice.config.SecurityMetrics> op) {
@@ -553,6 +581,22 @@ public class AuthService implements ApplicationEventPublisherAware {
             throw new InvalidCredentialsException();
         }
         User user = resolved.get();
+
+        // A bank support-portal agent's account (FC-85, owner decision 2026-12-08)
+        // signs in only through the portal's exchange: key + allow-listed address +
+        // the bank's signed note. Here it is answered EXACTLY like an unknown
+        // identifier — same exception, no password check, no strike counted, no
+        // lockout — so the password step is no oracle for which agents exist.
+        if (isSupportPortalAgent(user)) {
+            log.warn("Login refused — support-portal agent account userId={} (portal sign-in only)", user.getId());
+            auditService.recordFailure(
+                    AuditEventType.AUTH_LOGIN_FAILURE,
+                    null, AuditService.ACTOR_TYPE_ANONYMOUS,
+                    String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
+                    "support_portal_agent", null, auditContext);
+            sec(m -> m.loginFailure("support_portal_agent"));
+            throw new InvalidCredentialsException();
+        }
 
         // Registered-but-not-yet-approved accounts (created via /auth/register)
         // land inactive + unapproved with an unusable placeholder password, so a
@@ -1344,6 +1388,7 @@ public class AuthService implements ApplicationEventPublisherAware {
      * revocation — rather than a second token shape.
      */
     public AuthResponseDTO issueToken(User user, String deviceId) {
+        refuseSupportPortalAgentMint(user);
         String refreshToken = refreshTokenService.issueNewFamily(user, deviceId);
         // The organization the new session starts in: the person's only one, or
         // none when they have several and must choose. issueNewFamily recorded
@@ -1391,6 +1436,7 @@ public class AuthService implements ApplicationEventPublisherAware {
      * {@code refresh_tokens.phone_proof}.
      */
     public AuthResponseDTO issuePhoneProofToken(User user, String deviceId) {
+        refuseSupportPortalAgentMint(user);
         String refreshToken = refreshTokenService.issueNewFamily(user, deviceId, true);
         return buildResponse(user, refreshToken, true, null);
     }
@@ -1405,6 +1451,7 @@ public class AuthService implements ApplicationEventPublisherAware {
      * {@code /auth/refresh} keeps it.
      */
     public AuthResponseDTO issueGateScannerToken(User user, String deviceId) {
+        refuseSupportPortalAgentMint(user);
         String refreshToken = refreshTokenService.issueGateFamily(user, deviceId);
         return buildResponse(user, refreshToken, true, null, true);
     }
@@ -1462,6 +1509,11 @@ public class AuthService implements ApplicationEventPublisherAware {
             log.warn("Mint refused — account is deactivated userId={}", user.getId());
             throw new com.innbucks.userservice.exception.AccountInactiveException();
         }
+        // A bank support-portal agent never gets a session here (FC-85): its only
+        // sign-in is POST /auth/support-portal/token, which mints its own 15-minute
+        // token with no refresh family. The backstop for any path (an MFA step, an
+        // enrolment, a refresh) that did not refuse it earlier.
+        refuseSupportPortalAgentMint(user);
         // A staff account whose invite is pending never gets a session (V44):
         // the backstop for any path that did not refuse it earlier.
         boolean profiled = false;

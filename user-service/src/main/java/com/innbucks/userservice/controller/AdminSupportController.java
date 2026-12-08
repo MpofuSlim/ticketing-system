@@ -94,6 +94,10 @@ public class AdminSupportController {
     static final String SELF_EXAMPLE = """
             { "code": "403 FORBIDDEN", "message": "You can't act on your own account. Ask a colleague.", "data": { "errorCode": "support_self_action" } }
             """;
+    /** A bank support-portal agent with no phone on record (FC-85): no support write. */
+    static final String AGENT_PHONE_EXAMPLE = """
+            { "code": "403 FORBIDDEN", "message": "Support actions need your own mobile number on your support portal profile, so we can make sure you never act on your own account. Ask your portal administrator to add it, then sign in again.", "data": { "errorCode": "agent_phone_required" } }
+            """;
     static final String STAFF_TARGET_EXAMPLE = """
             { "code": "403 FORBIDDEN", "message": "This search matches an InnBucks staff account. Ask a supervisor.", "data": { "errorCode": "staff_target_requires_supervisor" } }
             """;
@@ -406,6 +410,7 @@ public class AdminSupportController {
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
                             @ExampleObject(name = "agent_not_resolved", value = AGENT_NOT_RESOLVED_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE),
                             @ExampleObject(name = "staff_target_requires_supervisor", value = STAFF_TARGET_EXAMPLE),
                             @ExampleObject(name = "console_staff_account", value = CONSOLE_STAFF_EXAMPLE)
@@ -465,6 +470,7 @@ public class AdminSupportController {
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
                             @ExampleObject(name = "agent_not_resolved", value = AGENT_NOT_RESOLVED_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE),
                             @ExampleObject(name = "staff_target_requires_supervisor", value = STAFF_TARGET_EXAMPLE),
                             @ExampleObject(name = "console_staff_account", value = CONSOLE_STAFF_EXAMPLE)
@@ -532,6 +538,7 @@ public class AdminSupportController {
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "missing_permission", value = FORBIDDEN_EXAMPLE),
                             @ExampleObject(name = "agent_not_resolved", value = AGENT_NOT_RESOLVED_EXAMPLE),
+                            @ExampleObject(name = "agent_phone_required", value = AGENT_PHONE_EXAMPLE),
                             @ExampleObject(name = "support_self_action", value = SELF_EXAMPLE),
                             @ExampleObject(name = "staff_target_requires_supervisor", value = STAFF_TARGET_EXAMPLE),
                             @ExampleObject(name = "console_staff_account", value = CONSOLE_STAFF_EXAMPLE)

@@ -47,6 +47,13 @@ import java.util.Optional;
  * an account with platform-wide authority. The email reset is unchanged. Since
  * V44 the same holds for any account with a staff profile, and an INVITED staff
  * account (invite not yet redeemed) resets by NO identifier at all.
+ *
+ * <p><b>A bank support-portal agent's account never resets</b> (FC-85, owner
+ * decision 2026-12-08), by any identifier: forgot-password is the same silent
+ * no-op as an unknown address, and reset-password answers "Invalid or expired
+ * code" before the code is looked at. Those accounts sign in only through the
+ * portal's exchange ({@link com.innbucks.userservice.security.SupportPortalAgents});
+ * a code guessed or requested elsewhere must never give one a password.
  */
 @Service
 @RequiredArgsConstructor
@@ -69,6 +76,8 @@ public class PasswordResetService {
      * way to set one without proving the mailbox.
      */
     private final StaffEligibility staffEligibility;
+    /** Bank support-portal agents (FC-85): never reset, by any identifier. */
+    private final com.innbucks.userservice.security.SupportPortalAgents supportPortalAgents;
 
     /** This cell's country pin — region hint for normalising a reset phone to
      *  E.164 so the OTP key and the user lookup match what registration stored. */
@@ -137,6 +146,11 @@ public class PasswordResetService {
                     user.get().getId());
             return false;
         }
+        if (supportPortalAgents.isAgent(user.get())) {
+            log.warn("Password-reset requested for a support-portal agent account userId={} — no-op "
+                    + "(portal sign-in only)", user.get().getId());
+            return false;
+        }
         if (!id.email() && (roleGrantGuard.holdsStaffRole(user.get()) || staffEligibility.isProfiled(user.get()))) {
             log.info("Password-reset requested BY PHONE for a staff account userId={} — no-op (staff reset by email)",
                     user.get().getId());
@@ -165,8 +179,10 @@ public class PasswordResetService {
         if (email == null || email.isBlank()) return false;
         String address = email.strip();
         Optional<User> user = userRepository.findByEmail(address);
-        if (user.isEmpty() || deactivated(user.get()) || staffEligibility.isInvitePending(user.get())) {
-            log.info("Support password reset not issued userId={} (unknown, deactivated or invite pending)",
+        if (user.isEmpty() || deactivated(user.get()) || staffEligibility.isInvitePending(user.get())
+                || supportPortalAgents.isAgent(user.get())) {
+            log.info("Support password reset not issued userId={} (unknown, deactivated, invite pending or "
+                            + "a support-portal agent)",
                     user.map(User::getId).orElse(null));
             return false;
         }
@@ -222,6 +238,14 @@ public class PasswordResetService {
         // account whose mailbox nobody has proven.
         if (target.isPresent() && staffEligibility.isInvitePending(target.get())) {
             log.info("Password reset refused for an INVITED staff account userId={}", target.get().getId());
+            throw new AuthService.PasswordChangeException("Invalid or expired code");
+        }
+        // A bank support-portal agent's account never resets (FC-85): the same
+        // wrong-code answer, before the code is looked at. requestReset sends it
+        // nothing, and OTP rows carry no purpose, so a code from any other flow
+        // must not set a password here either.
+        if (target.isPresent() && supportPortalAgents.isAgent(target.get())) {
+            log.warn("Password reset refused for a support-portal agent account userId={}", target.get().getId());
             throw new AuthService.PasswordChangeException("Invalid or expired code");
         }
 

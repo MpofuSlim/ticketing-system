@@ -181,6 +181,34 @@ class InnbucksAppSupportActionsTest {
         verifyNoInteractions(binding, deviceSupport);
     }
 
+    @Test
+    @DisplayName("FC-85: a support-portal agent with no phone on record is 403 agent_phone_required on every "
+            + "write, sign-out included, before the lookup is read")
+    void portalAgentWithoutAPhone() {
+        SupportAgent noPhone = new SupportAgent("ag-1042@bank.support-portal.invalid", 77L, AGENT_UUID,
+                "tariro.moyo@bank.example", null, null, Set.of(PermissionCatalog.DEVICE_SECURITY_READ,
+                PermissionCatalog.DEVICE_SECURITY_MANAGE, PermissionCatalog.DEVICE_SECURITY_FRAUD), true);
+        for (Op op : Op.values()) {
+            Target target = op == Op.FRAUD_FLAG || op == Op.CANCEL_CODES || op == Op.SIGN_OUT
+                    ? Target.number(NUMBER) : Target.device(DEVICE);
+            assertThatThrownBy(() -> run(op, noPhone, target, KEY))
+                    .satisfies(e -> {
+                        assertThat(code(e)).isEqualTo("agent_phone_required");
+                        assertThat(((SupportPolicyException) e).getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    });
+        }
+        verifyNoInteractions(binding, deviceSupport, actions, audit, sessions);
+    }
+
+    @Test
+    @DisplayName("FC-85: the same agent with a phone on record acts as before")
+    void portalAgentWithAPhoneActs() {
+        SupportAgent withPhone = new SupportAgent("ag-1042@bank.support-portal.invalid", 77L, AGENT_UUID,
+                "tariro.moyo@bank.example", null, "+263772000001", Set.of(PermissionCatalog.DEVICE_SECURITY_READ,
+                PermissionCatalog.DEVICE_SECURITY_MANAGE), false);
+        assertThat(run(Op.BLOCK, withPhone, Target.device(DEVICE), KEY).whatHappensNext()).isEqualTo(NEXT);
+    }
+
     // ---- binding ---------------------------------------------------------------------------
 
     @Test

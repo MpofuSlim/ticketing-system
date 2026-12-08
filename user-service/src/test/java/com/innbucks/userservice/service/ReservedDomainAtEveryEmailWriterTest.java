@@ -107,6 +107,37 @@ class ReservedDomainAtEveryEmailWriterTest {
     }
 
     @Test
+    @DisplayName("FC-85: tier-2 refuses the support portal's synthetic domain before the profile is loaded")
+    void tier2_supportPortalDomain() {
+        CustomerProfileRepository profiles = mock(CustomerProfileRepository.class);
+        CustomerService service = new CustomerService(users, profiles, mock(DeviceRepository.class),
+                mock(PendingRegistrationRepository.class), mock(PasswordEncoder.class), mock(OtpService.class),
+                new NationalIdHasher("test-secret"), eligibility);
+        CustomerTier2RegisterDTO dto = new CustomerTier2RegisterDTO();
+        dto.setMsisdn("+263770000001");
+        dto.setEmail("ag-1042@bank.support-portal.invalid");
+        assertThatThrownBy(() -> service.registerTier2(dto)).isInstanceOf(StaffPolicyException.class)
+                .hasMessage("This email address can't be used here.")
+                .extracting("errorCode").isEqualTo("email_domain_reserved");
+        verifyNoInteractions(profiles);
+    }
+
+    @Test
+    @DisplayName("FC-85: every self-service email writer's check refuses the portal domain; other addresses pass")
+    void everySite_supportPortalDomain() {
+        for (String site : List.of("register", "customer_tier2", "first_approval", "shop_staff_create",
+                "sales_agent_invite", "sales_agent_invite_accept")) {
+            assertThatThrownBy(() -> eligibility.requireEmailNotReserved("x@hq.support-portal.invalid.", null, site))
+                    .isInstanceOf(StaffPolicyException.class)
+                    .extracting("errorCode").isEqualTo("email_domain_reserved");
+        }
+        eligibility.requireEmailNotReserved("rudo@chikwanha-traders.co.zw", null, "register");
+        // A business adding a member by a portal address is answered like an unknown email.
+        assertThat(eligibility.refusedAsUnknownAccount("ag-1042@bank.support-portal.invalid", null, "owner@x.co",
+                "organization_add_member")).isTrue();
+    }
+
+    @Test
     @DisplayName("tier-2 for a phone whose account is staff, with an off-domain email: 409 in tier-2's own words")
     void tier2_staffAccount_offDomainEmail() {
         CustomerProfileRepository profiles = mock(CustomerProfileRepository.class);

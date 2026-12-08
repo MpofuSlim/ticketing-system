@@ -197,6 +197,27 @@ class ConsoleSupportActionsTest {
                 .satisfies(e -> assertThat(code(e)).isEqualTo("support_self_action"));
     }
 
+    @Test
+    @DisplayName("FC-85: a support-portal agent with no phone on record is 403 agent_phone_required on every "
+            + "write, before the lookup is read, and is access-logged")
+    void portalAgentWithoutAPhone() {
+        SupportAgent noPhone = new SupportAgent("ag-1042@bank.support-portal.invalid", 77L, AGENT_UUID,
+                "tariro.moyo@bank.example", null, null, Set.of(PermissionCatalog.SUPPORT_CONSOLE_MANAGE,
+                PermissionCatalog.SUPPORT_CONSOLE_MFA_RESET), true);
+        for (ConsoleSupportActions.Op op : ConsoleSupportActions.Op.values()) {
+            assertThatThrownBy(() -> run(op, noPhone, KEY))
+                    .satisfies(e -> {
+                        assertThat(code(e)).isEqualTo("agent_phone_required");
+                        assertThat(((SupportPolicyException) e).getStatus().value()).isEqualTo(403);
+                    });
+        }
+        verifyNoInteractions(binding, staffTargets, actions, mfaService, audit);
+        verify(users, never()).lockById(any());
+        ArgumentCaptor<SupportAccessLog> row = ArgumentCaptor.forClass(SupportAccessLog.class);
+        verify(accessLog, org.mockito.Mockito.atLeastOnce()).bestEffort(row.capture());
+        assertThat(row.getValue().getOutcome()).isEqualTo("agent_phone_required");
+    }
+
     // ---- 4. staff targets -------------------------------------------------------------------
 
     @Test

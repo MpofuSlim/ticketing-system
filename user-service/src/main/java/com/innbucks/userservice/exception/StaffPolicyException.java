@@ -212,6 +212,8 @@ public class StaffPolicyException extends RuntimeException {
     public static final String EMAIL_DOMAIN_RESERVED = "email_domain_reserved";
     public static final String EMAIL_DOMAIN_RESERVED_MESSAGE =
             "InnBucks staff addresses can't be used here. Your administrator will invite you.";
+    /** The bank support portal's synthetic domain (FC-85): nobody but the portal's exchange writes it. */
+    public static final String SUPPORT_PORTAL_DOMAIN_RESERVED_MESSAGE = "This email address can't be used here.";
     public static final String INVITE_INVALID = "invite_invalid";
     public static final String INVITE_INVALID_MESSAGE =
             "This invite link is no longer valid. Ask your administrator to send a new one.";
@@ -307,6 +309,12 @@ public class StaffPolicyException extends RuntimeException {
     public static StaffPolicyException emailDomainReserved() {
         return new StaffPolicyException(HttpStatus.BAD_REQUEST, EMAIL_DOMAIN_RESERVED,
                 EMAIL_DOMAIN_RESERVED_MESSAGE, Map.of("field", "email"));
+    }
+
+    /** 400 {@code email_domain_reserved} for a {@code *.support-portal.invalid} address (FC-85). */
+    public static StaffPolicyException supportPortalDomainReserved() {
+        return new StaffPolicyException(HttpStatus.BAD_REQUEST, EMAIL_DOMAIN_RESERVED,
+                SUPPORT_PORTAL_DOMAIN_RESERVED_MESSAGE, Map.of("field", "email"));
     }
 
     public static StaffPolicyException inviteInvalid() {

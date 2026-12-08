@@ -135,6 +135,43 @@ class SupportPortalAssertionVerifierTest {
     }
 
     @Test
+    @DisplayName("FC-85: a post-dated note (iat beyond the 30 s skew) is refused, though it lives only 60 s")
+    void futureIssuedAt() {
+        Instant later = Instant.now().plusSeconds(86_400);
+        assertThatThrownBy(() -> verifier().verify(note(bank.getPrivate(),
+                b -> b.issuedAt(Date.from(later)).expiration(Date.from(later.plusSeconds(60))))))
+                .isInstanceOf(NoteInvalidException.class).hasMessage("iat_future");
+        Instant beyondSkew = Instant.now().plusSeconds(45);
+        assertThatThrownBy(() -> verifier().verify(note(bank.getPrivate(),
+                b -> b.issuedAt(Date.from(beyondSkew)).expiration(Date.from(beyondSkew.plusSeconds(60))))))
+                .hasMessage("iat_future");
+    }
+
+    @Test
+    @DisplayName("FC-85: an iat a few seconds ahead (the bank's clock) is still accepted")
+    void issuedAtWithinSkew() {
+        Instant ahead = Instant.now().plusSeconds(10);
+        AgentNote n = verifier().verify(note(bank.getPrivate(),
+                b -> b.issuedAt(Date.from(ahead)).expiration(Date.from(ahead.plusSeconds(60)))));
+        assertThat(n.agentId()).isEqualTo("ag-1042");
+    }
+
+    @Test
+    @DisplayName("FC-85: the name loses its markup (entities decoded); one that is only markup is refused")
+    void nameIsCleaned() {
+        assertThat(verifier().verify(note(bank.getPrivate(),
+                b -> b.claim("name", "<b>Tariro</b> <img src=x onerror=alert(1)>Moyo"))).name())
+                .isEqualTo("Tariro Moyo");
+        assertThat(verifier().verify(note(bank.getPrivate(), b -> b.claim("name", "Tom &amp; Jerry"))).name())
+                .isEqualTo("Tom & Jerry");
+        // An entity that decodes to a bidi override never reaches the name.
+        assertThat(verifier().verify(note(bank.getPrivate(), b -> b.claim("name", "Tariro &#x202E;Moyo"))).name())
+                .isEqualTo("Tariro Moyo");
+        assertThatThrownBy(() -> verifier().verify(note(bank.getPrivate(), b -> b.claim("name", "<script></script>"))))
+                .hasMessage("bad_name");
+    }
+
+    @Test
     @DisplayName("no key configured refuses everything")
     void unconfigured() {
         SupportPortalAssertionVerifier v = new SupportPortalAssertionVerifier("", "", ISSUER, 60);

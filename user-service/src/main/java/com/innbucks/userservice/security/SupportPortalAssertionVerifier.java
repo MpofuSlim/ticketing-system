@@ -37,6 +37,15 @@ import java.util.regex.Pattern;
  * <p>Shaped like {@link FederationAssertionVerifier}: algorithm allow-list,
  * current and previous key for rotation, 30 s skew, a malformed key fails the
  * boot. Single use ({@code jti}) is the caller's job, in Redis.
+ *
+ * <p>FC-85 (2026-12-08): an {@code iat} more than the skew in the future is
+ * refused ({@code iat_future}). jjwt checks only {@code exp} and {@code nbf}, so a
+ * note dated a year ahead with a 60-second life was accepted, and stayed usable
+ * (once) until then: a note captured or pre-signed today would sign an agent in
+ * months later. The {@code name} is cleaned like an admin note
+ * ({@link com.innbucks.userservice.service.MfaService#cleanNote}: markup
+ * stripped, entities decoded and re-checked for control and bidi characters),
+ * because it becomes the account's display name in the console and the audit.
  */
 @Component
 public class SupportPortalAssertionVerifier {
@@ -47,6 +56,8 @@ public class SupportPortalAssertionVerifier {
     private static final int MAX_NAME = 100;
     private static final int MAX_EMAIL = 254;
     private static final int MAX_PHONE = 20;
+    /** The clock skew allowed on {@code exp} and on {@code iat}, the same 30 s as the federation verifier. */
+    static final long CLOCK_SKEW_SECONDS = FederationAssertionVerifier.CLOCK_SKEW_SECONDS;
 
     private final String publicKeyPem;
     private final String previousPublicKeyPem;
@@ -134,8 +145,14 @@ public class SupportPortalAssertionVerifier {
         Instant expiresAt = claims.getExpiration().toInstant();
         long ttl = expiresAt.getEpochSecond() - issuedAt.getEpochSecond();
         if (ttl <= 0 || ttl > maxTtlSeconds) throw new NoteInvalidException("ttl");
+        // A post-dated note: jjwt never looks at iat. Within the skew is a clock
+        // a few seconds ahead of ours; beyond it is a note signed for later.
+        if (issuedAt.isAfter(Instant.now().plusSeconds(CLOCK_SKEW_SECONDS))) {
+            throw new NoteInvalidException("iat_future");
+        }
 
-        String name = text(claims.get("name"));
+        String rawName = text(claims.get("name"));
+        String name = rawName == null ? null : com.innbucks.userservice.service.MfaService.cleanNote(rawName);
         if (name == null || name.length() > MAX_NAME) throw new NoteInvalidException("bad_name");
 
         Role role;
@@ -180,7 +197,7 @@ public class SupportPortalAssertionVerifier {
                 .keyLocator(allowListedKeyLocator(key))
                 .requireIssuer(issuer)
                 .requireAudience(AUDIENCE)
-                .clockSkewSeconds(30)
+                .clockSkewSeconds(CLOCK_SKEW_SECONDS)
                 .build()
                 .parseSignedClaims(compactJws)
                 .getPayload();
