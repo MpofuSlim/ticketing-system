@@ -20,6 +20,20 @@ public class CorrelationIdFilter {
     public static final String HEADER = "X-Correlation-Id";
     public static final String MDC_KEY = "correlationId";
 
+    /**
+     * FC-95: the caller's id is kept only when it is 1 to 64 of letters,
+     * digits, '.', '_', ':' or '-' (a UUID or a W3C trace id fits). Anything
+     * else gets a fresh UUID. The id is written to the audit chain's
+     * {@code correlation_id} (64 characters), echoed in the response header
+     * and printed in every log line of the request: a longer one made the
+     * audit insert fail, so the request left no audit row.
+     */
+    static final java.util.regex.Pattern SHAPE = java.util.regex.Pattern.compile("^[A-Za-z0-9._:-]{1,64}$");
+
+    static String acceptOrMint(String header) {
+        return header != null && SHAPE.matcher(header).matches() ? header : UUID.randomUUID().toString();
+    }
+
     @Bean
     public FilterRegistrationBean<OncePerRequestFilter> correlationIdFilterRegistration() {
         FilterRegistrationBean<OncePerRequestFilter> reg = new FilterRegistrationBean<>();
@@ -27,10 +41,7 @@ public class CorrelationIdFilter {
             @Override
             protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                     throws ServletException, IOException {
-                String id = request.getHeader(HEADER);
-                if (id == null || id.isBlank()) {
-                    id = UUID.randomUUID().toString();
-                }
+                String id = acceptOrMint(request.getHeader(HEADER));
                 MDC.put(MDC_KEY, id);
                 response.setHeader(HEADER, id);
                 try {
