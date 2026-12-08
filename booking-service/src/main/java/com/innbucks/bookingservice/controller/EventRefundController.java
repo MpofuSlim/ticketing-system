@@ -190,7 +190,8 @@ public class EventRefundController {
             Authentication authentication) {
         boolean isAdmin = authentication.getAuthorities().stream()
                 .anyMatch(a -> "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
-        String phone = authentication.getDetails() instanceof JwtAuthDetails d ? d.phoneNumber() : null;
+        // TIC-174: the number counts as the caller's only when a phone proved it.
+        String phone = authentication.getDetails() instanceof JwtAuthDetails d ? d.provenPhone() : null;
         String canonicalPhone = phone == null || phone.isBlank() ? null
                 : com.innbucks.bookingservice.util.MsisdnValidator.normalizeToE164(phone, deploymentCountry)
                         .orElse(null);

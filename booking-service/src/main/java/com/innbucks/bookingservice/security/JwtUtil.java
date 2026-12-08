@@ -170,6 +170,20 @@ public class JwtUtil {
         return claims.get("phoneNumber", String.class);
     }
 
+    /**
+     * True when user-service minted this session from a phone proof
+     * ({@code phoneProof: true}: the Super app's {@code /auth/exchange} and the
+     * gate sign-in, kept on refresh). Only then is {@code phoneNumber} the
+     * caller's proven number (TIC-174).
+     */
+    public boolean extractPhoneProof(Claims claims) {
+        try {
+            return Boolean.TRUE.equals(claims.get("phoneProof", Boolean.class));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     public boolean isTokenValid(String token) {
         try {
             getClaims(token);

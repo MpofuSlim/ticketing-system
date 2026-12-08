@@ -524,6 +524,11 @@ public class BookingController {
         return details instanceof JwtAuthDetails d ? d.phoneNumber() : null;
     }
 
+    /** The caller's own phone, only when a phone proved it (TIC-174). */
+    private static String extractProvenPhone(Authentication authentication) {
+        return com.innbucks.bookingservice.security.AuthenticatedCaller.provenPhone(authentication);
+    }
+
     /**
      * "First Last" from the JWT's name claims, or null when the token carries
      * neither (system users, pre-name tokens) — in which case the body must
@@ -1077,7 +1082,7 @@ public class BookingController {
             @RequestParam(value = "filter", required = false) String filter,
             Authentication authentication) {
         TicketWindow window = parseTicketFilter(filter);
-        String phone = normalizePhone(extractPhoneNumber(authentication));
+        String phone = normalizePhone(extractProvenPhone(authentication));
         if (phone == null) {
             throw new BadRequestException(
                     "Your session has no phone number. Sign in with your phone to see your tickets.");
@@ -1814,7 +1819,7 @@ public class BookingController {
             @PathVariable String number,
             Authentication authentication) {
         String callerEmail = authentication.getName();
-        String callerPhone = normalizePhone(extractPhoneNumber(authentication));
+        String callerPhone = normalizePhone(extractProvenPhone(authentication));
         // Only platform staff read every booking. An organizer is scoped to the
         // events they own, by the booking's own tenantUserUuid.
         boolean isAdmin = AuthenticatedCaller.isPlatformStaff(authentication);
@@ -1910,7 +1915,7 @@ public class BookingController {
         String normalizedRequested = normalizePhone(phoneNumber);
         // A null on either side (unparseable path value, or a token with no
         // phone claim) is not the caller's own number.
-        String callerPhone = normalizePhone(extractPhoneNumber(authentication));
+        String callerPhone = normalizePhone(extractProvenPhone(authentication));
         boolean ownPhone = normalizedRequested != null && normalizedRequested.equals(callerPhone);
         if (!isAdmin && !ownPhone && !organizer) {
             // CUSTOMER: BOLA guard — may only read bookings for the phone number

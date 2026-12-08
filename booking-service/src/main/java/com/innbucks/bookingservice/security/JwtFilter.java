@@ -178,7 +178,8 @@ public class JwtFilter extends OncePerRequestFilter {
                     jwtUtil.extractUserUuid(claims),
                     jwtUtil.extractOrganizerUuid(claims),
                     jwtUtil.extractFirstName(claims),
-                    jwtUtil.extractLastName(claims)));
+                    jwtUtil.extractLastName(claims),
+                    jwtUtil.extractPhoneProof(claims)));
             SecurityContextHolder.getContext().setAuthentication(auth);
             // TRACE, not DEBUG: this line carries the subject (email = PII) plus
             // the caller's roles/services on every authenticated request. Keep it

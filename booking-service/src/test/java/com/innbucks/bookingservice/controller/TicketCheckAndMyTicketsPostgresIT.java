@@ -126,7 +126,7 @@ class TicketCheckAndMyTicketsPostgresIT extends BookingStockPostgresTestBase {
                         .build()));
 
         mvc.perform(get("/bookings/me/tickets").header("Authorization",
-                        bearer("buyer@example.com", List.of("CUSTOMER"), Map.of("phoneNumber", buyer))))
+                        bearer("buyer@example.com", List.of("CUSTOMER"), Map.of("phoneNumber", buyer, "phoneProof", true))))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.data", hasSize(1)))
@@ -136,9 +136,25 @@ class TicketCheckAndMyTicketsPostgresIT extends BookingStockPostgresTestBase {
                 .andExpect(jsonPath("$.data[0].items[0].qrCode").isNotEmpty());
 
         mvc.perform(get("/bookings/me/tickets").param("filter", "PAST").header("Authorization",
-                        bearer("buyer@example.com", List.of("CUSTOMER"), Map.of("phoneNumber", buyer))))
+                        bearer("buyer@example.com", List.of("CUSTOMER"), Map.of("phoneNumber", buyer, "phoneProof", true))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data", hasSize(0)));
+    }
+
+    @Test
+    void myTickets_aPasswordSessionsPhone_isNotTheCallersOwn() throws Exception {
+        // TIC-174: a Foundry password session carries the number its account
+        // registered with, which nothing proved. It must not read the tickets
+        // booked on that number.
+        String buyer = "+263771230174";
+        seed(UUID.randomUUID(), buyer, Booking.BookingStatus.CONFIRMED, null);
+
+        mvc.perform(get("/bookings/me/tickets").header("Authorization",
+                        bearer("organizer@example.com", List.of("EVENT_ORGANIZER", "CUSTOMER"),
+                                Map.of("phoneNumber", buyer))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message")
+                        .value("Your session has no phone number. Sign in with your phone to see your tickets."));
     }
 
     @Test

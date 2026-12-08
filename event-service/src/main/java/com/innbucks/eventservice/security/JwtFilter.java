@@ -179,7 +179,12 @@ public class JwtFilter extends OncePerRequestFilter {
             // {@link AuthenticatedCaller#userUuid(Authentication)}.
             UUID userUuid = jwtUtil.extractUserUuid(claims);
             UUID organizerUuid = jwtUtil.extractOrganizerUuid(claims);
-            String phoneNumber = jwtUtil.extractPhoneNumber(claims);
+            // TIC-174: the session's phone is the caller's only when a phone
+            // proved it. A Foundry password session's phoneNumber is whatever
+            // the account registered with, never proven, so it is not stashed:
+            // the gate invite endpoints then answer as for a session with no
+            // phone.
+            String phoneNumber = jwtUtil.extractPhoneProof(claims) ? jwtUtil.extractPhoneNumber(claims) : null;
             if (userUuid != null || organizerUuid != null || phoneNumber != null) {
                 Map<String, Object> details = new LinkedHashMap<>();
                 if (userUuid != null) details.put(AuthDetailsKeys.USER_UUID, userUuid);

@@ -585,6 +585,7 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
         claims.put("sub", f.email);
         claims.put("roles", List.of("CUSTOMER"));
         claims.put("phoneNumber", f.phone);
+        claims.put("phoneProof", true);
         return claims;
     }
 
