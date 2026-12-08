@@ -33,6 +33,9 @@ import java.util.stream.Collectors;
 @Component
 public class JwtUtil {
 
+    /** FC-90: set (true) only on a session proved by a phone alone. */
+    public static final String PHONE_PROOF_CLAIM = "phoneProof";
+
     @Value("${jwt.secret}")
     private String secret;
 
@@ -335,6 +338,28 @@ public class JwtUtil {
                                 long tokenVersion, String country,
                                 UUID userUuid, UUID organizerUuid,
                                 boolean mustChangePassword, OrgScope org, String homeCountry) {
+        return generateToken(email, roles, permissions, defaultServices, tier, verified, phoneNumber,
+                merchantId, shopId, firstName, middleName, lastName, tokenVersion, country,
+                userUuid, organizerUuid, mustChangePassword, org, homeCountry, false);
+    }
+
+    /**
+     * The canonical mint. {@code phoneProof} (FC-90) marks a session proved by
+     * a phone alone (the Super app's {@code /auth/exchange}, a gate sign-in):
+     * the {@value #PHONE_PROOF_CLAIM} claim is set to true, and omitted
+     * otherwise, so every other token is byte for byte what it was.
+     * {@link JwtFilter} refuses such a session on the business surfaces
+     * ({@link PhoneProofSession#isBusinessPath}).
+     */
+    public String generateToken(String email, Collection<String> roles, Collection<String> permissions,
+                                Collection<String> defaultServices,
+                                int tier, boolean verified, String phoneNumber,
+                                UUID merchantId, UUID shopId,
+                                String firstName, String middleName, String lastName,
+                                long tokenVersion, String country,
+                                UUID userUuid, UUID organizerUuid,
+                                boolean mustChangePassword, OrgScope org, String homeCountry,
+                                boolean phoneProof) {
         List<String> roleList = roles == null ? List.of()
                 : roles.stream().filter(r -> r != null && !r.isBlank()).collect(Collectors.toList());
         List<String> serviceList = defaultServices == null ? List.of()
@@ -384,6 +409,9 @@ public class JwtUtil {
         // (claim NOT set) when false to keep the token slim.
         if (mustChangePassword) {
             builder.claim("mustChangePassword", true);
+        }
+        if (phoneProof) {
+            builder.claim(PHONE_PROOF_CLAIM, true);
         }
         if (country != null && !country.isBlank()) {
             builder.claim("country", country);
@@ -701,6 +729,11 @@ public class JwtUtil {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** FC-90: true only for a session proved by a phone alone; see {@link #PHONE_PROOF_CLAIM}. */
+    public boolean extractPhoneProof(Claims claims) {
+        return Boolean.TRUE.equals(claims.get(PHONE_PROOF_CLAIM, Boolean.class));
     }
 
     public boolean extractMustChangePassword(Claims claims) {

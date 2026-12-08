@@ -118,6 +118,19 @@ class PhoneProofScopeTest {
     }
 
     @Test
+    @DisplayName("FC-90: a phone-proof token is marked phoneProof, so JwtFilter keeps it off the business surfaces")
+    void phoneProof_isMarked_passwordLoginIsNot() {
+        User user = dualRole();
+
+        String app = authService.issuePhoneProofToken(user, "device-1").getToken();
+        String portal = authService.issueToken(user, "browser-1").getToken();
+
+        assertThat(jwt.extractPhoneProof(jwt.parseClaims(app))).isTrue();
+        assertThat(jwt.extractPhoneProof(jwt.parseClaims(portal))).isFalse();
+        assertThat(jwt.parseClaims(portal).containsKey(JwtUtil.PHONE_PROOF_CLAIM)).isFalse();
+    }
+
+    @Test
     @DisplayName("the SAME account still gets its full role set from a password login")
     void passwordLogin_isUnchanged() {
         User user = dualRole();
