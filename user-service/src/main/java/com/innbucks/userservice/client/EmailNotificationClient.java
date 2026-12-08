@@ -106,6 +106,18 @@ public class EmailNotificationClient {
      */
     public void sendEmail(String to, String subject, String message, String reference,
                           BrandedEmailRenderer.CallToAction callToAction) {
+        sendEmail(to, subject, message, reference, callToAction, null);
+    }
+
+    /**
+     * As {@link #sendEmail(String, String, String, String, BrandedEmailRenderer.CallToAction)},
+     * with an optional one-time code shown on its own, large, in the branded HTML
+     * body ({@link BrandedEmailRenderer.OneTimeCode}). The plain-text body is
+     * unchanged by it: callers keep the code in the text as well.
+     */
+    public void sendEmail(String to, String subject, String message, String reference,
+                          BrandedEmailRenderer.CallToAction callToAction,
+                          BrandedEmailRenderer.OneTimeCode code) {
         if (to == null || to.isBlank()) {
             throw new NotificationDeliveryException("Email recipient is blank");
         }
@@ -119,7 +131,7 @@ public class EmailNotificationClient {
         // plain-text body closed with the standard InnBucks footer. HTML is
         // off by default — see InnbucksNotifyProperties.htmlEnabled.
         String body = properties.isHtmlEnabled()
-                ? BrandedEmailRenderer.render(subject, message, properties.getLogoUrl(), callToAction)
+                ? BrandedEmailRenderer.render(subject, message, properties.getLogoUrl(), callToAction, code)
                 : EmailSignature.appendTo(message);
         // A message carrying a call-to-action carries a LINK, which for a staff
         // invite is a bearer credential. An upstream refusal can echo the
