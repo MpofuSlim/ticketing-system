@@ -50,4 +50,14 @@ class SwaggerSecurityConfigProdDisabledTest {
                 .exchange()
                 .expectStatus().isNotFound();
     }
+
+    @Test
+    void forgedPrefix_inProdWithoutPassword_isNotRoutedToTheDocs() {
+        // FC-86: a caller's X-Forwarded-Prefix used to make /api-docs match the
+        // user-service docs route while the deny matcher saw /api-docs.
+        client.get().uri("/api-docs")
+                .header("X-Forwarded-Prefix", "/user-service/v3")
+                .exchange()
+                .expectStatus().isNotFound();
+    }
 }

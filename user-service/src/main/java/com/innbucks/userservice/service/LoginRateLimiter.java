@@ -32,9 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *       (email or msisdn). Slows targeted brute-force against one
  *       account.</li>
  *   <li><b>Per-IP</b> — bucket keyed by the caller's source IP.
- *       Slows a single host spraying many accounts. The
- *       {@code X-Forwarded-For} header (set by the api-gateway) takes
- *       precedence over {@link jakarta.servlet.ServletRequest#getRemoteAddr}.</li>
+ *       Slows a single host spraying many accounts. The key is nginx's
+ *       {@code X-Real-IP} ({@code ClientAddress.rateLimitKey}: a literal, an
+ *       IPv6 client by its /64; FC-92), never {@code X-Forwarded-For}.</li>
  * </ul>
  *
  * Both counters live in Redis under {@code auth:rl:<kind>:<dimension>:<value>}

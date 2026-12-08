@@ -163,6 +163,14 @@ public enum AuditEventType {
     /** SUPER_ADMIN deactivated a user — account can no longer log in. */
     USER_DEACTIVATED,
     /**
+     * A merchant admin, shop admin or SUPER_ADMIN switched a shop-staff member
+     * off through {@code POST /admin/shop-staff/{userUuid}/deactivate} (FC-86).
+     * Every session ended with it. REQUIRED audit. Target = the account's userUuid.
+     */
+    SHOP_STAFF_DEACTIVATED,
+    /** The same callers switched a shop-staff member back on (FC-86). REQUIRED audit. */
+    SHOP_STAFF_REACTIVATED,
+    /**
      * SUPER_ADMIN reset a system user's temporary password — mints a fresh
      * random password, re-flags must-change, and re-delivers it. The recovery
      * path for when the original onboarding notification never reached the

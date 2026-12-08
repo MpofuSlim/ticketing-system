@@ -12,19 +12,23 @@ public final class DeviceSecurityRequests {
     }
 
     /**
-     * The customer's address. Every app-facing call is made BY the broker, which
-     * forwards the phone's address as the first {@code X-Forwarded-For} entry
-     * (§6.2), so the leftmost entry is the one that describes the customer. Only
-     * requests that passed the broker key are ever read this way.
+     * The caller's address as the host nginx saw it: {@code X-Real-IP}, parsed as
+     * a literal ({@link com.innbucks.userservice.security.ClientAddress}), else the
+     * remote address (FC-86, 2026-12-08). It used to be the left-most
+     * {@code X-Forwarded-For}, which nginx overwrites and the gateway strips, so
+     * every call was recorded as the gateway pod.
+     *
+     * <p>For an app-facing call that is the BROKER's address, not the phone's: the
+     * phone's address the broker sends (§6.2) never survives nginx. So the device
+     * OTP per-address ceiling is still ONE allowance for every customer behind a
+     * broker ({@code DEVICE_SECURITY_OTP_PER_IP_HOURLY}, 300 in cell.zw.env); only
+     * its key moved from the gateway pod (which changed at every gateway restart)
+     * to the broker's address.
      */
     public static String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            int comma = forwarded.indexOf(',');
-            String first = (comma < 0 ? forwarded : forwarded.substring(0, comma)).trim();
-            if (!first.isEmpty()) return first.length() > 64 ? first.substring(0, 64) : first;
-        }
-        return request.getRemoteAddr();
+        // FC-86: nginx's X-Real-IP as a literal (ClientAddress), never X-Forwarded-For,
+        // which the gateway strips: every caller used to be recorded as the gateway pod.
+        return com.innbucks.userservice.security.ClientAddress.forAudit(request);
     }
 
     public static DeviceSignInService.RequestMeta meta(HttpServletRequest request) {

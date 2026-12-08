@@ -115,7 +115,7 @@ class AdminSupportDispatchTest {
 
         mvc.perform(post("/admin/support/console-users/1042/unlock").principal(auth())
                         .header("Idempotency-Key", "3f6c1a52-7b0e-4d8a-9c21-5e4f7a8b9c0d")
-                        .header("X-Forwarded-For", "41.221.147.12, 10.0.0.1")
+                        .header("X-Real-IP", "41.221.147.12").header("X-Forwarded-For", "6.6.6.6, 10.0.0.1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"lookupId\":\"SLK-7Q2M9X\",\"note\":\"verified\"}"))
                 .andExpect(status().isOk())

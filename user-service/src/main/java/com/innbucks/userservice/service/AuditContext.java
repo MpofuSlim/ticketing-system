@@ -6,9 +6,9 @@ package com.innbucks.userservice.service;
  * the service layer stays HTTP-agnostic and the controller
  * captures the values right where they're available.
  *
- * <p>{@link #ipAddress} mirrors what {@code LoginRateLimiter}
- * already uses (X-Forwarded-For-aware, falling back to
- * {@code remoteAddr}). {@link #userAgent} is the raw header value;
+ * <p>{@link #ipAddress} is nginx's {@code X-Real-IP}, parsed as a literal
+ * ({@code ClientAddress.forAudit}), else {@code remoteAddr} (FC-86: never
+ * {@code X-Forwarded-For}, which the gateway strips). {@link #userAgent} is the raw header value;
  * the audit table truncates to 512 chars so a malicious caller
  * can't OOM us with a giant UA string.
  */

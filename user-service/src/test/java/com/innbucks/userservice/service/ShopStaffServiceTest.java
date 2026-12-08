@@ -60,12 +60,15 @@ class ShopStaffServiceTest {
     @Mock private ApplicationEventPublisher eventPublisher;
     @Mock private OrganizationMemberRepository organizationMembers;
     @Mock private StaffEligibility staffEligibility;
+    @Mock private AccountSessionRevoker accountSessionRevoker;
+    @Mock private AuditService auditService;
 
     @InjectMocks private ShopStaffService service;
 
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(service, "deploymentCountry", "ZW");
+        service.setSessionLifecycle(accountSessionRevoker, auditService);
     }
 
     @AfterEach
@@ -948,5 +951,209 @@ class ShopStaffServiceTest {
                 .satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
                         .isEqualTo(HttpStatus.NOT_FOUND));
         verify(loyaltyServiceClient, never()).merchantIdsForOrganization(any());
+    }
+
+    // ── FC-86: dismissed cashiers ──────────────────────────────────────────
+
+    private static final AccountSessionRevoker.Revocation REVOKED = new AccountSessionRevoker.Revocation(5L, 2, 1);
+
+    @Test
+    void reset_endsEverySessionTheAccountHolds() {
+        UUID shopId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        UUID targetUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(1L).email("shopadmin@x.com")
+                .roles(User.roleNames(User.Role.SHOP_ADMIN))
+                .loyaltyMerchantId(merchantId).loyaltyShopId(shopId).build());
+        User target = shopUser(targetUuid, merchantId, shopId);
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+        when(passwordEncoder.encode(any())).thenReturn("NEW_HASH");
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.resetTemporaryPassword(targetUuid);
+
+        verify(accountSessionRevoker).signOutEverywhere(target, "shop_staff_password_reset");
+    }
+
+    @Test
+    void reset_ofASwitchedOffAccount_isRefused_andSendsNoPassword() {
+        UUID shopId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        UUID targetUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(1L).email("shopadmin@x.com")
+                .roles(User.roleNames(User.Role.SHOP_ADMIN))
+                .loyaltyMerchantId(merchantId).loyaltyShopId(shopId).build());
+        User target = shopUser(targetUuid, merchantId, shopId);
+        target.setActive(false);
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+
+        assertThatThrownBy(() -> service.resetTemporaryPassword(targetUuid))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        verify(eventPublisher, never()).publishEvent(any());
+        verify(passwordEncoder, never()).encode(any());
+        verifyNoInteractions(accountSessionRevoker);
+    }
+
+    @Test
+    void deactivate_byTheMerchantAdmin_endsEverySession_andIsAudited() {
+        UUID merchantId = UUID.randomUUID();
+        UUID targetUuid = UUID.randomUUID();
+        asOrgMerchantAdmin(merchantId);
+        User target = shopUser(targetUuid, merchantId, UUID.randomUUID());
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+        when(userRepository.lockById(target.getId())).thenReturn(Optional.of(target));
+        when(accountSessionRevoker.revokeAll(target, "shop_staff_deactivated")).thenAnswer(inv -> {
+            target.setActive(false);
+            return REVOKED;
+        });
+
+        UserResponseDTO result = service.deactivate(targetUuid, new AuditContext("41.221.147.12", "ua"));
+
+        assertThat(result.isActive()).isFalse();
+        verify(accountSessionRevoker).revokeAll(target, "shop_staff_deactivated");
+        verify(auditService).recordRequired(eq(AuditEventType.SHOP_STAFF_DEACTIVATED), eq("merchant@x.com"),
+                eq(AuditService.ACTOR_TYPE_USER), eq(targetUuid.toString()), eq(AuditService.TARGET_TYPE_USER),
+                argThat(m -> Long.valueOf(5L).equals(m.get("tokenVersion"))
+                        && Integer.valueOf(2).equals(m.get("refreshTokensRevoked"))),
+                eq(new AuditContext("41.221.147.12", "ua")));
+    }
+
+    @Test
+    void deactivate_byTheShopAdmin_ofACashierAtTheirShop() {
+        UUID shopId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        UUID targetUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(1L).email("shopadmin@x.com")
+                .roles(User.roleNames(User.Role.SHOP_ADMIN))
+                .loyaltyMerchantId(merchantId).loyaltyShopId(shopId).build());
+        User target = shopUser(targetUuid, merchantId, shopId);
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+        when(userRepository.lockById(target.getId())).thenReturn(Optional.of(target));
+        when(accountSessionRevoker.revokeAll(target, "shop_staff_deactivated")).thenReturn(REVOKED);
+
+        service.deactivate(targetUuid, AuditContext.none());
+
+        verify(accountSessionRevoker).revokeAll(target, "shop_staff_deactivated");
+        verify(auditService).recordRequired(eq(AuditEventType.SHOP_STAFF_DEACTIVATED), any(), any(), any(),
+                any(), any(), any());
+    }
+
+    @Test
+    void deactivate_outsideTheCallersScope_is404_andChangesNothing() {
+        UUID targetUuid = UUID.randomUUID();
+        asOrgMerchantAdmin(UUID.randomUUID());
+        User target = shopUser(targetUuid, UUID.randomUUID(), UUID.randomUUID());
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+        when(userRepository.lockById(target.getId())).thenReturn(Optional.of(target));
+
+        assertThatThrownBy(() -> service.deactivate(targetUuid, AuditContext.none()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        verifyNoInteractions(accountSessionRevoker, auditService);
+    }
+
+    @Test
+    void deactivate_aShopAdmin_byAPeerShopAdmin_is404() {
+        UUID shopId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        UUID peerUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(1L).email("shopadmin@x.com")
+                .roles(User.roleNames(User.Role.SHOP_ADMIN))
+                .loyaltyMerchantId(merchantId).loyaltyShopId(shopId).build());
+        User peer = shopAdminTarget(peerUuid, merchantId, shopId);
+        when(userRepository.findByUserUuid(peerUuid)).thenReturn(Optional.of(peer));
+        when(userRepository.lockById(peer.getId())).thenReturn(Optional.of(peer));
+
+        assertThatThrownBy(() -> service.deactivate(peerUuid, AuditContext.none()))
+                .isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(accountSessionRevoker, auditService);
+    }
+
+    @Test
+    void deactivate_bySuperAdmin_ofAnyPlainShopStaff() {
+        UUID targetUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(2L).email("owner@innbucks.co.zw")
+                .roles(User.roleNames(User.Role.SUPER_ADMIN)).build());
+        User target = shopUser(targetUuid, UUID.randomUUID(), UUID.randomUUID());
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+        when(userRepository.lockById(target.getId())).thenReturn(Optional.of(target));
+        when(accountSessionRevoker.revokeAll(target, "shop_staff_deactivated")).thenReturn(REVOKED);
+
+        service.deactivate(targetUuid, AuditContext.none());
+
+        verify(accountSessionRevoker).revokeAll(target, "shop_staff_deactivated");
+    }
+
+    @Test
+    void deactivate_alreadyOff_changesNothing() {
+        UUID shopId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        UUID targetUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(1L).email("shopadmin@x.com")
+                .roles(User.roleNames(User.Role.SHOP_ADMIN))
+                .loyaltyMerchantId(merchantId).loyaltyShopId(shopId).build());
+        User target = shopUser(targetUuid, merchantId, shopId);
+        target.setActive(false);
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+        when(userRepository.lockById(target.getId())).thenReturn(Optional.of(target));
+
+        assertThat(service.deactivate(targetUuid, AuditContext.none()).isActive()).isFalse();
+        verifyNoInteractions(accountSessionRevoker, auditService);
+    }
+
+    @Test
+    void deactivate_whenTheAuditCannotBeWritten_fails() {
+        UUID shopId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        UUID targetUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(1L).email("shopadmin@x.com")
+                .roles(User.roleNames(User.Role.SHOP_ADMIN))
+                .loyaltyMerchantId(merchantId).loyaltyShopId(shopId).build());
+        User target = shopUser(targetUuid, merchantId, shopId);
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+        when(userRepository.lockById(target.getId())).thenReturn(Optional.of(target));
+        when(accountSessionRevoker.revokeAll(target, "shop_staff_deactivated")).thenReturn(REVOKED);
+        doThrow(new com.innbucks.userservice.exception.AuditUnavailableException(new RuntimeException("db")))
+                .when(auditService).recordRequired(any(), any(), any(), any(), any(), any(), any());
+
+        assertThatThrownBy(() -> service.deactivate(targetUuid, AuditContext.none()))
+                .isInstanceOf(com.innbucks.userservice.exception.AuditUnavailableException.class);
+    }
+
+    @Test
+    void reactivate_sweepsTheAccount_switchesItOn_andIsAudited() {
+        UUID shopId = UUID.randomUUID();
+        UUID merchantId = UUID.randomUUID();
+        UUID targetUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(1L).email("shopadmin@x.com")
+                .roles(User.roleNames(User.Role.SHOP_ADMIN))
+                .loyaltyMerchantId(merchantId).loyaltyShopId(shopId).build());
+        User target = shopUser(targetUuid, merchantId, shopId);
+        target.setActive(false);
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(target));
+        when(userRepository.lockById(target.getId())).thenReturn(Optional.of(target));
+        when(accountSessionRevoker.sweepOnReactivation(target)).thenReturn(REVOKED);
+
+        assertThat(service.reactivate(targetUuid, AuditContext.none()).isActive()).isTrue();
+        verify(accountSessionRevoker).sweepOnReactivation(target);
+        verify(auditService).recordRequired(eq(AuditEventType.SHOP_STAFF_REACTIVATED), any(), any(),
+                eq(targetUuid.toString()), any(), any(), any());
+        verify(passwordEncoder, never()).encode(any());
+    }
+
+    @Test
+    void lifecycle_neverReachesAnAccountThatAlsoRunsABusiness() {
+        UUID targetUuid = UUID.randomUUID();
+        authenticateAs(User.builder().id(2L).email("owner@innbucks.co.zw")
+                .roles(User.roleNames(User.Role.SUPER_ADMIN)).build());
+        User owner = User.builder().id(90L).userUuid(targetUuid).email("o@biz.co.zw")
+                .roles(User.roleNames(User.Role.SHOP_USER, User.Role.MERCHANT_ADMIN)).active(true).build();
+        when(userRepository.findByUserUuid(targetUuid)).thenReturn(Optional.of(owner));
+        when(userRepository.lockById(90L)).thenReturn(Optional.of(owner));
+
+        assertThatThrownBy(() -> service.deactivate(targetUuid, AuditContext.none()))
+                .isInstanceOf(ResponseStatusException.class);
+        verifyNoInteractions(accountSessionRevoker, auditService);
     }
 }

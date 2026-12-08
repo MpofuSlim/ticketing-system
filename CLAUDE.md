@@ -373,10 +373,22 @@ remote address itself, and never keys on a full IPv6 address.
   `AuthController` now keys them, and its audit address, on `X-Real-IP`
   through user-service's `ClientAddress` (a literal, never a lookup; an IPv6
   client by its /64; no usable header = the remote address, as before), pinned
-  by `ClientAddressTest` and `LoginLimitPerRealIpPostgresIT`. **Still on XFF,
-  each its own change:** `DeviceSecurityRequests.clientIp` and the device OTP
-  per-address ceiling, the staff-invite / internal-token / admin audit IPs. A
-  new per-address limit in user-service uses `ClientAddress.rateLimitKey`.
+  by `ClientAddressTest` and `LoginLimitPerRealIpPostgresIT`. **The rest moved
+  too (FC-86, 2026-12-08):** every audit address in user-service (staff invite,
+  internal token, the admin controllers, sales-agent invite, gate sign-in,
+  `AUTHZ_DENIED`) is `ClientAddress.forAudit`, and so is
+  `DeviceSecurityRequests.clientIp`, pinned by `AuditClientIpSitesTest`. A
+  fallback (no usable `X-Real-IP`) is counted on
+  `user.client_ip.fallback{reason=missing|invalid}`, registered at 0; `missing`
+  also counts in-cluster calls, so `invalid` is the one to watch. **Stated, not
+  fixed:** on the DTX broker's calls `X-Real-IP` is the BROKER's address, so the
+  device OTP per-address ceiling is still one allowance for every app customer
+  (it was the gateway pod's before; `DEVICE_SECURITY_OTP_PER_IP_HOURLY=300` is
+  sized for exactly that). A per-customer address there would have to come from
+  the broker's `x-innbucks-client-ip`, read only after the broker key passes:
+  the owner's call, with DTX being retired. A new per-address limit in
+  user-service uses `ClientAddress.rateLimitKey`. `PosTokenController` keeps its
+  own strict reading (a missing or conflicting header is a null address).
 
 ## Internal endpoints — three files must agree
 
@@ -1951,6 +1963,81 @@ reset then fails (the person asks for a new code: the safe side).
   `POST /auth/reset-password`: one wrong code is counted, three void the code,
   the right code first time still resets).
 
+## A merchant switches off a dismissed cashier (user-service, FC-86)
+
+**`POST /admin/shop-staff/{userUuid}/deactivate` switches a shop-staff member
+off and ends every session they hold at once; `.../reactivate` switches them
+back on (2026-12-08).** Before, a merchant had no way to stop a dismissed
+cashier: only SUPER_ADMIN could deactivate an account, and the shop-staff
+"reset password" ended no session and sent the new password to the
+ex-employee's own email and phone.
+
+- **Who:** the password reset's scope (`callerMayResetTarget`): a SHOP_ADMIN for
+  SHOP_USERs at its own shop, a MERCHANT_ADMIN running the session organization
+  for the staff of its merchants, plus SUPER_ADMIN for any. Only a PLAIN
+  shop-staff account (no other role, no organization membership). Anything
+  else is the same 404 as an unknown id. Same permission as the reset
+  (`shop-staff:password:reset`), so no migration and no token turns over; a
+  code of its own is a one-migration follow-up if the owner wants the two
+  powers split.
+- **Deactivate** locks the account row (`lockById`), then
+  `AccountSessionRevoker.revokeAll` (active off and a token-version bump in one
+  statement, every refresh family revoked, device trust and reset codes
+  cleared, the version published after commit, so loyalty refuses the till's
+  token at once), then the REQUIRED audit `SHOP_STAFF_DEACTIVATED` as the last
+  statement (503 `audit_unavailable` rolls it all back). **Reactivate** sweeps
+  the same way (`sweepOnReactivation`), switches the account on and records
+  `SHOP_STAFF_REACTIVATED`; it does not change the password (reset it after).
+  Already in the asked state: 200, nothing written. No message is sent.
+- **The shop-staff password reset now ends every session**
+  (`signOutEverywhere`), and is **409 on a switched-off account**, so a new
+  password never goes to the person the account was switched off to stop.
+- No gateway change: `/admin/**` is `user-admin-route`. Lists already carry
+  `active`, and SUPER_ADMIN already reads every merchant's staff.
+- Pinned by the FC-86 cases in `ShopStaffServiceTest`.
+
+## The gateway drops forwarded headers the edge never sets (FC-86)
+
+**`EdgeForwardedHeadersConfig` replaces Boot's `ForwardedHeaderTransformer`
+(`server.forward-headers-strategy: framework`) with one that first removes
+`Forwarded`, `X-Forwarded-Prefix`, `-Host`, `-Port` and `-Ssl` (2026-12-08).**
+The transformer runs before Spring Security and the routes, and applied a
+caller's `X-Forwarded-Prefix`: Security matched the path within the
+application, the routes the full path, so `GET /api-docs` with
+`X-Forwarded-Prefix: /user-service/v3` passed the Swagger Basic gate (and its
+production 404) and was proxied to user-service's OpenAPI document with no
+login. nginx sets `Host`, `X-Forwarded-Proto`, `X-Real-IP` and
+`X-Forwarded-For` (overwriting the caller's), so those stay; it sends none of
+the dropped ones, and the public prefix is `PUBLIC_API_PREFIX`, plain config.
+Never let a caller's forwarded header reach the transformer again. Pinned by
+`EdgeForwardedHeadersTest` and `SwaggerSecurityConfigProdDisabledTest`.
+
+## JSON bodies are bounded at the gateway (FC-86)
+
+**`JsonBodySizeLimitWebFilter` refuses a JSON (`application/json`,
+`application/*+json`) or URL-encoded body over `GATEWAY_JSON_BODY_MAX` (2 MiB)
+with 413 `{"code":"413 PAYLOAD_TOO_LARGE","message":"The request body is too
+large.","data":{"errorCode":"request_too_large","maxBytes":…}}`, before
+anything is routed (2026-12-08).** Nothing between nginx (50 MB) and the
+services' parsers bounded a body before. `/seating-layouts/**` and
+`/seating-plans/**` get `GATEWAY_SEATING_BODY_MAX` (6 MiB; event-service caps a
+layout at 5 MB itself, so its own 413 still answers between the two). A body
+with no length is counted as it streams; behind nginx every body has one.
+Counted on `gateway.request_too_large{kind=declared|streamed}`.
+
+- **Uploads are never checked here**, only the two content types above, so no
+  upload meets this limit: event and series banners, layout images and section
+  photos (event-service, multipart, 10 MB file / 15 MB request), the shop-staff
+  CSV import (user-service, multipart), loyalty's shop bulk upload and voucher
+  lists (multipart), marketplace listing images (multipart, 10 MB / 11 MB).
+  Each service bounds its own.
+- The largest ordinary JSON body is a booking: 20 tickets, each up to 20
+  answers of 2000 characters. A new JSON endpoint that takes more than 2 MiB
+  gets its own prefix here, never a raised default.
+- **Not verified:** loans (`/lending/**`, another repo); its JSON bodies are
+  assumed small.
+- Pinned by `JsonBodySizeLimitTest`.
+
 ## POS API keys — a machine sign-in for a merchant's till system (user-service V51)
 
 **A merchant's point-of-sale backend (e.g. GAAP's cloud) signs in with an API
@@ -3016,6 +3103,21 @@ and blocks phones on `/device-security/ussd/**`; the call center works it from
   the cluster. Keys are checked BEFORE bean validation (`RequestValidation`), so
   an unauthenticated caller never gets field-level detail, and a switched-off
   cell answers 404 before either.
+- **A refused key reaches the audit chain at most once per address per window
+  (FC-86, 2026-12-08).** Every keyless call used to write a permanent
+  `DEVICE_SECURITY_PARTNER_KEY_FAILURE` row, so anyone could flood the chain at
+  the gateway's rate and slow every audited write behind its head lock. Now
+  `PartnerKeyAuditThrottle` (per replica, fixed windows) audits one refusal per
+  `ClientAddress.rateLimitKey` (X-Real-IP, IPv6 by its /64) per
+  `DEVICE_SECURITY_PARTNER_KEY_AUDIT_WINDOW` (PT10M), and at most
+  `DEVICE_SECURITY_PARTNER_KEY_AUDIT_MAX` (100) per window in all. Every refusal
+  is still counted on `device_security.partner_key_failures{partner,reason}`;
+  `device_security.partner_key_audit{outcome=recorded|suppressed|failed}`
+  (registered at 0) says what reached the chain. The audit write is wrapped:
+  it can never change the 401. A new public endpoint that audits a refusal by an
+  unauthenticated caller throttles it the same way, or is counted only (the
+  support portal's and POS key's refusals are never audited at all).
+  `PartnerKeyAuthorizerAuditTest`.
 - **Transaction shape**: decide in one short transaction, then fetch staging's
   token OUTSIDE it; an OTP send commits the new code, delivers, and reverts on
   failure — a hung gateway must never hold a pooled connection. A refusal that
