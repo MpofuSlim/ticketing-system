@@ -1640,6 +1640,18 @@ codes for agents; voids stay the organizer's; cash handovers are recorded.
   (`BoxOfficeService.withoutEntryCredentials`).
   `my-sales` shows the buyer's name and a masked phone, never ticket numbers.
   An online sale's screen follows `GET /payments/{transactionId}` or `my-sales`.
+- **Nor through the messages we send (TIC-173, owner's go 2026-12-08).** The
+  agent types every contact on the sale, so nothing proves an email or a
+  guest's phone is the buyer's. On a booking with `sold_by_agent_id` set,
+  `TicketDeliveryService.soldByAgent`: the receipt email shows ticket numbers
+  masked and no booking-page link; a guest's email has no ticket number and no
+  ticket link; guest phones are ignored and every QR goes to the buyer's
+  phone, to forward. A phone is the one contact an agent cannot copy
+  unnoticed. Before this, an agent who typed their own email got every ticket
+  of the sale while the buyer, holding the QRs, noticed nothing. The
+  organizer's own box office and online bookings are unchanged. Applies to the
+  resend too (same `deliver`). Pinned by the `agentSale_*` cases in
+  `TicketDeliveryServiceTest`.
 - **Nor an id that opens a ticket page.** While a cell's `BOOKINGS_ID_LINKS` is
   `open`, a booking id or item id still opens the QR pages (V31). So an agent's
   answer has no `items[].bookingItemId`, a cash sale's `id` is null, and

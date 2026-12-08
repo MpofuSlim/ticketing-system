@@ -765,6 +765,107 @@ class TicketDeliveryServiceTest {
         assertFalse(waName.getValue().contains("TN-2"), waName.getValue());
     }
 
+    // ---- TIC-173: a sales agent typed every contact on their sale ----
+
+    private static final String AGENT_TN_1 = "20261213-7KQ4M-9XZ2B";
+    private static final String AGENT_TN_2 = "20261213-3HJ8P-2MNC7";
+
+    /** A sale a sales agent made: the agent typed the buyer's email and each guest's contact. */
+    private static Booking agentSale(String buyerEmail, BookingItem... items) {
+        Booking booking = bookingWithOneTicket();
+        booking.setCustomerName("Alice Moyo");
+        booking.setUserEmail(buyerEmail);
+        booking.setSoldByAgentId(UUID.randomUUID());
+        booking.setItems(List.of(items));
+        return booking;
+    }
+
+    @Test
+    void agentSale_receiptEmail_carriesNoWholeTicketNumber_andNoBookingPage() {
+        Fixture f = fixture();
+        org.springframework.test.util.ReflectionTestUtils.setField(f.service(), "publicBaseUrl",
+                "https://dtx.example/foundry");
+        Booking booking = agentSale("agent-typed@example.com",
+                ticketFor(AGENT_TN_1, null, null, null),
+                ticketFor(AGENT_TN_2, null, null, null));
+
+        f.service().deliver(booking);
+
+        ArgumentCaptor<String> receipt = ArgumentCaptor.forClass(String.class);
+        verify(f.email()).sendEmail(eq("agent-typed@example.com"), anyString(), receipt.capture(),
+                startsWith("CONF-"));
+        String text = receipt.getValue();
+        assertFalse(text.contains(AGENT_TN_1), text);
+        assertFalse(text.contains(AGENT_TN_2), text);
+        assertTrue(text.contains(com.innbucks.common.ticket.TicketNumbers.forDisplay(AGENT_TN_1)), text);
+        assertFalse(text.contains(BOOKING_TOKEN), text);
+        assertFalse(text.contains("View the whole booking online"), text);
+        // The receipt still says where the QRs are.
+        assertTrue(text.contains("sent to your WhatsApp"), text);
+        // Every QR goes to the buyer's phone, the one contact an agent cannot copy unnoticed.
+        verify(f.whatsApp(), times(2)).sendEventQrCode(eq("+263782606983"), anyString(), anyString());
+    }
+
+    @Test
+    void agentSale_guestPhones_areIgnored_everyQrGoesToTheBuyer() {
+        Fixture f = fixture();
+        Booking booking = agentSale(null,
+                ticketFor(AGENT_TN_1, null, null, null),
+                ticketFor(AGENT_TN_2, "Tendai Ncube", null, "+263772000000"));
+
+        TicketDeliveryService.Outcome outcome = f.service().deliver(booking);
+
+        verify(f.whatsApp(), never()).sendEventQrCode(eq("+263772000000"), anyString(), anyString());
+        verify(f.whatsApp()).sendEventQrCode(eq("+263782606983"), anyString(), contains("tok-" + AGENT_TN_1));
+        verify(f.whatsApp()).sendEventQrCode(eq("+263782606983"), anyString(), contains("tok-" + AGENT_TN_2));
+        assertEquals(2, outcome.qrTicketsTotal());
+        assertEquals(0, outcome.attendeeDeliveriesTotal(), "a guest phone is not a delivery on an agent sale");
+    }
+
+    @Test
+    void agentSale_guestEmail_carriesNoTicketNumber_andNoTicketLink() {
+        Fixture f = fixture();
+        org.springframework.test.util.ReflectionTestUtils.setField(f.service(), "publicBaseUrl",
+                "https://dtx.example/foundry");
+        Booking booking = agentSale("alice@example.com",
+                ticketFor(AGENT_TN_1, null, null, null),
+                ticketFor(AGENT_TN_2, "Tendai Ncube", "tendai@example.com", "+263772000000"));
+
+        f.service().deliver(booking);
+
+        ArgumentCaptor<String> guest = ArgumentCaptor.forClass(String.class);
+        verify(f.email()).sendEmail(eq("tendai@example.com"), anyString(), guest.capture(), startsWith("ATT-"));
+        String text = guest.getValue();
+        assertFalse(text.contains(AGENT_TN_2), text);
+        assertFalse(text.contains("tok-" + AGENT_TN_2), text);
+        assertFalse(text.contains("online"), text);
+        assertFalse(text.contains("ticket number"), "the guest holds no number to present: " + text);
+        assertTrue(text.contains("Alice Moyo's WhatsApp"), text);
+    }
+
+    @Test
+    void organizersOwnBoxOfficeSale_isUnchanged() {
+        // No sold_by_agent_id: the organizer's own sale and every online
+        // booking keep the full receipt and the guest routing.
+        Fixture f = fixture();
+        org.springframework.test.util.ReflectionTestUtils.setField(f.service(), "publicBaseUrl",
+                "https://dtx.example/foundry");
+        Booking booking = bookingWithOneTicket();
+        booking.setUserEmail("alice@example.com");
+        booking.setSoldByUserUuid(UUID.randomUUID());
+        booking.setItems(List.of(
+                ticketFor(AGENT_TN_1, null, null, null),
+                ticketFor(AGENT_TN_2, "Tendai Ncube", null, "+263772000000")));
+
+        f.service().deliver(booking);
+
+        ArgumentCaptor<String> receipt = ArgumentCaptor.forClass(String.class);
+        verify(f.email()).sendEmail(eq("alice@example.com"), anyString(), receipt.capture(), startsWith("CONF-"));
+        assertTrue(receipt.getValue().contains(AGENT_TN_1), receipt.getValue());
+        assertTrue(receipt.getValue().contains("/bookings/view/" + BOOKING_TOKEN + "/tickets"), receipt.getValue());
+        verify(f.whatsApp()).sendEventQrCode(eq("+263772000000"), anyString(), contains("tok-" + AGENT_TN_2));
+    }
+
     @Test
     void deliveryNeverThrows_soAConfirmedBookingIsNeverRolledBack() {
         // The booking is already CONFIRMED and the money has moved by the time

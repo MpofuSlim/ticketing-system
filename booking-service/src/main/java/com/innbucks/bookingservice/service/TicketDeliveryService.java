@@ -158,7 +158,7 @@ public class TicketDeliveryService {
         int attendeeTotal = 0;
         int attendeeSent = 0;
         for (BookingItem item : items) {
-            boolean routed = attendeeHasOwnPhone(booking, item);
+            boolean routed = !soldByAgent(booking) && attendeeHasOwnPhone(booking, item);
             boolean qrToAttendee = false;
             if (deliverableToAttendee(booking, item)) {
                 attendeeTotal++;
@@ -329,11 +329,34 @@ public class TicketDeliveryService {
     }
 
     /**
+     * A sale a SALES AGENT made (TIC-173). The agent typed every contact on
+     * it, the buyer's email and each guest's email and phone, and nothing
+     * proves any of them belongs to the buyer. So on such a booking:
+     * <ul>
+     *   <li>no email carries an entry credential: the receipt shows ticket
+     *       numbers masked and no booking-page link, a guest's email has no
+     *       ticket number and no ticket link;</li>
+     *   <li>guest phones are ignored: every QR goes to the buyer's phone, to
+     *       forward.</li>
+     * </ul>
+     * A phone is the one contact an agent cannot copy unnoticed: typed as
+     * their own, the buyer gets nothing and says so at the counter. Without
+     * this, an agent who typed their own email received every ticket of the
+     * sale while the buyer, holding the QRs on WhatsApp, noticed nothing.
+     * The organizer's own box office sale ({@code sold_by_agent_id} null) is
+     * unchanged.
+     */
+    static boolean soldByAgent(Booking booking) {
+        return booking.getSoldByAgentId() != null;
+    }
+
+    /**
      * True when this ticket's QR is routed to the ATTENDEE's WhatsApp rather
      * than the purchaser's: the attendee has a phone of their own, distinct
      * from the purchaser's. Name-only and email-only attendees keep their QR
      * on the purchaser's phone — the QR is the gate credential and must always
      * reach a phone that exists.
+     * Never on an agent sale ({@link #soldByAgent}): the caller checks.
      */
     private static boolean attendeeHasOwnPhone(Booking booking, BookingItem item) {
         String attendeePhone = item.getAttendeePhone();
@@ -357,7 +380,8 @@ public class TicketDeliveryService {
         boolean emailIsPurchasers = item.getAttendeeEmail() != null
                 && booking.getUserEmail() != null
                 && item.getAttendeeEmail().equalsIgnoreCase(booking.getUserEmail());
-        boolean hasOwnPhone = item.getAttendeePhone() != null && !item.getAttendeePhone().isBlank()
+        boolean hasOwnPhone = !soldByAgent(booking)
+                && item.getAttendeePhone() != null && !item.getAttendeePhone().isBlank()
                 && !phoneIsPurchasers;
         boolean hasOwnEmail = item.getAttendeeEmail() != null && !item.getAttendeeEmail().isBlank()
                 && !emailIsPurchasers;
@@ -657,7 +681,11 @@ public class TicketDeliveryService {
                 if (i > 0) {
                     sb.append(", ");
                 }
-                sb.append(items.get(i).getTicketNumber());
+                // TIC-173: an agent typed this address, so the receipt holds no
+                // whole ticket number (the gate credential).
+                sb.append(soldByAgent(booking)
+                        ? TicketNumbers.forDisplay(items.get(i).getTicketNumber())
+                        : items.get(i).getTicketNumber());
                 String who = items.get(i).getAttendeeName();
                 if (who != null && !who.isBlank()) {
                     sb.append(" (").append(who.trim()).append(')');
@@ -684,7 +712,8 @@ public class TicketDeliveryService {
         } else {
             sb.append("\nEvery ticket has been sent to its attendee's WhatsApp.");
         }
-        if (publicBaseUrl != null && !publicBaseUrl.isBlank()) {
+        // TIC-173: no booking page on an agent sale's receipt: it shows every QR.
+        if (publicBaseUrl != null && !publicBaseUrl.isBlank() && !soldByAgent(booking)) {
             sb.append("\nView the whole booking online: ").append(publicBaseUrl)
               .append(TicketRenderingService.bookingPagePath(booking));
         }
@@ -719,7 +748,10 @@ public class TicketDeliveryService {
         sb.append("Event: ").append(eventTitle).append('\n');
         // No "Booking reference" line: it opens every ticket of the booking at
         // the gate lookup. The guest's own ticket number is their reference.
-        sb.append("Your ticket number: ").append(item.getTicketNumber()).append('\n');
+        if (!soldByAgent(booking)) {
+            // TIC-173: an agent typed this address; no credential goes to it.
+            sb.append("Your ticket number: ").append(item.getTicketNumber()).append('\n');
+        }
         if (item.ticketTypeLabel() != null) {
             sb.append("Ticket type: ").append(item.ticketTypeLabel()).append('\n');
         }
@@ -732,7 +764,8 @@ public class TicketDeliveryService {
                 sb.append("Enter by: ").append(item.gateText()).append('\n');
             }
         }
-        boolean hasPhone = item.getAttendeePhone() != null && !item.getAttendeePhone().isBlank();
+        boolean hasPhone = !soldByAgent(booking)
+                && item.getAttendeePhone() != null && !item.getAttendeePhone().isBlank();
         String buyer = booking.getCustomerName() == null || booking.getCustomerName().isBlank()
                 ? "the person who booked" : booking.getCustomerName().trim();
         if (qrDelivered) {
@@ -742,7 +775,9 @@ public class TicketDeliveryService {
               .append(buyer).append("'s — ask them to forward it, or present your ticket number at the gate.");
         } else if (purchaserHasPhone) {
             sb.append("\nYour ticket's QR was sent to ").append(buyer)
-              .append("'s WhatsApp — ask them for it, or present your ticket number at the gate.");
+              .append(soldByAgent(booking)
+                      ? "'s WhatsApp — ask them for it."
+                      : "'s WhatsApp — ask them for it, or present your ticket number at the gate.");
         } else {
             sb.append("\nPresent your ticket number at the gate.");
         }
@@ -750,7 +785,8 @@ public class TicketDeliveryService {
         // guest's QR, so a guest holding it could enter on someone else's
         // ticket. The link carries the ticket's own token, nothing of the
         // booking, for the same reason.
-        if (publicBaseUrl != null && !publicBaseUrl.isBlank() && item.getLinkToken() != null) {
+        if (publicBaseUrl != null && !publicBaseUrl.isBlank() && item.getLinkToken() != null
+                && !soldByAgent(booking)) {
             sb.append("\nView your ticket online: ").append(publicBaseUrl)
               .append(TicketRenderingService.holderTicketPath(item));
         }
