@@ -98,7 +98,7 @@ class GlobalExceptionHandlerTest {
                 new ConstraintViolationException(Set.of(violation)));
         assertEquals(HttpStatus.BAD_REQUEST, resp.getStatusCode());
         assertNotNull(resp.getBody());
-        assertEquals("listBookings.size must be less than or equal to 100", resp.getBody().getMessage());
+        assertEquals("size must be less than or equal to 100", resp.getBody().getMessage());
     }
 
     @Test
@@ -145,5 +145,38 @@ class GlobalExceptionHandlerTest {
         ResponseEntity<ApiResult<Void>> resp = handler.handleRuntime(
                 new RuntimeException("Cache entry not found"));
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, resp.getStatusCode());
+    }
+
+    /** Stands in for a {@code @Validated} controller's list endpoint. */
+    static class PagedList {
+        public void listCategories(@jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(100) int size) {
+        }
+    }
+
+    private static jakarta.validation.ConstraintViolationException pageSizeViolation(int size) throws Exception {
+        java.lang.reflect.Method method = PagedList.class.getMethod("listCategories", int.class);
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            java.util.Set<jakarta.validation.ConstraintViolation<PagedList>> violations = factory.getValidator()
+                    .forExecutables().validateParameters(new PagedList(), method, new Object[]{size});
+            return new jakarta.validation.ConstraintViolationException(violations);
+        }
+    }
+
+    @Test
+    void pageSizeTooLarge_is400_namingTheParameter_neverTheJavaMethod() throws Exception {
+        var response = handler.handleConstraintViolation(pageSizeViolation(1000));
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("400 BAD_REQUEST", response.getBody().getCode());
+        // Was "listCategories.size must be less than or equal to 100" (the Foundry portal showed it).
+        assertEquals("size must be less than or equal to 100", response.getBody().getMessage());
+    }
+
+    @Test
+    void pageSizeTooSmall_is400_namingTheParameter() throws Exception {
+        var response = handler.handleConstraintViolation(pageSizeViolation(0));
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertEquals("size must be greater than or equal to 1", response.getBody().getMessage());
     }
 }
