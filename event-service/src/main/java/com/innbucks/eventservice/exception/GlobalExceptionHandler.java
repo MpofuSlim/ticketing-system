@@ -137,12 +137,21 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ApiResult<Void>> handleConstraintViolation(ConstraintViolationException ex) {
         String msg = ex.getConstraintViolations().stream()
-                .map(v -> v.getPropertyPath() + " " + v.getMessage())
+                .map(v -> parameterName(v) + " " + v.getMessage())
                 .findFirst()
                 .orElse("Invalid request parameter");
         log.warn("ConstraintViolation: {}", msg);
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(ApiResult.error(HttpStatus.BAD_REQUEST, msg));
+    }
+
+    /** The parameter's own name, never the Java method it belongs to ("getAllEvents.size" -> "size"). */
+    static String parameterName(jakarta.validation.ConstraintViolation<?> v) {
+        String name = null;
+        for (jakarta.validation.Path.Node node : v.getPropertyPath()) {
+            name = node.getName();
+        }
+        return name == null || name.isBlank() ? "parameter" : name;
     }
 
     /**
