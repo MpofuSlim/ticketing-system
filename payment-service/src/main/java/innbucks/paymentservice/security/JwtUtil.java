@@ -231,6 +231,17 @@ public class JwtUtil {
     }
 
     /**
+     * FC-94: user-service marks a refresh token with {@code type=refresh} and
+     * signs it with the same key, issuer and audience as an access token. It
+     * is never an access token: it carries no {@code userUuid}, so the
+     * token-version revocation never reaches it, and it lives for days.
+     * Every JwtFilter refuses it.
+     */
+    public static boolean isRefreshToken(Claims claims) {
+        return claims != null && "refresh".equals(claims.get("type"));
+    }
+
+    /**
      * Verifies the token — signature under the key its own {@code alg} header
      * selects ({@link #keyLocator}: RS* → the configured public key, else the
      * HS256 secret), {@code iss}, {@code aud} and expiry — and returns its

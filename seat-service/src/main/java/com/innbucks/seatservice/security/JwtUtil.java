@@ -1,5 +1,6 @@
 package com.innbucks.seatservice.security;
 
+import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.*;
 import io.jsonwebtoken.security.Keys;
 import jakarta.annotation.PostConstruct;
@@ -294,6 +295,17 @@ public class JwtUtil {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * FC-94: user-service marks a refresh token with {@code type=refresh} and
+     * signs it with the same key, issuer and audience as an access token. It
+     * is never an access token: it carries no {@code userUuid}, so the
+     * token-version revocation never reaches it, and it lives for days.
+     * Every JwtFilter refuses it.
+     */
+    public static boolean isRefreshToken(Claims claims) {
+        return claims != null && "refresh".equals(claims.get("type"));
     }
 
     /**

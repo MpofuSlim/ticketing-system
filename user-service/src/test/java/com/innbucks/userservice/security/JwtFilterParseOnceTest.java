@@ -240,4 +240,14 @@ class JwtFilterParseOnceTest {
         jwtUtil.isTokenValid(token);
         verify(jwtUtil, times(4)).parseClaims(token);
     }
+
+    @Test
+    void aRefreshToken_isNeverAnAccessToken_evenWhenTheSessionReadsCurrent() throws Exception {
+        // FC-94: the session read is mocked CURRENT, so only the type check
+        // can refuse it.
+        String refresh = jwtUtil.generateRefreshToken("admin@innbucks.co.zw");
+        mvc.perform(get("/admin/users").header("Authorization", "Bearer " + refresh))
+                .andExpect(status().isUnauthorized())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("INVALID_TOKEN"));
+    }
 }

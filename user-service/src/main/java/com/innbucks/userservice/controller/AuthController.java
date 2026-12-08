@@ -709,6 +709,11 @@ public class AuthController {
                     .body(ApiResult.error(HttpStatus.UNAUTHORIZED, "Missing Bearer token"));
         }
         String token = authHeader.substring(7);
+        // FC-94: a refresh token is never an access token, here as in JwtFilter.
+        if (jwtUtil.isRefreshToken(token)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(ApiResult.error(HttpStatus.UNAUTHORIZED, "Token is invalid or expired"));
+        }
         if (isGateSession(token)) {
             return gateSessionOnly();
         }

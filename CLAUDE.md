@@ -1729,6 +1729,25 @@ user-service deactivation should switch loyalty off is loyalty's decision
   verifies; `SET LOCAL lock_timeout` makes it fail fast rather than queue
   behind live audit writers.
 
+## A refresh token is never an access token (FC-94)
+
+**Every JwtFilter (user, booking, event, seat, payment) refuses a token whose
+`type` claim is `refresh` with the ordinary `401 INVALID_TOKEN`, right after the
+signature check (`JwtUtil.isRefreshToken(Claims)`, one copy per service).** So do
+the two user-service handlers that read their own bearer (`/auth/change-password`,
+`/auth/mfa/disable`). user-service signs the refresh token with the same key,
+issuer and audience as an access token, so before this the type was the only
+difference and nothing read it: booking, event, seat and payment skip the
+token-version check when a token has no `userUuid`, and a refresh token has
+none, so it worked there as a signed-in session for days, after sign-out too.
+
+- `/auth/refresh`, `/auth/logout` and `/auth/organization-context` still take the
+  refresh token: they are skipped by the filter and read it on purpose.
+- A new token kind that is not an access token gets its own `type` and is
+  refused the same way. A new service's JwtFilter copies the check.
+- Pinned by each service's `JwtFilterParseOnceTest.aRefreshToken_*` and
+  `AuthServiceTest.changePassword_refusesARefreshTokenAsItsBearer`.
+
 ## Staff accounts are INVITED, never registered (user-service V44)
 
 **An InnBucks staff account is created by `POST /admin/staff` (`staff:create`,

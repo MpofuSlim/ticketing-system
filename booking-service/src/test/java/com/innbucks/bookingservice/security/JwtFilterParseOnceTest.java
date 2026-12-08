@@ -208,4 +208,27 @@ class JwtFilterParseOnceTest {
         jwtUtil.isTokenValid(token);
         verify(jwtUtil, times(4)).parseClaims(token);
     }
+
+    /** A refresh token exactly as user-service's JwtUtil.generateRefreshToken mints one. */
+    private static String refreshToken(String subject) {
+        return io.jsonwebtoken.Jwts.builder()
+                .id(java.util.UUID.randomUUID().toString())
+                .subject(subject)
+                .claim("type", "refresh")
+                .issuer(JwtUtil.TOKEN_ISSUER)
+                .audience().add(JwtUtil.TOKEN_AUDIENCE).and()
+                .issuedAt(new java.util.Date())
+                .expiration(new java.util.Date(System.currentTimeMillis() + 86_400_000))
+                .signWith(KEY, io.jsonwebtoken.Jwts.SIG.HS256)
+                .compact();
+    }
+
+    @Test
+    void aRefreshToken_isNeverAnAccessToken() throws Exception {
+        // FC-94: signed like an access token, but no userUuid (so no
+        // revocation reaches it) and a lifetime of days. Refused outright.
+        mvc.perform(post("/bookings").header("Authorization", "Bearer " + refreshToken("customer@example.com")))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isUnauthorized())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("INVALID_TOKEN"));
+    }
 }

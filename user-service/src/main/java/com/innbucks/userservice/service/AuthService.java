@@ -1054,7 +1054,9 @@ public class AuthService implements ApplicationEventPublisherAware {
      */
     @Transactional
     public void changePassword(String token, ChangePasswordRequestDTO request, AuditContext auditContext) {
-        if (token == null || token.isBlank() || !jwtUtil.isTokenValid(token)) {
+        // FC-94: a refresh token is never an access token, here as in JwtFilter.
+        if (token == null || token.isBlank() || !jwtUtil.isTokenValid(token)
+                || jwtUtil.isRefreshToken(token)) {
             throw new PasswordChangeException("Invalid or expired token");
         }
         if (tokenRevocationService.isRevoked(token)) {
