@@ -13,7 +13,6 @@ import com.innbucks.bookingservice.entity.BookingItem;
 import com.innbucks.bookingservice.exception.BadRequestException;
 import com.innbucks.bookingservice.util.MsisdnMasking;
 import com.innbucks.bookingservice.util.PaymentMethods;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,7 +48,6 @@ import com.innbucks.bookingservice.repository.OrganizerReportRepository;
  * and unit-testable.
  */
 @Service
-@Slf4j
 public class OrganizerReportService {
 
     /** Hard cap on the look-back window to keep an unbounded export honest. */

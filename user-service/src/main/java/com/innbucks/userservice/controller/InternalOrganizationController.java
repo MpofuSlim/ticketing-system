@@ -6,7 +6,6 @@ import com.innbucks.userservice.service.OrganizationService;
 import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -28,7 +27,6 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/users/internal/organizations")
 @RequiredArgsConstructor
-@Slf4j
 @Hidden
 public class InternalOrganizationController {
 

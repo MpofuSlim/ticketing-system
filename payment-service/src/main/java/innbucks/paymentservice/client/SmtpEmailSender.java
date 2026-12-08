@@ -2,7 +2,6 @@ package innbucks.paymentservice.client;
 
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
@@ -33,7 +32,6 @@ import java.nio.charset.StandardCharsets;
  * {@link EmailNotificationClient}, so callers keep their best-effort semantics
  * and can fall back to the API path.
  */
-@Slf4j
 @Component
 public class SmtpEmailSender {
 

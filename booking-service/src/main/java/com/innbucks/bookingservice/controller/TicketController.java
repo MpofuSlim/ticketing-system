@@ -7,7 +7,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -55,7 +54,6 @@ import java.util.UUID;
  */
 @RestController
 @RequiredArgsConstructor
-@Slf4j
 @Tag(name = "Tickets", description = "Public ticket QR + view page (linked from the confirmation email/WhatsApp).")
 public class TicketController {
 

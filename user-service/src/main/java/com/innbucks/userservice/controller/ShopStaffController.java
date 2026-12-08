@@ -19,7 +19,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -41,7 +40,6 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/admin/shop-staff")
 @RequiredArgsConstructor
-@Slf4j
 @Tag(name = "Shop Staff",
      description = "Onboard SHOP_ADMINs (by a MERCHANT_ADMIN) and SHOP_USERs (by a SHOP_ADMIN). " +
                    "Hierarchy: Tenant -> Merchant -> Shop -> staff. Each shop staff member is " +

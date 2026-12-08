@@ -18,7 +18,6 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -49,7 +48,6 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/event-organizer/reports/sales-agents")
 @RequiredArgsConstructor
-@Slf4j
 @Tag(name = "Organizer Reports", description = "Financial reports for an EVENT_ORGANIZER (scoped to their own "
         + "events) or platform staff (every organiser).")
 @SecurityRequirement(name = "bearerAuth")

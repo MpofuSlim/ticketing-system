@@ -19,7 +19,6 @@ import com.innbucks.userservice.entity.User;
 import com.innbucks.userservice.repository.UserRepository;
 import com.innbucks.userservice.security.AuthenticatedCaller;
 import com.innbucks.userservice.util.MsisdnValidator;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -51,7 +50,6 @@ import java.util.UUID;
  * nearest town.
  */
 @Service
-@Slf4j
 public class CustomerDeviceService {
 
     static final Set<SignInPurpose> SESSION_PURPOSES = Set.of(SignInPurpose.SESSION_STEP_UP);

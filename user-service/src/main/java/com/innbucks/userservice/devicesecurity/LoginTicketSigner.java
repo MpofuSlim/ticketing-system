@@ -2,7 +2,6 @@ package com.innbucks.userservice.devicesecurity;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
-import lombok.extern.slf4j.Slf4j;
 
 import java.math.BigInteger;
 import java.security.KeyFactory;
@@ -32,7 +31,6 @@ import java.util.Map;
  * broker compares it with the request's {@code x-device-id}, and the ticket is
  * only ever handed to the device that sent that install id.
  */
-@Slf4j
 public class LoginTicketSigner {
 
     public static final String CLAIM_MSISDN = "msisdn";

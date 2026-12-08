@@ -10,7 +10,6 @@ import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.util.Money;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -48,7 +47,6 @@ import java.util.function.Function;
  * a scan report, a log) could otherwise collect the token and keep the page
  * after the id routes close.
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class TicketRenderingService {
