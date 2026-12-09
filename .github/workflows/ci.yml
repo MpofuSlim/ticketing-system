@@ -214,12 +214,30 @@ jobs:
       - name: Gate script tests
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
+      # Attempt 1 goes to Maven Central. When Central answers GitHub's runners
+      # 429 (it refused this plugin for hours on 2026-12-09), later attempts go
+      # through Google's mirror of Maven Central instead. Only this job uses the
+      # mirror, and only to build the SBOM; no image or test is built from it.
       - name: Resolve dependencies into a CycloneDX SBOM
         run: |
+          cat > "$RUNNER_TEMP/central-mirror.xml" <<'XML'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Google's mirror of Maven Central</name>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          XML
           for attempt in 1 2 3 4; do
-            ./mvnw -B -ntp org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
+            settings=""
+            if [ "$attempt" -gt 1 ]; then settings="-s $RUNNER_TEMP/central-mirror.xml"; fi
+            ./mvnw -B -ntp $settings org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
               -DincludeTestScope=true -DoutputFormat=json -DoutputName=bom && exit 0
-            echo "SBOM attempt ${attempt} failed; retrying in $((attempt * 30))s..."
+            echo "SBOM attempt ${attempt} failed; retrying through the mirror in $((attempt * 30))s..."
             sleep $((attempt * 30))
           done
           echo "::error::Could not resolve the dependencies into an SBOM after 4 attempts."
