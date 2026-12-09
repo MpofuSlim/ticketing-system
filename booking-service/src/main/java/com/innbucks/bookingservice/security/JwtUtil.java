@@ -188,7 +188,9 @@ public class JwtUtil {
         try {
             getClaims(token);
             return true;
-        } catch (JwtException e) {
+        } catch (JwtException | IllegalArgumentException e) {
+            // A null or empty token is jjwt's IllegalArgumentException, not a
+            // JwtException: it is just as invalid (fleet-contracts/jwt-verification.json).
             return false;
         }
     }

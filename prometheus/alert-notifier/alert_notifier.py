@@ -97,8 +97,11 @@ def gsm_safe(text):
         return text
     for old, new in _TRANSLITERATIONS:
         text = text.replace(old, new)
+    # Every mark goes (Mn, Mc and Me), as Java's \p{M} does. combining()
+    # alone kept enclosing and spacing marks, which then became spaces inside
+    # a word (fleet-contracts/sms-text-sanitizer.json pins it).
     text = "".join(ch for ch in unicodedata.normalize("NFKD", text)
-                   if not unicodedata.combining(ch))
+                   if not unicodedata.category(ch).startswith("M"))
     text = (text.replace("!", ".").replace("?", ".").replace(";", ".")
             .replace(":", " ").replace("/", " ").replace("*", " ")
             .replace('"', "'"))
