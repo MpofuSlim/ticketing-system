@@ -334,6 +334,9 @@ public class GlobalExceptionHandler {
                 ex.getStatus().value(), ex.getErrorCode());
         Map<String, String> data = new LinkedHashMap<>();
         data.put("errorCode", ex.getErrorCode());
+        if (ex.getField() != null) {
+            data.put("field", ex.getField());
+        }
         return ResponseEntity.status(ex.getStatus())
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .body(ApiResult.of(ex.getStatus(), ex.getMessage(), data));

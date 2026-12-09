@@ -60,6 +60,9 @@ public class AdminPosApiKeyController {
                     `merchantId` is required and the key acts for any shop of that merchant, naming the shop
                     each time it asks for a token. `allowedIps` (IPv4/IPv6 addresses or CIDR ranges, up to
                     20) limits where the key works; ask the partner for their server's outgoing addresses.
+                    Where the cell sets `POS_KEYS_REQUIRE_IP_ALLOW_LIST=true`, a new key must carry at least one
+                    entry (and a `/0` range does not count): 400 `pos_key_ip_allow_list_required`. Keys issued
+                    before that keep working as they are.
 
                     A token from the key is a cashier (SHOP_USER) at the merchant. Requires
                     `pos-keys:manage` (SUPER_ADMIN only).
@@ -107,6 +110,13 @@ public class AdminPosApiKeyController {
                                       "code": "400 BAD_REQUEST",
                                       "message": "That shop belongs to a different merchant.",
                                       "data": { "errorCode": "pos_key_merchant_mismatch" }
+                                    }
+                                    """),
+                            @ExampleObject(name = "Addresses required", value = """
+                                    {
+                                      "code": "400 BAD_REQUEST",
+                                      "message": "Give the addresses or ranges the key may be used from (allowedIps). A /0 range allows every address and does not count.",
+                                      "data": { "errorCode": "pos_key_ip_allow_list_required", "field": "allowedIps" }
                                     }
                                     """),
                             @ExampleObject(name = "Bad address", value = """

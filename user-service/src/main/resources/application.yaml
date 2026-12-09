@@ -329,6 +329,12 @@ support:
     key-id: ${SUPPORT_ASSERTION_KEY_ID:support-assertion-1}
     ttl: ${SUPPORT_ASSERTION_TTL:PT60S}
 
+# POS API keys (V51). true = a new key must name at least one allowed address
+# (POST /admin/pos-keys without allowedIps is 400 pos_key_ip_allow_list_required).
+# Keys already issued are never refused or changed, and the exchange is the same.
+pos-keys:
+  require-ip-allow-list: ${POS_KEYS_REQUIRE_IP_ALLOW_LIST:false}
+
 whatsapp:
   base-url: ${WHATSAPP_GATEWAY_URL:http://localhost:8089}
   api-key: ${WHATSAPP_API_KEY:change-me-whatsapp-api-key}
