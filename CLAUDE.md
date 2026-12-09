@@ -7070,6 +7070,34 @@ called-out reason, not a silent revert.**
   guard. This drops only the PR-time *direct-dependency* advisory surface;
   transitive/library CVEs remain covered by the Release Trivy image scan. The job
   auto-re-enables if the repo goes public again or GHAS is licensed.
+- **OSV dependency scan on every PR and push (`ci.yml` `osv-scan`, 2026-12-09,
+  owner decision, no ticket)** takes dependency-review's place on this private
+  repo, with no GHAS. It scans the dependency set Maven RESOLVES (a CycloneDX
+  SBOM of every module, test scope included, from
+  `cyclonedx-maven-plugin:2.9.3:makeAggregateBom`, run from the command line:
+  no pom change) with OSV-Scanner, and fails on a HIGH or CRITICAL advisory
+  through `.github/scripts/osv_gate.py` (OSV-Scanner has no severity
+  threshold of its own). The gate also fails closed on a severity it cannot
+  read, on a report of fewer than 50 packages (a broken SBOM must never pass as
+  "no findings"), and on an `osv-scanner.toml` waiver without
+  `reason = "@owner: …"` and an `ignoreUntil` review date; its tests run in the
+  same job. **Waivers live in `osv-scanner.toml`, governed like `.trivyignore`**;
+  a fix is a pom override in the "CVE overrides" block. Lower findings are
+  listed in the job summary (on 2026-12-09: `opentelemetry-api` 1.62.0,
+  GHSA-ccrj-gw8r-854m, MODERATE, fixed in 1.67.0, Boot's BOM version).
+  - **Why not OSV-Scanner on the poms directly:** its pom resolver could not
+    resolve five of the eight modules (testcontainers' `junit-jupiter` comes
+    from an imported BOM it does not follow) and skips such a module with a
+    log line, so the scan could pass with most of the build unscanned.
+  - **Why not Google's reusable workflow:** it needs `security-events: write`
+    to upload SARIF to Code Scanning (GHAS on a private repo) and fails on
+    every severity. The scanner action it wraps is used directly, pinned by
+    commit SHA, in a `contents: read` job.
+  - **Residual, stated:** that action runs `ghcr.io/google/osv-scanner-action`
+    by TAG (`v2.7.1`), so the image is not pinned the way Trivy's tarball is.
+    The job holds no write scope and no persisted token, but the image sees the
+    source. Swapping it for the release binary pinned by SHA-256 (the Trivy and
+    promtool pattern) closes it, at the cost of Dependabot no longer bumping it.
 - **A Qodana scan that cannot import the project still "passes" or fails on
   phantoms.** When the linter's IDE cannot load the Maven project, it inspects
   with no classpath: master's full scan reports dozens of false problems
