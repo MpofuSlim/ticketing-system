@@ -49,6 +49,17 @@ final class PosIpAllowList {
         return out;
     }
 
+    /**
+     * True when a normalised entry is a {@code /0} range, which allows every
+     * address of its family: an allow-list only in name.
+     */
+    static boolean coversEveryAddress(List<String> normalised) {
+        for (String e : normalised) {
+            if (parseEntry(e).prefix() == 0) return true;
+        }
+        return false;
+    }
+
     /** The stored column ({@code a,b,c}) back into a matcher. Null or blank allows any address. */
     static PosIpAllowList fromColumn(String column) {
         List<Range> ranges = new ArrayList<>();
