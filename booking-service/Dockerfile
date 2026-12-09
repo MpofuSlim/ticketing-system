@@ -65,6 +65,10 @@ FROM eclipse-temurin:21-jre-alpine AS runtime
 #   CVE-2026-140044 (HIGH) — information disclosure through an unconfigured
 #   HTTP daemon document root. The alpine 3.24.4 base ships 1.37.0-r31; failed
 #   the Release Trivy gate for all six images on the #897 / #898 merges.
+# sqlite-libs >= 3.54.1-r0
+#   CVE-2026-119373 / CVE-2026-119374 / CVE-2026-119379 (HIGH). The alpine 3.24
+#   base ships 3.53.4-r0; failed the Release Trivy gate on PR #936 (2026-12-09).
+#   3.54.1-r0 is the 3.24-stable security upgrade of 2026-12-08 (aports ba70cf5).
 RUN apk update \
  && apk add --no-cache --upgrade \
       'libssl3>=3.5.9-r2' 'libcrypto3>=3.5.9-r2' 'openssl>=3.5.9-r2' \
@@ -72,6 +76,7 @@ RUN apk update \
       'libexpat>=2.10.0-r0' \
       'brotli-libs>=1.2.1-r0' \
       'busybox>=1.37.0-r32' 'busybox-binsh>=1.37.0-r32' 'ssl_client>=1.37.0-r32' \
+      'sqlite-libs>=3.54.1-r0' \
  && addgroup -S app && adduser -S -G app app
 WORKDIR /app
 USER app
