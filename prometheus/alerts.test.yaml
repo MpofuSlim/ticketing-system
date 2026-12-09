@@ -131,3 +131,90 @@ tests:
               summary: "No node is reporting its memory"
               description: "Prometheus has no node_memory_MemAvailable_bytes series: the node-clock exporter is down, not scraped, or running without its meminfo collector, so the memory alerts are blind."
               runbook: "prometheus/slo.md#nodememorylow"
+
+  # 15% of the disk free: the 80% email after 15 minutes, no page.
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node-clock",instance="10.42.0.5:9100",mountpoint="/",device="overlay",fstype="overlay"}'
+        values: '15x30'
+      - series: 'node_filesystem_size_bytes{job="node-clock",instance="10.42.0.5:9100",mountpoint="/",device="overlay",fstype="overlay"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: NodeDiskFilling
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: NodeDiskFilling
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: 10.42.0.5:9100
+            exp_annotations:
+              summary: "Server disk over 80% full, 15% free"
+              description: "The server's root disk has had under 20% free for 15 minutes. Old container images and the system journal are the usual cause; Postgres stops when the disk is full."
+              runbook: "prometheus/slo.md#nodediskfilling"
+      - eval_time: 17m
+        alertname: NodeDiskCritical
+        exp_alerts: []
+
+  # 5% of the disk free: the page after 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node-clock",instance="10.42.0.5:9100",mountpoint="/",device="overlay",fstype="overlay"}'
+        values: '5x10'
+      - series: 'node_filesystem_size_bytes{job="node-clock",instance="10.42.0.5:9100",mountpoint="/",device="overlay",fstype="overlay"}'
+        values: '100x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: NodeDiskCritical
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              instance: 10.42.0.5:9100
+            exp_annotations:
+              summary: "Server disk over 90% full, 5% free"
+              description: "The server's root disk has under 10% free. When it fills, Postgres stops and every service with it. Free space now."
+              runbook: "prometheus/slo.md#nodediskfilling"
+
+  # Postgres stops answering: a page after 2 minutes.
+  - interval: 30s
+    input_series:
+      - series: 'pg_up{job="postgres",instance="postgres-exporter:9187"}'
+        values: '1x4 0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PostgresDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PostgresDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: postgres
+              instance: postgres-exporter:9187
+            exp_annotations:
+              summary: "Postgres is not answering"
+              description: "postgres-exporter has not been able to query Postgres for 2 minutes. Every booking, payment, sign-in and loyalty call that touches the database is failing."
+              runbook: "prometheus/slo.md#postgresdown"
+
+  # The last backup was at time 0: quiet at 25 hours, an email past 26.
+  - interval: 1m
+    input_series:
+      - series: 'innbucks_backup_last_success_timestamp_seconds{job="node-clock",instance="10.42.0.5:9100"}'
+        values: '0x1700'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: BackupStale
+        exp_alerts: []
+      - eval_time: 27h
+        alertname: BackupStale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "No database backup has succeeded for 1d 3h 0m 0s"
+              description: "The last successful Postgres backup is more than 26 hours old. Check the backup cron job and its log on the server."
+              runbook: "prometheus/slo.md#backupstale"
+      - eval_time: 27h
+        alertname: BackupNeverRecorded
+        exp_alerts: []

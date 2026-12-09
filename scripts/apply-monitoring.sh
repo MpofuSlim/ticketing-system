@@ -122,6 +122,8 @@ fi
 # redis-exporter (job "redis") reads REDIS_PASSWORD from cell-zw-secrets; it
 # needs no restart for a Prometheus config change, only to exist.
 kubectl -n "$NS" rollout status  deployment/redis-exporter
+# postgres-exporter (job "postgres") reads POSTGRES_PASSWORD the same way.
+kubectl -n "$NS" rollout status  deployment/postgres-exporter
 # node-clock (job "node-clock") reads the node's clock state; same: it only
 # has to exist.
 kubectl -n "$NS" rollout status  daemonset/node-clock
