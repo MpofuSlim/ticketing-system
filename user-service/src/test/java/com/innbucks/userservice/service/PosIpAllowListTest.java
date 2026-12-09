@@ -69,4 +69,13 @@ class PosIpAllowListTest {
                     .extracting("errorCode").isEqualTo("pos_key_bad_ip");
         }
     }
+
+    @Test
+    void onlyASlashZeroRange_coversEveryAddress() {
+        assertThat(PosIpAllowList.coversEveryAddress(List.of("0.0.0.0/0"))).isTrue();
+        assertThat(PosIpAllowList.coversEveryAddress(List.of("196.27.104.10", "::/0"))).isTrue();
+        assertThat(PosIpAllowList.coversEveryAddress(List.of("196.27.104.10", "41.190.32.0/24", "0.0.0.0/1")))
+                .isFalse();
+        assertThat(PosIpAllowList.coversEveryAddress(List.of())).isFalse();
+    }
 }

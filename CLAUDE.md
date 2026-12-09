@@ -2118,6 +2118,19 @@ Loyalty needed no change.
     is refused `pos_key_bad_ip`.
   - It is defence in depth, not the secret: it holds only while the NodePort is
     unreachable except through nginx.
+  - **A cell can require it on NEW keys (2026-12-09, owner decision, no
+    ticket):** `pos-keys.require-ip-allow-list` (`POS_KEYS_REQUIRE_IP_ALLOW_LIST`,
+    default `false`). True = `POST /admin/pos-keys` with no entry (absent,
+    `[]`, blanks only) or with a `/0` range (it allows every address, so it
+    does not count) is 400 `pos_key_ip_allow_list_required`,
+    `data.field: "allowedIps"`, checked first, before the loyalty lookup or any
+    write (`PosIpAllowList.coversEveryAddress`). **Keys already issued are never
+    refused or changed, and the exchange never reads the switch**: a key with
+    no allow-list keeps working from any address until it is revoked and
+    re-issued with one. Production sets it `true` in the host's local env file
+    once the Foundry portal sends `allowedIps` when issuing a key; until then
+    the portal's issue screen would get the 400. Pinned by
+    `PosApiKeyRequireIpAllowListTest`.
 - **Every refusal of a key is one opaque `401 pos_key_rejected`**: malformed,
   unknown, revoked, or a disallowed address. The reason is logged and counted on
   `user.pos_key.exchange{outcome=rejected,reason}`.

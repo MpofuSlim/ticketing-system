@@ -30,7 +30,9 @@ public final class PosApiKeyDTOs {
             @Size(max = 20, message = "at most 20 allowed addresses")
             @Schema(example = "[\"196.27.104.10\", \"41.190.32.0/24\"]", nullable = true,
                     description = "IPv4/IPv6 addresses or CIDR ranges the key may be used from. Omit or leave "
-                            + "empty to allow any address.")
+                            + "empty to allow any address, except where the cell requires an allow-list "
+                            + "(POS_KEYS_REQUIRE_IP_ALLOW_LIST=true): then at least one entry, and a /0 range "
+                            + "does not count.")
             List<String> allowedIps) {}
 
     /** Returned once, at creation: the only time {@code key} is ever shown. */

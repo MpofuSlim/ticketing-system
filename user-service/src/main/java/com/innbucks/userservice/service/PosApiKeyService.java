@@ -64,6 +64,9 @@ public class PosApiKeyService {
     /** How often a key's last-used time is written, at most. */
     private static final long TOUCH_EVERY_MINUTES = 5;
     static final String EXCHANGE_METRIC = "user.pos_key.exchange";
+    static final String IP_ALLOW_LIST_REQUIRED = "pos_key_ip_allow_list_required";
+    static final String IP_ALLOW_LIST_REQUIRED_MESSAGE = "Give the addresses or ranges the key may be used from "
+            + "(allowedIps). A /0 range allows every address and does not count.";
 
     private final PosApiKeyRepository keys;
     private final LoyaltyServiceClient loyalty;
@@ -73,6 +76,11 @@ public class PosApiKeyService {
     private final TransactionTemplate tx;
     private final MeterRegistry meters;
     private final String deploymentCountry;
+    /**
+     * When true, a NEW key must name at least one allowed address. Keys already
+     * issued are never refused or changed by it, and the exchange does not read it.
+     */
+    private final boolean requireIpAllowList;
     private final SecureRandom random = new SecureRandom();
 
     public PosApiKeyService(PosApiKeyRepository keys,
@@ -82,7 +90,8 @@ public class PosApiKeyService {
                             AuditService auditService,
                             PlatformTransactionManager transactionManager,
                             MeterRegistry meters,
-                            @Value("${innbucks.country:ZW}") String deploymentCountry) {
+                            @Value("${innbucks.country:ZW}") String deploymentCountry,
+                            @Value("${pos-keys.require-ip-allow-list:false}") boolean requireIpAllowList) {
         this.keys = keys;
         this.loyalty = loyalty;
         this.jwtUtil = jwtUtil;
@@ -91,6 +100,7 @@ public class PosApiKeyService {
         this.tx = new TransactionTemplate(transactionManager);
         this.meters = meters;
         this.deploymentCountry = deploymentCountry == null ? "ZW" : deploymentCountry.trim().toUpperCase();
+        this.requireIpAllowList = requireIpAllowList;
         // Registered at 0 so increase() sees the first refusal (CLAUDE.md, publish_failed).
         for (String outcome : List.of("issued", "rejected", "shop_refused")) {
             exchanges(outcome);
@@ -139,6 +149,13 @@ public class PosApiKeyService {
      * loyalty BEFORE the write, so no transaction waits on the network.
      */
     public PosApiKeyDTOs.Created create(PosApiKeyDTOs.CreateRequest req, String actor, AuditContext context) {
+        // The addresses first: a refusal here costs no loyalty lookup.
+        List<String> allowedIps = PosIpAllowList.normalise(req.allowedIps());
+        if (requireIpAllowList && (allowedIps.isEmpty() || PosIpAllowList.coversEveryAddress(allowedIps))) {
+            // Checked on CREATE only: a key issued before the switch keeps working as it is,
+            // and the exchange never reads the switch.
+            throw PosApiKeyException.badRequest(IP_ALLOW_LIST_REQUIRED, IP_ALLOW_LIST_REQUIRED_MESSAGE, "allowedIps");
+        }
         UUID merchantId = req.merchantId();
         UUID shopId = req.shopId();
         if (shopId != null) {
@@ -153,7 +170,6 @@ public class PosApiKeyService {
             throw PosApiKeyException.badRequest("pos_key_merchant_required",
                     "Name the merchant (merchantId) or the shop (shopId) the key acts for.");
         }
-        List<String> allowedIps = PosIpAllowList.normalise(req.allowedIps());
 
         String key = newKey();
         PosApiKey row = PosApiKey.builder()
