@@ -131,8 +131,18 @@ scrape_configs:
     static_configs:
       - targets: [ "redis-exporter:9121" ]
 
+  # The cell's shared Postgres, through postgres-exporter
+  # (deploy/k8s/monitoring/). Feeds the `postgres` alert group: pg_up says
+  # whether the database answers a query at all. No token: the exporter is
+  # in-cluster only and serves numbers, never rows.
+  - job_name: postgres
+    static_configs:
+      - targets: [ "postgres-exporter:9187" ]
+
   # The node's clock, through node-exporter's timex collector (the node-clock
-  # DaemonSet, deploy/k8s/monitoring/). Feeds the `clock` alert group. The
+  # DaemonSet, deploy/k8s/monitoring/). Feeds the `clock` alert group, and
+  # through its meminfo, filesystem and textfile collectors the `node` and
+  # `backup` groups too. The
   # Service is headless, so DNS returns one address per node's pod and each
   # becomes its own target. No token: in-cluster only, and it serves the
   # kernel's clock state and nothing else.

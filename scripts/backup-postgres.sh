@@ -9,10 +9,21 @@
 # working at the k3s migration (the container doesn't exist under
 # containerd). This version execs into the pod via kubectl instead.
 #
-# Cron setup (one time, on the EC2):
-#   chmod +x ~/ticketing-system/scripts/backup-postgres.sh
+# Cron setup (one time, on the EC2, as the user that runs kubectl):
 #   crontab -e
-#   # add:  0 2 * * *  BACKUP_S3_URI=s3://<bucket>/ticketing-pg /home/<EC2_USER>/ticketing-system/scripts/backup-postgres.sh >> /var/log/innbucks-backup.log 2>&1
+#   # add (one line):
+#   0 2 * * * PATH=/usr/local/bin:/usr/bin:/bin BACKUP_S3_URI=s3://<bucket>/ticketing-pg /home/<EC2_USER>/ticketing-system/scripts/backup-postgres.sh >> /home/<EC2_USER>/backups/backup.log 2>&1
+#   # Until the S3 bucket exists, use ALLOW_LOCAL_ONLY=1 in place of BACKUP_S3_URI=...
+#
+# The PATH is not optional: cron's default PATH has no /usr/local/bin, where
+# k3s puts kubectl, so without it every run fails. The log lives under the
+# user's home because /var/log is not writable by a normal user. (Both were
+# wrong in this header until 2026-12-09, and no host had ever run a backup.)
+#
+# After every successful backup the script records its time, size and whether
+# it reached S3 in the backup-status ConfigMap. The node-clock exporter reads
+# that as a text file, and the BackupStale / BackupNeverRecorded alerts fire
+# when no backup has succeeded for 26 hours (prometheus/alerts.yaml).
 #
 # Restore (test this BEFORE you need it — an untested restore is not a backup):
 #   # from local:  gunzip -c <backup>.sql.gz | kubectl -n ticketing exec -i postgres-0 -- psql -U postgres
@@ -36,6 +47,11 @@
 #   consumers yet. The system of record is entirely in Postgres.
 
 set -euo pipefail
+
+# The dump holds every customer's data: nobody else on the box may read it.
+umask 077
+# cron's PATH has no /usr/local/bin (kubectl on k3s). Add it whoever runs us.
+export PATH="/usr/local/bin:${PATH:-/usr/bin:/bin}"
 
 NAMESPACE="${PG_NAMESPACE:-ticketing}"
 POD="${PG_POD:-postgres-0}"
@@ -73,6 +89,7 @@ mv "$TMPFILE" "$FINALFILE"
 SIZE=$(du -h "$FINALFILE" | cut -f1)
 echo "[$(date -u +%FT%TZ)] dump ok size=$SIZE file=$FINALFILE"
 
+OFFBOX=0
 if [[ -n "$BACKUP_S3_URI" ]]; then
     # Fail loudly if the upload fails — the local copy alone does not count
     # as a completed backup (same-disk, see header).
@@ -81,8 +98,29 @@ if [[ -n "$BACKUP_S3_URI" ]]; then
         exit 1
     fi
     echo "[$(date -u +%FT%TZ)] backup ok (off-box) uri=$BACKUP_S3_URI/$(basename "$FINALFILE")"
+    OFFBOX=1
 else
     echo "[$(date -u +%FT%TZ)] backup ok (LOCAL ONLY — ALLOW_LOCAL_ONLY=1)"
+fi
+
+# Record the success for the BackupStale alert. Best effort: a backup that
+# worked is not failed because its status could not be written, but the log
+# says so, and BackupStale fires a day later.
+BYTES=$(wc -c < "$FINALFILE" | tr -d ' ')
+STATUS="# HELP innbucks_backup_last_success_timestamp_seconds When the last Postgres backup succeeded.
+# TYPE innbucks_backup_last_success_timestamp_seconds gauge
+innbucks_backup_last_success_timestamp_seconds $(date -u +%s)
+# HELP innbucks_backup_last_size_bytes Size of the last successful backup, gzipped.
+# TYPE innbucks_backup_last_size_bytes gauge
+innbucks_backup_last_size_bytes ${BYTES}
+# HELP innbucks_backup_last_offbox Whether the last successful backup reached S3 (1) or stayed on this disk (0).
+# TYPE innbucks_backup_last_offbox gauge
+innbucks_backup_last_offbox ${OFFBOX}
+"
+if ! kubectl -n "$NAMESPACE" create configmap backup-status \
+        --from-literal=innbucks_backup.prom="$STATUS" \
+        --dry-run=client -o yaml | kubectl apply -f - >/dev/null; then
+    echo "[$(date -u +%FT%TZ)] WARNING: could not record the backup in the backup-status ConfigMap; BackupStale will fire" >&2
 fi
 
 # Rotate: delete plain local backups older than the retention window. The

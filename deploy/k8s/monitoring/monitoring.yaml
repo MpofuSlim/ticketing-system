@@ -277,6 +277,17 @@ spec:
 # every capability dropped: reading adjtimex needs none, and setting the clock
 # would need CAP_SYS_TIME, which it does not have.
 #
+# Two more collectors (2026-12-09), still with no host mount:
+#   filesystem: the pod's own "/" is an overlay on the node's root disk, and a
+#     statfs of an overlay reports the disk underneath (measured on staging:
+#     the pod's df of / equals the host's to the byte). Only "/" is kept, so
+#     the series is the node's root disk and nothing else. Feeds NodeDisk*.
+#   textfile: reads *.prom files from the backup-status ConfigMap, which
+#     scripts/backup-postgres.sh writes after every successful backup. Feeds
+#     Backup*. A ConfigMap rather than a host directory: no host mount, no
+#     ownership or SELinux setup on the box, and optional, so this pod starts
+#     on a host that has never run a backup.
+#
 # A DaemonSet, so every node is measured. The Service is HEADLESS: Prometheus
 # finds each pod by DNS (dns_sd_configs in prometheus.yml), one target per node,
 # with no Kubernetes API access.
@@ -310,6 +321,14 @@ spec:
             - --collector.disable-defaults
             - --collector.timex
             - --collector.meminfo
+            - --collector.filesystem
+            # Keep "/" only. The overlay type is excluded by default, and "/"
+            # IS an overlay here, so the type list is replaced with one that
+            # leaves it in.
+            - --collector.filesystem.mount-points-exclude=^/.+
+            - --collector.filesystem.fs-types-exclude=^(proc|sysfs|tmpfs|devpts|mqueue|cgroup2?)$
+            - --collector.textfile
+            - --collector.textfile.directory=/textfile
             - --web.disable-exporter-metrics
             - --web.listen-address=:9100
           ports: [ { containerPort: 9100 } ]
@@ -320,3 +339,56 @@ spec:
           resources: { requests: { memory: 16Mi }, limits: { memory: 64Mi } }
           readinessProbe: { httpGet: { path: /metrics, port: 9100 }, initialDelaySeconds: 5,  periodSeconds: 10 }
           livenessProbe:  { httpGet: { path: /metrics, port: 9100 }, initialDelaySeconds: 15, periodSeconds: 20 }
+          volumeMounts:
+            - { name: backup-status, mountPath: /textfile, readOnly: true }
+      volumes:
+        # Written by scripts/backup-postgres.sh, never by apply-monitoring.sh.
+        - { name: backup-status, configMap: { name: backup-status, optional: true } }
+---
+# Postgres liveness for the `postgres` alert group. Without it, Postgres going
+# down pages nobody: every service still answers Prometheus while every
+# request that touches the database fails. Reports pg_up (can it connect and
+# run a query) plus database sizes and connection counts. Holds ONE
+# connection, out of the 10 kept in reserve by PostgresConnectionBudgetTest
+# (it has no DB_URL, so the test does not count it; the reserve does).
+# In-cluster only; it connects with the same superuser the services use.
+apiVersion: v1
+kind: Service
+metadata: { name: postgres-exporter, namespace: ticketing }
+spec:
+  selector: { app: postgres-exporter }
+  ports: [ { name: metrics, port: 9187, targetPort: 9187 } ]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres-exporter, namespace: ticketing }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: postgres-exporter } }
+  template:
+    metadata: { labels: { app: postgres-exporter } }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        # The image's own non-root user (nobody).
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: postgres-exporter
+          image: prometheuscommunity/postgres-exporter:v0.21.1
+          env:
+            - { name: DATA_SOURCE_URI, value: "postgres:5432/postgres?sslmode=disable" }
+            - { name: DATA_SOURCE_USER, valueFrom: { configMapKeyRef: { name: cell-zw, key: POSTGRES_USER } } }
+            - { name: DATA_SOURCE_PASS, valueFrom: { secretKeyRef: { name: cell-zw-secrets, key: POSTGRES_PASSWORD } } }
+          ports: [ { containerPort: 9187 } ]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources: { requests: { memory: 16Mi }, limits: { memory: 64Mi } }
+          # TCP, not /metrics: a probe that queries Postgres would restart the
+          # exporter whenever Postgres is down, and pg_up would never read 0.
+          readinessProbe: { tcpSocket: { port: 9187 }, initialDelaySeconds: 5,  periodSeconds: 10 }
+          livenessProbe:  { tcpSocket: { port: 9187 }, initialDelaySeconds: 15, periodSeconds: 20 }

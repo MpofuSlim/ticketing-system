@@ -382,6 +382,67 @@ permanent lockout.
    to set the TTL in the same command or script, then `DEL` or `PEXPIRE` the
    strays.
 
+### `PostgresDown`
+
+`postgres-exporter` cannot run a query on the cell's Postgres. Every service
+keeps answering Prometheus, so `ServiceDown` stays quiet, but every booking,
+payment, sign-in and loyalty call that touches the database fails.
+
+1. `kubectl -n ticketing get pod postgres-0` and
+   `kubectl -n ticketing describe pod postgres-0 | tail -20`. `OOMKilled` means
+   the memory limit (`deploy/k8s/01-infra.yaml`) was reached; see the memory
+   section of CLAUDE.md before raising it.
+2. `kubectl -n ticketing logs postgres-0 --tail=50`. `No space left on device`
+   is the disk: see `NodeDiskFilling`. `too many clients already` is the
+   connection budget (`PostgresConnectionsHigh`).
+3. `df -h /` on the server. A full disk stops Postgres.
+4. When Postgres is back, the services reconnect on their own; restart one
+   only if its pool stays broken.
+
+### `PostgresExporterDown`
+
+Prometheus cannot scrape `postgres-exporter:9187`. Postgres may be fine; what
+is lost is `PostgresDown`.
+`kubectl -n ticketing get pod -l app=postgres-exporter` and its logs (an
+authentication error means `POSTGRES_PASSWORD` in `cell-zw-secrets` changed:
+restart the exporter).
+
+### `NodeDiskFilling`
+
+Also used by `NodeDiskCritical` (90%, a page) and `NodeDiskUnmonitored`. The
+server's root disk holds Postgres, Redis, Prometheus, every container image
+and the system journal. When it fills, Postgres stops, and every service with
+it. On 2026-12-09 production was at 84%: 34 GB of old container images and
+2.2 GB of journal.
+
+1. Where it goes: `sudo du -xh /var/lib --max-depth=1 | sort -h | tail`. The
+   image store is `/var/lib/rancher/k3s/agent/containerd`; the database is
+   under `/var/lib/rancher/k3s/storage` (**never delete anything there**).
+2. Old images, safe to remove (a running container keeps its image; a
+   rollback pulls an old one again from GHCR):
+   `sudo k3s crictl --timeout 5m rmi --prune`.
+3. The journal: `sudo journalctl --vacuum-size=500M`. It is capped at 500 MB
+   by `/etc/systemd/journald.conf.d/size.conf` (`SystemMaxUse=500M`); create
+   that file on a host that lacks it.
+4. Old local backups: `ls -lh ~/backups/ticketing/`. The script keeps 7 days.
+5. `df -h /` again.
+
+### `BackupStale`
+
+Also used by `BackupNeverRecorded`. No Postgres backup has succeeded for 26
+hours, or none has ever been recorded on this server.
+
+1. The cron job: `crontab -l | grep backup`. If it is missing, add it
+   (header of `scripts/backup-postgres.sh`).
+2. The log: `tail -20 ~/backups/backup.log`. `kubectl: command not found`
+   means the cron line has no `PATH=`; `BACKUP_S3_URI is not set` means it has
+   neither `BACKUP_S3_URI` nor `ALLOW_LOCAL_ONLY=1`.
+3. Run it by hand and watch it:
+   `ALLOW_LOCAL_ONLY=1 ~/ticketing-system/scripts/backup-postgres.sh` (or with
+   `BACKUP_S3_URI=...`). It ends by writing the `backup-status` ConfigMap;
+   `kubectl -n ticketing get configmap backup-status -o yaml` shows the time.
+   The alert clears within a few minutes of a success.
+
 ### `NodeClockNotSynchronised`
 
 Also used by `NodeClockOffsetHigh`. Nothing is correcting the node's clock, or

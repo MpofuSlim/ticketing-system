@@ -1036,6 +1036,52 @@ event-service outage or the clock drift.
   texts. That needs a watcher outside the server (an AWS alarm on the EC2
   status check and a health check of the public URL), not built yet.
 
+## Backups, disk and Postgres are watched (2026-12-09)
+
+**Every host runs `scripts/backup-postgres.sh` from cron each night, and three
+alert groups say when the backup, the disk or Postgres itself is in trouble.**
+Found 2026-12-09: neither host had ever run a backup (no cron job, no log),
+production's disk was 84% full of old container images, and the alert-notifier
+(previous section) had been merged on 2026-11-17 but never applied on either
+host, so every alert since then reached nobody. Owner applied it the same day.
+
+- **The backup.** The cron line (header of the script) must set
+  `PATH=/usr/local/bin:...` (cron's default has no kubectl) and log under the
+  user's home, not `/var/log`. Until an S3 bucket exists, hosts run
+  `ALLOW_LOCAL_ONLY=1`, which is a same-disk copy only: not a backup against
+  losing the server. The script sets `umask 077` (the dump is every customer's
+  data) and, after a success, writes `innbucks_backup_last_success_timestamp_seconds`,
+  `_last_size_bytes` and `_last_offbox` into the `backup-status` ConfigMap.
+- **How Prometheus sees it.** The node-clock DaemonSet mounts that ConfigMap
+  (optional) and reads it with node-exporter's textfile collector. No host
+  mount: a ConfigMap needs no ownership or SELinux setup on the box.
+  `apply-monitoring.sh` never writes `backup-status`; only the script does.
+- **Alerts (`backup` group, email):** `BackupStale` (no success for 26 h) and
+  `BackupNeverRecorded` (no series for 26 h). Off-box status is recorded but
+  not alerted until S3 exists.
+- **The disk.** node-clock's filesystem collector reads the pod's own `/`, an
+  overlay whose statfs reports the node's root disk (measured on staging to the
+  byte), so it needs no host mount either. Only `/` is kept. `NodeDiskFilling`
+  (under 20% free for 15 min, email), `NodeDiskCritical` (under 10% for 5 min,
+  text; inhibits the first), `NodeDiskUnmonitored`. Cleanup steps are in
+  `prometheus/slo.md#nodediskfilling`: prune unused images
+  (`k3s crictl rmi --prune`) and cap the journal at 500 MB.
+- **Postgres.** `postgres-exporter` (`prometheuscommunity/postgres-exporter`,
+  pinned) connects with the cell superuser and holds one connection, which the
+  10 reserved in `PostgresConnectionBudgetTest` cover (it has no `DB_URL`, so
+  the test does not count it). `PostgresDown` (`pg_up == 0` for 2 min, text)
+  exists because every service keeps answering Prometheus while Postgres is
+  down, so `ServiceDown` stays quiet. Probes are TCP, never a query, so a down
+  Postgres never restarts the exporter.
+- **Staging sends no alerts** (owner, 2026-12-09): its notifier has no
+  recipients, so it is not ready and delivers nothing.
+- **Deploy:** `git pull` on the host, then `./scripts/apply-monitoring.sh` with
+  no `ALERT_*` variables (keeps the stored recipients). Restarts Prometheus,
+  Alertmanager, the notifier and node-clock; no service restarts. Then add the
+  cron line and run the script once by hand.
+- Pinned by the disk, Postgres and backup cases in `prometheus/alerts.test.yaml`
+  (CI job `monitoring`).
+
 ## Swagger response examples
 
 **Every endpoint you add or modify MUST have meaningful `@ApiResponses` with
