@@ -167,6 +167,11 @@ public class FederationAssertionVerifier {
         Instant issuedAt = claims.getIssuedAt().toInstant();
         Instant expiresAt = claims.getExpiration().toInstant();
         long ttl = expiresAt.getEpochSecond() - issuedAt.getEpochSecond();
+        // exp at or before iat is no lifetime at all; the support-portal verifier
+        // refused it already, this one accepted it (fleet-contracts/assertion-verifier.json).
+        if (ttl <= 0) {
+            throw new AssertionInvalidException("exp is not after iat");
+        }
         if (ttl > maxTtlSeconds) {
             throw new AssertionInvalidException("lifetime " + ttl + "s exceeds the permitted " + maxTtlSeconds + "s");
         }
