@@ -41,6 +41,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -149,7 +150,7 @@ class PaynowPaymentServiceTest {
     @DisplayName("card: hold, then the row with its trace, then TOKEN_ISSUED, THEN the one initiate call")
     void startCard_ordering() {
         OrderGateway gateway = payableBooking("+263771111111");
-        when(client.initiateWeb(eq("USD"), anyString(), eq(1250L), anyString(), anyString(), anyString()))
+        when(client.initiateWeb(eq("USD"), anyString(), eq(1250L), anyString(), anyString(), anyString(), any()))
                 .thenReturn(new PaynowInitiation("https://www.paynow.co.zw/Payment/ConfirmPayment/9510", POLL,
                         "9510", null, null, null));
 
@@ -165,7 +166,7 @@ class PaynowPaymentServiceTest {
         order.verify(records).openPending(draft.capture());
         order.verify(records).markPaynowIssued(any(), anyString(), any());
         order.verify(client).initiateWeb(eq("USD"), anyString(), eq(1250L), eq("Ticketize tickets"),
-                returnUrl.capture(), trace.capture());
+                returnUrl.capture(), trace.capture(), isNull());
         order.verify(records).recordPaynowInitiation(any(), eq(POLL), anyString(), eq("9510"), any(), any());
         assertThat(draft.getValue().getPaymentRail()).isEqualTo(PaymentRail.PAYNOW_CARD);
         assertThat(draft.getValue().getPaynowTrace()).matches("[0-9a-f]{32}").isEqualTo(trace.getValue());
@@ -173,6 +174,44 @@ class PaynowPaymentServiceTest {
         // history, analytics and logs would keep the key to the booking.
         assertThat(returnUrl.getValue()).isEqualTo("https://ticketize.example.co.zw/checkout/paynow-return")
                 .doesNotContain(draft.getValue().getId().toString());
+    }
+
+    @Test
+    @DisplayName("card: the booking's email goes to Paynow, so its 'enter your email' page is skipped")
+    void startCard_sendsTheBookingsEmail() {
+        assertThat(cardEmailSent("buyer@example.co.zw")).isEqualTo("buyer@example.co.zw");
+    }
+
+    @Test
+    @DisplayName("card: no email, or one that is not a plain address, sends none (Paynow asks, as before)")
+    void startCard_noUsableEmail_sendsNone() {
+        assertThat(cardEmailSent(null)).isNull();
+        assertThat(cardEmailSent("not an email")).isNull();
+        assertThat(cardEmailSent("a@b@example.co.zw")).isNull();
+        assertThat(cardEmailSent("buyer@example.co.zw\nx")).isNull();
+    }
+
+    @Test
+    @DisplayName("card: switched off (a test-mode integration refuses any email but the merchant's), none is sent")
+    void startCard_switchOff_sendsNone() {
+        properties.setSendBuyerEmail(false);
+        assertThat(cardEmailSent("buyer@example.co.zw")).isNull();
+    }
+
+    private String cardEmailSent(String bookingEmail) {
+        OrderGateway gateway = mock(OrderGateway.class);
+        when(gateways.forType(OrderType.BOOKING)).thenReturn(gateway);
+        when(gateway.fetch(anyString())).thenReturn(new OrderSnapshot(UUID.randomUUID().toString(), 1250, "USD",
+                "+263771111111", "AMA2KFESTIVA", "Ama2K Festiva", true, bookingEmail));
+        clearInvocations(client);
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(new PaynowInitiation("https://www.paynow.co.zw/Payment/ConfirmPayment/9512", POLL,
+                        "9512", null, null, null));
+        service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString());
+        ArgumentCaptor<String> email = ArgumentCaptor.forClass(String.class);
+        verify(client).initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(),
+                email.capture());
+        return email.getValue();
     }
 
     @Test
@@ -250,7 +289,7 @@ class PaynowPaymentServiceTest {
         assertThat(service.start(PaymentRail.OMARI, OrderType.BOOKING, UUID.randomUUID().toString()).failureMessage())
                 .isEqualTo("O'mari isn't available right now. Please pay another way.");
 
-        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenThrow(new PaynowApiException("Paynow refused the payment: Hash mismatch", "Hash mismatch"));
         assertThat(service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString()).failureMessage())
                 .isEqualTo("Card payment isn't available right now. Please pay another way.");
@@ -294,7 +333,7 @@ class PaynowPaymentServiceTest {
     @DisplayName("a card refusal with no reason keeps our text for the operator: a card's message is never shown")
     void startWeb_refusedWithoutReason_keepsOurTextForOperators() {
         payableBooking("+263712345678");
-        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenThrow(new PaynowApiException("Paynow refused the payment", null));
 
         service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString());
@@ -306,7 +345,7 @@ class PaynowPaymentServiceTest {
     @DisplayName("no answer to a card start: closed at once (no page to pay on); to a OneMoney start: left open")
     void start_noAnswer() {
         payableBooking("+263712345678");
-        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenThrow(new PaynowApiTransientException("read timed out"));
         var card = service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString());
         assertThat(card.failed()).isTrue();
@@ -647,7 +686,7 @@ class PaynowPaymentServiceTest {
     @DisplayName("a start that never reached Paynow (breaker open, no connection) is closed at once on every rail, OneMoney too")
     void start_notSent() {
         payableBooking("+263712345678");
-        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenThrow(new PaynowNotSentException("Paynow is temporarily unavailable (circuit open)", null));
         var card = service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString());
         assertThat(card.failed()).isTrue();
@@ -679,7 +718,7 @@ class PaynowPaymentServiceTest {
         verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
                 d -> "+263719876543".equals(d.getCustomerMsisdn())));
 
-        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(new PaynowInitiation("https://www.paynow.co.zw/payment/link/x", POLL, "9521",
                         null, null, null));
         service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString(), "+263719876543");

@@ -124,7 +124,7 @@ class PaynowClientContractTest {
                 + "/Payment/ConfirmPayment/9510") + "&PollUrl=" + enc(pollUrl()) + "&PaynowReference=9510"));
 
         PaynowInitiation init = client.initiateWeb("USD", REFERENCE, 1250, "Ticketize tickets",
-                "https://ticketize.example.co.zw/checkout/paynow-return", TRACE);
+                "https://ticketize.example.co.zw/checkout/paynow-return", TRACE, null);
 
         assertThat(init.browserUrl()).isEqualTo(wireMock.baseUrl() + "/Payment/ConfirmPayment/9510");
         assertThat(init.pollUrl()).isEqualTo(pollUrl());
@@ -148,11 +148,30 @@ class PaynowClientContractTest {
     }
 
     @Test
+    @DisplayName("web initiate with the buyer's email: authemail goes after resulturl, signed with the rest")
+    void initiateWeb_withBuyerEmail() {
+        stubPost(PaynowClient.INITIATE_PATH, 200, signed("Status=Ok&BrowserUrl=" + enc(wireMock.baseUrl()
+                + "/Payment/ConfirmPayment/9511") + "&PollUrl=" + enc(pollUrl()) + "&PaynowReference=9511"));
+
+        client.initiateWeb("USD", REFERENCE, 1250, "Ticketize tickets",
+                "https://ticketize.example.co.zw/checkout/paynow-return", TRACE, " buyer@example.co.zw ");
+
+        PaynowMessage request = sent(PaynowClient.INITIATE_PATH);
+        assertThat(request.get("authemail")).isEqualTo("buyer@example.co.zw");
+        assertThat(PaynowHash.verify(request, KEY)).as("we sign what we send").isTrue();
+        // Paynow's documented order: ... resulturl, authemail, ... merchanttrace, status, hash.
+        String body = wireMock.findAll(postRequestedFor(urlPathEqualTo(PaynowClient.INITIATE_PATH)))
+                .get(0).getBodyAsString();
+        assertThat(body.indexOf("resulturl=")).isLessThan(body.indexOf("authemail="));
+        assertThat(body.indexOf("authemail=")).isLessThan(body.indexOf("merchanttrace="));
+    }
+
+    @Test
     @DisplayName("web initiate Error: refused, Paynow's words kept, nothing to trace")
     void initiateWeb_error() {
         stubPost(PaynowClient.INITIATE_PATH, 200, "Status=Error&Error=Invalid+amount+field");
 
-        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .isInstanceOf(PaynowApiException.class)
                 .satisfies(e -> assertThat(((PaynowApiException) e).paynowError()).isEqualTo("Invalid amount field"));
     }
@@ -163,7 +182,7 @@ class PaynowClientContractTest {
         stubPost(PaynowClient.INITIATE_PATH, 200, "status=Ok&browserurl=" + enc(wireMock.baseUrl() + "/p")
                 + "&pollurl=" + enc(pollUrl()) + "&hash=ABC");
 
-        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .isInstanceOf(PaynowApiTransientException.class)
                 .hasMessageContaining("hash");
     }
@@ -173,13 +192,13 @@ class PaynowClientContractTest {
     void initiateWeb_offHostUrls() {
         stubPost(PaynowClient.INITIATE_PATH, 200, signed("status=Ok&browserurl=" + enc("https://evil.example/pay")
                 + "&pollurl=" + enc(pollUrl())));
-        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .isInstanceOf(PaynowApiTransientException.class);
 
         wireMock.resetAll();
         stubPost(PaynowClient.INITIATE_PATH, 200, signed("status=Ok&browserurl=" + enc(wireMock.baseUrl() + "/p")
                 + "&pollurl=" + enc("http://169.254.169.254/latest/meta-data")));
-        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .isInstanceOf(PaynowApiTransientException.class);
     }
 
@@ -187,18 +206,18 @@ class PaynowClientContractTest {
     @DisplayName("initiate on a 5xx, an HTML page or a dead port: no answer, and sent ONCE (never retried)")
     void initiate_noAnswer_neverRetried() {
         stubPost(PaynowClient.INITIATE_PATH, 503, "Service Unavailable");
-        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .isInstanceOf(PaynowApiTransientException.class);
         wireMock.verify(1, postRequestedFor(urlPathEqualTo(PaynowClient.INITIATE_PATH)));
 
         wireMock.resetAll();
         stubPost(PaynowClient.INITIATE_PATH, 200, "<html><body>Request Rejected</body></html>");
-        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .isInstanceOf(PaynowApiTransientException.class);
         wireMock.verify(1, postRequestedFor(urlPathEqualTo(PaynowClient.INITIATE_PATH)));
 
         PaynowClient dead = newClient("http://127.0.0.1:1");
-        assertThatThrownBy(() -> dead.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> dead.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .isInstanceOf(PaynowApiTransientException.class);
     }
 
@@ -206,20 +225,20 @@ class PaynowClientContractTest {
     @DisplayName("NotSent only when nothing left us: a refused connection or an open breaker; a 5xx after the write never is")
     void notSent_onlyWhenNothingWasSent() {
         PaynowClient dead = newClient("http://127.0.0.1:1");
-        assertThatThrownBy(() -> dead.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> dead.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .as("connection refused").isInstanceOf(PaynowNotSentException.class);
 
         CircuitBreakerRegistry breakers = CircuitBreakerRegistry.ofDefaults();
         PaynowClient guarded = newClient(wireMock.baseUrl(), breakers);
         breakers.circuitBreaker(PaynowClient.RESILIENCE_INSTANCE_NAME).transitionToOpenState();
-        assertThatThrownBy(() -> guarded.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> guarded.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .as("breaker open").isInstanceOf(PaynowNotSentException.class);
         assertThatThrownBy(() -> guarded.poll("USD", pollUrl())).isInstanceOf(PaynowNotSentException.class);
         wireMock.verify(0, postRequestedFor(urlPathEqualTo(PaynowClient.INITIATE_PATH)));
         wireMock.verify(0, postRequestedFor(urlPathEqualTo("/Interface/CheckPayment/")));
 
         stubPost(PaynowClient.INITIATE_PATH, 503, "Service Unavailable");
-        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .as("the request was written: ambiguous, never 'not sent'")
                 .isInstanceOf(PaynowApiTransientException.class)
                 .isNotInstanceOf(PaynowNotSentException.class);
@@ -241,9 +260,9 @@ class PaynowClientContractTest {
     @Test
     @DisplayName("guard rails: no integration for the currency, or a malformed trace, never reaches the wire")
     void guardRails() {
-        assertThatThrownBy(() -> client.initiateWeb("ZWG", REFERENCE, 1250, "x", "https://w.example/r", TRACE))
+        assertThatThrownBy(() -> client.initiateWeb("ZWG", REFERENCE, 1250, "x", "https://w.example/r", TRACE, null))
                 .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", "not-a-trace"))
+        assertThatThrownBy(() -> client.initiateWeb("USD", REFERENCE, 1250, "x", "https://w.example/r", "not-a-trace", null))
                 .isInstanceOf(IllegalArgumentException.class);
         wireMock.verify(0, postRequestedFor(urlPathEqualTo(PaynowClient.INITIATE_PATH)));
     }

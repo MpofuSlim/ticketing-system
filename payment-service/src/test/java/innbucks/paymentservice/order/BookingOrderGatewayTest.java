@@ -51,11 +51,12 @@ class BookingOrderGatewayTest {
     void fetch_convertsDecimalDollarsToCents_exactly() {
         when(bookings.getBooking(bookingId)).thenReturn(Map.of(
                 "totalAmount", new BigDecimal("50.00"), "currency", "USD",
-                "phoneNumber", "+263770000001"));
+                "phoneNumber", "+263770000001", "userEmail", "buyer@example.co.zw"));
 
         OrderSnapshot snapshot = gateway.fetch(bookingId.toString());
 
         assertEquals(5000L, snapshot.amountCents());
+        assertEquals("buyer@example.co.zw", snapshot.payerEmail(), "Paynow's card checkout sends it as authemail");
         assertEquals("USD", snapshot.currency());
         assertEquals("+263770000001", snapshot.payerMsisdn());
         assertTrue(snapshot.payable(), "the booking flow gates liveness via extend-hold, not a payable flag");

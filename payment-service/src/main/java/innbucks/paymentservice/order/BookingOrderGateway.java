@@ -99,7 +99,8 @@ public class BookingOrderGateway implements OrderGateway {
                 // The booking flow has no payable pre-check by design: the
                 // pre-mint hold extension is the authoritative liveness gate
                 // (it refuses expired/cancelled/confirmed bookings).
-                true);
+                true,
+                asString(booking.get("userEmail")));
     }
 
     /** booking-service's errorCode when the event's ticket sales have closed (event-service V22). */

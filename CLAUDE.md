@@ -8067,6 +8067,16 @@ our own rails: never route them through Paynow (its fee, one more hop).
   and over HttpClient (the probe in TIC-117), before changing anything. If plain
   Java gets through, the difference is HttpClient's (its cipher filter first);
   `openssl s_client` alone cannot tell a protocol from a cipher problem.
+- **A card checkout sends the booking's email as `authemail`** (`PaynowPaymentService.cardBuyerEmail`,
+  2026-12-10, after integration 28396 went live): Paynow then signs the buyer in
+  as a guest and skips its own "enter your email" page. Only a plain address
+  (one `@`, a dotted domain, no spaces or control characters, ≤ 254); anything
+  else, or none, sends nothing and Paynow asks as before. Express checkout keeps
+  sending the merchant login (`PAYNOW_AUTH_EMAIL`). **A test-mode integration
+  refuses any `authemail` but a merchant login, so it needs
+  `PAYNOW_SEND_BUYER_EMAIL=false`** or every card payment fails. Booking's
+  `userEmail` reaches payment-service through `OrderSnapshot.payerEmail`
+  (null for marketplace and voucher orders, which Paynow does not take).
 - **Paynow's URLs are pinned** to `PAYNOW_ALLOWED_HOSTS` (https; a plain-http
   base URL allows only itself, for tests): we POST to the poll and O'mari URLs
   server-side and redirect browsers to the page URL, so any other host is

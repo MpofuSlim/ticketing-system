@@ -327,6 +327,9 @@ paynow:
   result-url: ${PAYNOW_RESULT_URL:}
   return-url: ${PAYNOW_RETURN_URL:}
   auth-email: ${PAYNOW_AUTH_EMAIL:}
+  # Card checkout: send the booking's email so Paynow skips its "enter your
+  # email" page. false for a TEST-MODE integration, which refuses it.
+  send-buyer-email: ${PAYNOW_SEND_BUYER_EMAIL:true}
   connect-timeout-ms: ${PAYNOW_CONNECT_TIMEOUT_MS:3000}
   read-timeout-ms: ${PAYNOW_READ_TIMEOUT_MS:20000}
   card-ttl: ${PAYNOW_CARD_TTL:PT30M}

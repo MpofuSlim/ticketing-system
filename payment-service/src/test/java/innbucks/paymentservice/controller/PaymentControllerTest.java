@@ -1055,7 +1055,7 @@ class PaymentControllerTest {
         when(paynow.initiateExpress(eq("USD"), anyString(), anyLong(), anyString(), anyString(), eq("onemoney"),
                 anyString())).thenThrow(new innbucks.paymentservice.client.PaynowApiException(
                         "Paynow refused the payment", "Insufficient balance"));
-        when(paynow.initiateWeb(eq("USD"), anyString(), anyLong(), anyString(), anyString(), anyString()))
+        when(paynow.initiateWeb(eq("USD"), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenThrow(new innbucks.paymentservice.client.PaynowApiTransientException("read timed out"));
         recordSent(sent, paynowController(paynow, "+263712345678")
                 .processPayment(paynowPayment(paymentFor(bookingId), "ONEMONEY")));
