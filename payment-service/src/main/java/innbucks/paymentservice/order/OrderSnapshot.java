@@ -30,6 +30,10 @@ package innbucks.paymentservice.order;
  * @param payable       whether the order is currently awaiting payment; a
  *                      non-payable order is refused before any ledger write
  *                      or upstream call
+ * @param payerEmail    the buyer's email captured at order creation, or null.
+ *                      Only Paynow's card checkout uses it (its {@code authemail},
+ *                      which skips Paynow's own "enter your email" step); null
+ *                      for products that carry none
  */
 public record OrderSnapshot(
         String orderRef,
@@ -38,5 +42,12 @@ public record OrderSnapshot(
         String payerMsisdn,
         String settlementTag,
         String narration,
-        boolean payable) {
+        boolean payable,
+        String payerEmail) {
+
+    /** For products with no buyer email. */
+    public OrderSnapshot(String orderRef, long amountCents, String currency, String payerMsisdn,
+                         String settlementTag, String narration, boolean payable) {
+        this(orderRef, amountCents, currency, payerMsisdn, settlementTag, narration, payable, null);
+    }
 }

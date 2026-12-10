@@ -64,7 +64,7 @@ POST, `application/x-www-form-urlencoded`. Fields we send, in this order:
 | `additionalinfo` | ✓ | ✓ | Shown to the customer; no confidential data. We send "Ticketize tickets". |
 | `returnurl` | ✓ | ✓ | Web: the website's return page, as configured. **Never with our payment id on it**: an id in a page URL reaches browser history, the site's analytics and its host's logs, and `GET /payments/{id}` turns it into the booking. The website keeps the `transactionId` across the redirect. Express: the same page (or the result URL). |
 | `resulturl` | ✓ | ✓ | Our `POST /payments/paynow/result`, absolute, with `/foundry` |
-| `authemail` | — | ✓ | Required on express. **Test mode: must be a login email of the merchant.** Not sent on web (in test mode any other email blocks the payment). |
+| `authemail` | (✓) | ✓ | Required on express: the merchant login (`PAYNOW_AUTH_EMAIL`). Web: the booking's email when it has a plain one and `PAYNOW_SEND_BUYER_EMAIL` is true (the default), so Paynow signs the buyer in as a guest and skips its "enter your email" page; a registered Paynow account is asked for its password. **Test mode refuses any email but a merchant login**, so a test-mode integration needs `PAYNOW_SEND_BUYER_EMAIL=false`. |
 | `phone` | — | ✓ | `0771234567` form |
 | `method` | — | ✓ | `onemoney`, `omari` (also `ecocash`, `innbucks`, `vmc`, `zimswitch`, not used) |
 | `merchanttrace` | ✓ | ✓ | Ours, 32 hex, unique per merchant. Lets us look a payment up after a timeout. |

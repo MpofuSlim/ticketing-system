@@ -68,6 +68,16 @@ public class PaynowProperties {
      */
     private String authEmail;
 
+    /**
+     * Whether a card checkout sends the booking's email as {@code authemail},
+     * so Paynow signs the buyer in as a guest and skips its own "enter your
+     * email" page (a buyer whose email is a registered Paynow account is asked
+     * for its password instead). True for a LIVE integration. Set false for a
+     * test-mode one: in test mode Paynow refuses any authemail that is not a
+     * login of the merchant, so every card payment would fail.
+     */
+    private boolean sendBuyerEmail = true;
+
     private int connectTimeoutMs = 3000;
     private int readTimeoutMs = 20000;
 

@@ -165,12 +165,17 @@ public class PaynowClient {
     /**
      * Start a web checkout: Paynow answers with the page the customer pays on.
      *
-     * @param returnUrl where Paynow sends the customer's browser afterwards
+     * @param returnUrl  where Paynow sends the customer's browser afterwards
+     * @param buyerEmail the buyer's email as {@code authemail}, or null for none.
+     *                   Paynow then signs the buyer in as a guest and skips its
+     *                   "enter your email" page. Never on a test-mode
+     *                   integration (it refuses any email but the merchant's).
      * @throws PaynowApiException          Paynow refused ({@code status=Error}); nothing was created
      * @throws PaynowApiTransientException no usable answer; a payment MAY exist (trace it)
      */
     public PaynowInitiation initiateWeb(String currency, String reference, long amountCents,
-                                        String additionalInfo, String returnUrl, String merchantTrace) {
+                                        String additionalInfo, String returnUrl, String merchantTrace,
+                                        String buyerEmail) {
         PaynowProperties.Integration integration = requireIntegration(currency);
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("id", integration.id());
@@ -179,6 +184,11 @@ public class PaynowClient {
         fields.put("additionalinfo", additionalInfo);
         fields.put("returnurl", returnUrl);
         fields.put("resulturl", properties.getResultUrl().strip());
+        // Paynow's field order: authemail follows resulturl (the hash is over
+        // the values in the order sent).
+        if (buyerEmail != null && !buyerEmail.isBlank()) {
+            fields.put("authemail", buyerEmail.strip());
+        }
         fields.put("merchanttrace", requireTrace(merchantTrace));
         fields.put("status", "Message");
         return initiate(INITIATE_PATH, fields, integration, reference, false);

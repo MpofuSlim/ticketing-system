@@ -302,7 +302,7 @@ public class PaynowPaymentService {
                     // and its host's logs, and GET /payments/{id} turns it into
                     // the booking. The website keeps the id across the redirect.
                     ? paynowClient.initiateWeb(currency, paymentReference, amountCents, additionalInfo(orderType),
-                            properties.getReturnUrl().strip(), trace)
+                            properties.getReturnUrl().strip(), trace, cardBuyerEmail(snapshot))
                     : paynowClient.initiateExpress(currency, paymentReference, amountCents, additionalInfo(orderType),
                             trace, rail == PaymentRail.ONEMONEY ? "onemoney" : "omari", phone);
             paymentRecordService.recordPaynowInitiation(opened.getId(), init.pollUrl(), init.browserUrl(),
@@ -1024,6 +1024,25 @@ public class PaynowPaymentService {
                 rail, recent.count(), MsisdnMasking.mask(msisdn), window, max);
         throw new InvalidPaymentRequestException("Too many payment requests to this number. Try again in "
                 + minutes + (minutes == 1 ? " minute" : " minutes") + ", or pay another way.", 429);
+    }
+
+    /** A plain address: one {@code @}, a dotted domain, no spaces or control characters. */
+    private static final java.util.regex.Pattern PLAIN_EMAIL =
+            java.util.regex.Pattern.compile("^[^@\\s\\p{Cntrl}]{1,64}@[^@\\s\\p{Cntrl}]+\\.[^@\\s\\p{Cntrl}]+$");
+
+    /**
+     * The email a card checkout sends Paynow as {@code authemail}, so Paynow
+     * skips its "enter your email" page: the booking's email when the switch
+     * is on (a LIVE integration) and it is a plain address, else null (Paynow
+     * then asks the buyer, as before). Never on a test-mode integration, which
+     * refuses any email that is not the merchant's.
+     */
+    String cardBuyerEmail(OrderSnapshot snapshot) {
+        if (!properties.isSendBuyerEmail() || snapshot.payerEmail() == null) {
+            return null;
+        }
+        String email = snapshot.payerEmail().strip();
+        return email.length() <= 254 && PLAIN_EMAIL.matcher(email).matches() ? email : null;
     }
 
     /** The number as Paynow's mobile methods take it: {@code 0771234567}. Null when it is not Zimbabwean. */
