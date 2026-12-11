@@ -1483,7 +1483,7 @@ public class EventController {
                     it); leave `id` out for a new question; a stored question left out is removed (answers
                     already given keep its label). `{"questions": []}` removes them all.
 
-                    At most 10 questions. Types: TEXT (maxLength 1 to 500, default 100), NUMBER, DATE, CHOICE
+                    At most 20 questions. Types: TEXT (maxLength 1 to 500, default 100), NUMBER, DATE, CHOICE
                     (2 to 20 different options of at most 60 characters), CHECKBOX (required = must be ticked).
                     `categoryIds` limits a question to some ticket categories; [] asks every ticket.
 

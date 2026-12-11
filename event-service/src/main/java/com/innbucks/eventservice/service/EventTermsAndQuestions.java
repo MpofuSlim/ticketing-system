@@ -53,7 +53,7 @@ import java.util.stream.Collectors;
 @Slf4j
 public class EventTermsAndQuestions {
 
-    public static final int MAX_QUESTIONS = 10;
+    public static final int MAX_QUESTIONS = 20;
     public static final int MAX_LABEL = 80;
     public static final int MAX_HELP_TEXT = 200;
     public static final int MIN_OPTIONS = 2;
@@ -63,7 +63,7 @@ public class EventTermsAndQuestions {
     public static final int DEFAULT_TEXT_LENGTH = 100;
     public static final int MAX_CATEGORIES = 50;
 
-    static final String TOO_MANY = "An event can ask at most 10 questions.";
+    static final String TOO_MANY = "An event can ask at most 20 questions.";
     static final String BAD_LABEL = "Give the question a label of at most 80 characters.";
     static final String DUPLICATE_LABEL = "Two questions can't have the same label.";
     static final String BAD_TYPE = "Type must be TEXT, NUMBER, DATE, CHOICE or CHECKBOX.";

@@ -6697,7 +6697,7 @@ new status and the 409.
 
 ## Event terms and booking questions (event-service V16, booking-service V32)
 
-**An organizer can give an event terms and conditions (versioned) and up to 10
+**An organizer can give an event terms and conditions (versioned) and up to 20
 questions answered per ticket at checkout. `POST /bookings` checks both against
 the event LIVE, through the same sales-window answer, before anything is held;
 the answers are stored encrypted and deleted 90 days after the event ends.**
@@ -6713,6 +6713,9 @@ the answers are stored encrypted and deleted 90 days after the event ends.**
   400 `TERMS_NOT_ACCEPTED`, stale = 409 `TERMS_CHANGED`, both with
   `data.termsVersion`. The booking stores `terms_version` + `terms_accepted_at`
   (insert-only): the consent record, never deleted.
+- **Up to 20 questions** (owner, 2026-12-11; was 10). booking-service already
+  accepted 20 answers per ticket, and the gateway's 2 MiB JSON limit is sized
+  for 20 tickets of 20 answers, so only event-service's `MAX_QUESTIONS` moved.
 - **Questions are replaced as a whole** (`PUT /events/{id}/booking-questions`,
   owner or SUPER_ADMIN): a kept question keeps its `id`, one left out is
   deleted, every problem is named by its place (400 `Validation failed`,
