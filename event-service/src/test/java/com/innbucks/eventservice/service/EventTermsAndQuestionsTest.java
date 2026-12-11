@@ -281,14 +281,24 @@ class EventTermsAndQuestionsTest {
     }
 
     @Test
-    void replace_refusesMoreThanTenQuestions_andMoreThan50Categories() {
+    void replace_acceptsTwentyQuestions() {
         when(questionRepo.findByEventIdOrderByPositionAsc(EVENT)).thenReturn(List.of());
-        BookingQuestionDTO[] eleven = new BookingQuestionDTO[11];
-        for (int i = 0; i < 11; i++) {
-            eleven[i] = question(null, "Q" + i, "TEXT", false, null, null, null);
+        BookingQuestionDTO[] twenty = new BookingQuestionDTO[20];
+        for (int i = 0; i < 20; i++) {
+            twenty[i] = question(null, "Q" + i, "TEXT", false, null, null, null);
+        }
+        assertEquals(20, terms.replace(EVENT, request(twenty)).size());
+    }
+
+    @Test
+    void replace_refusesMoreThanTwentyQuestions_andMoreThan50Categories() {
+        when(questionRepo.findByEventIdOrderByPositionAsc(EVENT)).thenReturn(List.of());
+        BookingQuestionDTO[] twentyOne = new BookingQuestionDTO[21];
+        for (int i = 0; i < 21; i++) {
+            twentyOne[i] = question(null, "Q" + i, "TEXT", false, null, null, null);
         }
         assertEquals(EventTermsAndQuestions.TOO_MANY,
-                assertThrows(FieldErrorsException.class, () -> terms.replace(EVENT, request(eleven)))
+                assertThrows(FieldErrorsException.class, () -> terms.replace(EVENT, request(twentyOne)))
                         .getErrors().get("questions"));
 
         List<UUID> many = new ArrayList<>();
