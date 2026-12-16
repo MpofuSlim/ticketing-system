@@ -1268,6 +1268,44 @@ phones) reached nobody.
   ordinary volume never fires, the limit and prompt sums, Paynow cards
   excluded).
 
+## The abuse controls are alerted (2026-12-16)
+
+**The `abuse-controls` alert group (`prometheus/alerts.yaml`) emails when one of
+the limits or holds added in the bot-abuse review moves.** No ticket (owner
+decision, 2026-12-16: the bot-abuse batches run without tickets). The loyalty
+limits ship in WATCH mode, so these counters are the only place anyone learns
+what enforcing a check would refuse.
+
+- **The alerts, all `severity: ticket`:**
+  - `LoyaltyIssuanceLimitCrossed`: any `loyalty_issuance_limit_total` increase
+    in an hour, one alert per `check` and `outcome` (InnRewards V81).
+  - `LoyaltyTransferValueLimitCrossed`: the same for
+    `loyalty_transfer_value_limit_total` (`per_transfer`, `per_window`).
+  - `LoyaltyPhoneHeldAutomatically`: the velocity rule held a phone in the last
+    30 minutes (`loyalty_phone_hold_total{action="placed",kind="automatic"}`,
+    InnRewards V82). A manual hold never fires it.
+  - `ShopCheckoutPhoneProofRefused`: payment-service refused shop-checkout
+    spends `PHONE_NOT_PROVEN` for 15 minutes
+    (`payment_phone_proof_refused_total`).
+  - `PhoneSignOutNotEnforced`: loyalty-service could not write a phone's
+    sign-out cutoff (`loyalty_session_access_revocation_total{outcome=~"failed|unavailable"}`),
+    or payment-service could not read one
+    (`payment_loyalty_session_revocation_total{outcome="unavailable"}`).
+- **Every series is registered at 0** in its service, so `increase()` sees the
+  first event. The annotations carry no `$value`, so the promtool tests compare
+  them exactly.
+- **Whether a wave of automatic holds should text** (a page) is the owner's
+  call; it is a ticket until then.
+- **Runbooks:** `prometheus/slo.md#abuse-controls` and one entry per alert,
+  with the queries to find the poster, wallet or phone behind it.
+- **Deploy:** `git pull` and `./scripts/apply-monitoring.sh` with no `ALERT_*`
+  variables on each host (restarts Prometheus, Alertmanager, the notifier and
+  node-clock; no service restarts). The alerts read no data until the
+  services that count them run builds with the counters. Staging delivers no
+  alerts.
+- Pinned by the abuse-controls cases in `prometheus/alerts.test.yaml` (CI job
+  `monitoring`).
+
 ## Swagger response examples
 
 **Every endpoint you add or modify MUST have meaningful `@ApiResponses` with

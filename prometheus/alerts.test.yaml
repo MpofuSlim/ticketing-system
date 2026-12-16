@@ -289,3 +289,136 @@ tests:
               summary: "Payment prompts are being sent to phones unusually fast"
               description: "0.67 EcoCash, OneMoney or O'mari prompts a second over 5m, for 10m."
               runbook: "prometheus/slo.md#paymentpromptflood"
+
+  # Abuse controls (2026-12-16). An issuance check crossed in watch mode files
+  # a ticket for that check only; a check that never moved stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_issuance_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="sale_ceiling",outcome="would_refuse"}'
+        values: '0x5 1x30'
+      - series: 'loyalty_issuance_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="poster_budget",outcome="would_refuse"}'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyaltyIssuanceLimitCrossed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoyaltyIssuanceLimitCrossed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              check: sale_ceiling
+              outcome: would_refuse
+            exp_annotations:
+              summary: "Points issuance crossed the sale_ceiling limit (would_refuse)"
+              description: "An earn crossed the sale_ceiling limit in the last hour. would_refuse: counted in watch mode, nothing refused. refused: the host enforces this check."
+              runbook: "prometheus/slo.md#loyaltyissuancelimitcrossed"
+
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_transfer_value_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="per_window",outcome="refused"}'
+        values: '0x5 2x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyTransferValueLimitCrossed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              check: per_window
+              outcome: refused
+            exp_annotations:
+              summary: "A points transfer crossed the per_window value limit (refused)"
+              description: "A transfer crossed the per_window value limit in the last hour. would_refuse: counted in watch mode, nothing refused. refused: the host enforces it."
+              runbook: "prometheus/slo.md#loyaltytransfervaluelimitcrossed"
+
+  # An automatic hold files a ticket, which clears once the 30-minute window
+  # has passed; a manual hold (support or SUPER_ADMIN) never does.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_phone_hold_total{job="loyalty-service",instance="loyalty-service:8086",action="placed",kind="automatic"}'
+        values: '0x5 1x60'
+      - series: 'loyalty_phone_hold_total{job="loyalty-service",instance="loyalty-service:8086",action="placed",kind="manual"}'
+        values: '0x2 3x60'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyaltyPhoneHeldAutomatically
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoyaltyPhoneHeldAutomatically
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "A customer's phone was put under an automatic fraud hold"
+              description: "The velocity rule held at least one phone in the last 30 minutes. A held phone cannot earn or spend in any programme until a support supervisor or SUPER_ADMIN lifts it: review it in the support console."
+              runbook: "prometheus/slo.md#loyaltyphoneheldautomatically"
+      - eval_time: 50m
+        alertname: LoyaltyPhoneHeldAutomatically
+        exp_alerts: []
+
+  # Refusals that keep coming for 15 minutes file a ticket; one burst does not.
+  - interval: 1m
+    input_series:
+      - series: 'payment_phone_proof_refused_total{job="payment-service",instance="payment-service:8085",endpoint="shop-checkout"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ShopCheckoutPhoneProofRefused
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ShopCheckoutPhoneProofRefused
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Shop checkouts keep being refused for a session that proved no phone"
+              description: "payment-service has refused points spends at shop checkout (PHONE_NOT_PROVEN) for 15 minutes: a client sending a token that proves no phone, a signed-out phone still trying to spend, or someone spending with a number they never proved. Nothing was spent."
+              runbook: "prometheus/slo.md#shopcheckoutphoneproofrefused"
+
+  - interval: 1m
+    input_series:
+      - series: 'payment_phone_proof_refused_total{job="payment-service",instance="payment-service:8085",endpoint="shop-checkout"}'
+        values: '0x5 3x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ShopCheckoutPhoneProofRefused
+        exp_alerts: []
+
+  # A sign-out loyalty could not record files a ticket even while
+  # payment-service reports nothing at all.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_session_access_revocation_total{job="loyalty-service",instance="loyalty-service:8086",outcome="failed"}'
+        values: '0x5 1x30'
+      - series: 'loyalty_session_access_revocation_total{job="loyalty-service",instance="loyalty-service:8086",outcome="recorded"}'
+        values: '0+1x35'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PhoneSignOutNotEnforced
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: PhoneSignOutNotEnforced
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "A loyalty sign-out could not be written or read"
+              description: "loyalty-service could not record a phone's sign-out cutoff (no Redis, or the write failed), or payment-service could not read one. Refresh chains are still revoked; the phone's access tokens live out their TTL (at most 12 hours)."
+              runbook: "prometheus/slo.md#phonesignoutnotenforced"
+
+  - interval: 1m
+    input_series:
+      - series: 'payment_loyalty_session_revocation_total{job="payment-service",instance="payment-service:8085",outcome="unavailable"}'
+        values: '0x5 1x30'
+      - series: 'payment_loyalty_session_revocation_total{job="payment-service",instance="payment-service:8085",outcome="revoked"}'
+        values: '0+1x35'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: PhoneSignOutNotEnforced
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "A loyalty sign-out could not be written or read"
+              description: "loyalty-service could not record a phone's sign-out cutoff (no Redis, or the write failed), or payment-service could not read one. Refresh chains are still revoked; the phone's access tokens live out their TTL (at most 12 hours)."
+              runbook: "prometheus/slo.md#phonesignoutnotenforced"

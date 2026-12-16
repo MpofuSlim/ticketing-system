@@ -1091,3 +1091,65 @@ groups:
           summary: "Partner holding reconciliation has not run for two days"
           description: "The last completed run was {{ $value | humanizeDuration }} ago."
           runbook: "prometheus/slo.md#partnerreconciliationstale"
+
+  # Abuse controls from the bot-abuse review (2026-12-16): the limits run in
+  # watch mode first, so these counters are what tells the owner what enforcing
+  # them would refuse. Every counter is registered at 0, so increase() sees the
+  # first event. Staging delivers no alerts (its notifier has no recipients).
+  - name: abuse-controls
+    interval: 30s
+    rules:
+
+      - alert: LoyaltyIssuanceLimitCrossed
+        expr: sum by (check, outcome) (increase(loyalty_issuance_limit_total[1h])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Points issuance crossed the {{ $labels.check }} limit ({{ $labels.outcome }})"
+          description: "An earn crossed the {{ $labels.check }} limit in the last hour. would_refuse: counted in watch mode, nothing refused. refused: the host enforces this check."
+          runbook: "prometheus/slo.md#loyaltyissuancelimitcrossed"
+
+      - alert: LoyaltyTransferValueLimitCrossed
+        expr: sum by (check, outcome) (increase(loyalty_transfer_value_limit_total[1h])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A points transfer crossed the {{ $labels.check }} value limit ({{ $labels.outcome }})"
+          description: "A transfer crossed the {{ $labels.check }} value limit in the last hour. would_refuse: counted in watch mode, nothing refused. refused: the host enforces it."
+          runbook: "prometheus/slo.md#loyaltytransfervaluelimitcrossed"
+
+      - alert: LoyaltyPhoneHeldAutomatically
+        expr: sum(increase(loyalty_phone_hold_total{action="placed",kind="automatic"}[30m])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A customer's phone was put under an automatic fraud hold"
+          description: "The velocity rule held at least one phone in the last 30 minutes. A held phone cannot earn or spend in any programme until a support supervisor or SUPER_ADMIN lifts it: review it in the support console."
+          runbook: "prometheus/slo.md#loyaltyphoneheldautomatically"
+
+      - alert: ShopCheckoutPhoneProofRefused
+        expr: sum(rate(payment_phone_proof_refused_total[5m])) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Shop checkouts keep being refused for a session that proved no phone"
+          description: "payment-service has refused points spends at shop checkout (PHONE_NOT_PROVEN) for 15 minutes: a client sending a token that proves no phone, a signed-out phone still trying to spend, or someone spending with a number they never proved. Nothing was spent."
+          runbook: "prometheus/slo.md#shopcheckoutphoneproofrefused"
+
+      - alert: PhoneSignOutNotEnforced
+        expr: |
+          (sum(increase(loyalty_session_access_revocation_total{outcome=~"failed|unavailable"}[15m])) or vector(0))
+            +
+          (sum(increase(payment_loyalty_session_revocation_total{outcome="unavailable"}[15m])) or vector(0))
+            > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A loyalty sign-out could not be written or read"
+          description: "loyalty-service could not record a phone's sign-out cutoff (no Redis, or the write failed), or payment-service could not read one. Refresh chains are still revoked; the phone's access tokens live out their TTL (at most 12 hours)."
+          runbook: "prometheus/slo.md#phonesignoutnotenforced"

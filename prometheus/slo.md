@@ -1014,3 +1014,103 @@ us, many of them to strangers. Texts you.
 **Action:** as `OutboundMessageFlood`, at once. If the source cannot be blocked
 quickly, stop the sending service's SMS on the host until it can: SMS goes out
 through the notification API on the `BANK_API_*` credentials.
+
+### Abuse controls
+
+The `abuse-controls` group follows the limits and holds added in the bot-abuse
+review (2026-12-16). Every alert here is a ticket (email). The loyalty limits
+ship in WATCH mode: `outcome="would_refuse"` means a request crossed a limit
+and went ahead; `outcome="refused"` appears only on a host that enforces the
+check. Before enforcing a check on a host, read a week of its `would_refuse`
+there: that is what enforcing would have refused, partners' traffic included.
+The queries below run in the `loyalty_service` database
+(`kubectl -n ticketing exec -it postgres-0 -- psql -U <cell superuser> loyalty_service`).
+
+### `LoyaltyIssuanceLimitCrossed`
+
+**Trigger:** an earn crossed one of the issuance checks in the last hour. The
+`check` label says which: `type` (an earn of type TRANSFER, REDEMPTION or
+ADJUSTMENT), `sale_ceiling` (the sale's USD value), `points_ceiling` (points
+one earn gives), `rate_ceiling` (points per USD after the rule's and the
+campaign's multipliers), or `poster_budget` / `shop_budget` / `merchant_budget`
+(points one till key or cashier, one shop, or one merchant issued in the rolling
+window).
+
+**Action:** loyalty-service logs one WARN per check and subject an hour:
+grep it for `Issuance limit`. The line names the tenant, merchant, shop, poster
+and the value against the limit (never a phone). Then look at what that poster
+or shop issued:
+`SELECT posted_by, shop_id, count(*), sum(points_delta) FROM loyalty_transactions WHERE status = 'POSTED' AND points_delta > 0 AND created_at > now() - interval '24 hours' GROUP BY 1, 2 ORDER BY 4 DESC LIMIT 20;`.
+A burst of earns from one till key with round amounts, or to many new phones,
+is a bot or a leaked key: revoke the till's POS key (`pos-keys:manage`) or
+switch the shop off. A `rate_ceiling` crossing is usually a rule or campaign set
+with a huge multiplier: fix the rule. A real large sale means the limit is too
+low for that merchant: raise it on the host (`LOYALTY_EARN_*`,
+`LOYALTY_ISSUANCE_*`).
+
+### `LoyaltyTransferValueLimitCrossed`
+
+**Trigger:** a points transfer crossed a value limit in the last hour:
+`check="per_transfer"` (more than `LOYALTY_TRANSFER_MAX_POINTS_PER_TRANSFER` in
+one transfer) or `per_window` (more than `LOYALTY_TRANSFER_MAX_POINTS_PER_WINDOW`
+sent from one wallet in the window).
+
+**Action:** grep loyalty-service for `Transfer value limit` to find the wallet,
+then read what it sent:
+`SELECT created_at, delta FROM points_ledger WHERE wallet_id = '<wallet>' AND reason = 'transfer-out' AND created_at > now() - interval '24 hours' ORDER BY created_at DESC;`.
+A wallet draining in large transfers to many numbers is the shape of a taken
+account or a points-laundering bot: support puts the phone under a fraud hold
+(`POST /loyalty/support/lookups/{lookupId}/block`), which also signs it out.
+
+### `LoyaltyPhoneHeldAutomatically`
+
+**Trigger:** the fraud velocity rule put at least one phone under a hold in the
+last 30 minutes (`loyalty_phone_hold_total{action="placed",kind="automatic"}`).
+Only a customer's own proven phone is ever held, after repeated guessed or
+someone else's voucher codes. A held phone cannot earn or spend in any
+programme, can still receive points and vouchers, and is signed out of every
+loyalty session.
+
+**Action:** see which phones and why:
+`SELECT phone_number, held_at, tenant_id, note FROM phone_holds WHERE kind = 'AUTOMATIC' ORDER BY held_at DESC LIMIT 20;`
+and their attempts:
+`SELECT created_at, reason, tenant_id FROM fraud_attempts WHERE caller_phone = '<phone>' ORDER BY created_at DESC LIMIT 20;`.
+A run of `INVALID_CODE` is guessing, and the hold is right. A real customer who
+was refused for something else has a support supervisor lift it from the support
+console (or SUPER_ADMIN through `POST /loyalty/users/{userId}/unblock`), which
+releases every programme. Many phones held within minutes of each other is
+either a bot run with many numbers or a fault in what the rule counts: read
+the attempts before lifting any of them.
+
+### `ShopCheckoutPhoneProofRefused`
+
+**Trigger:** payment-service has refused points spends at shop checkout with
+`403 PHONE_NOT_PROVEN` for 15 minutes: the session named a phone that no phone
+proof stands behind (a shop-staff or Foundry account's typed phone, a password
+sign-in to a customer account), or a loyalty session of a phone that was signed
+out. Nothing was spent.
+
+**Action:** grep payment-service for `shop-checkout refused: the session did
+not prove its phone`. If `payment_loyalty_session_revocation_total{outcome="revoked"}`
+rises with it, these are signed-out phones (held for fraud, or signed out by
+support) still trying to spend: expected, and the hold or sign-out is working.
+A steady stream from one client is an app sending a token that is not a Super
+app session: the client must sign in through `/auth/exchange`, whose sessions
+user-service marks `phoneProof: true`. If every Super app checkout is refused at
+once, check that user-service runs a build that mints the `phoneProof` claim
+(ticketing #921). Many numbers from a few addresses is someone trying other
+people's numbers: block the addresses at Cloudflare (see Floods).
+
+### `PhoneSignOutNotEnforced`
+
+**Trigger:** loyalty-service could not record a phone's sign-out cutoff
+(`outcome="unavailable"`: no Redis; `failed`: the Redis write failed), or
+payment-service could not read one (`unavailable`). The refresh chains were
+still revoked in the database; the signed-out phone's access tokens keep
+working until they expire (at most 12 hours).
+
+**Action:** check Redis first (`RedisDown`, `RedisRefusingWrites`,
+`RedisMemoryHigh`). Once Redis is back, a sign-out that mattered (a lost or
+stolen phone) is run again from the support console: it writes the cutoff even
+when the phone has no session left. The cutoff keys carry their own TTL, so
+nothing needs cleaning up.
