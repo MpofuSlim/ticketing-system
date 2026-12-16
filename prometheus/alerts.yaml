@@ -726,6 +726,129 @@ groups:
           description: "{{ $value | humanize }}/sec requests fell back to the shared per-route rate-limit bucket over 5m (reason={{ $labels.reason }}). absent: nginx is not setting X-Real-IP; invalid: it sends values that are not one address. Every per-IP limit is one global bucket until nginx is fixed."
           runbook: "prometheus/slo.md#gatewayclientipfallback"
 
+  # Floods (TIC-185, bot-attack review 2026-12-16): someone hammering a limit,
+  # holding stock, signing up, prompting phones or making us send messages.
+  # Before this nothing told anyone; the attack was found only by its damage.
+  # Thresholds are first settings for this cell's size, well above ordinary
+  # traffic; tune them from a week of data (prometheus/slo.md#floods). A
+  # planned big on-sale can trip the request and booking ones: silence them in
+  # Alertmanager for the on-sale window rather than raising them.
+  - name: floods
+    interval: 30s
+    rules:
+
+      # The gateway's limiters are refusing callers hard: a bot pushing past a
+      # limit, or a limit too tight for real traffic (an on-sale behind one
+      # carrier address). Either way someone should look.
+      - alert: GatewayRateLimitedSpike
+        expr: sum(rate(http_server_requests_seconds_count{job="api-gateway",status="429"}[5m])) > 2
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The gateway is refusing many requests for rate limits"
+          description: "{{ printf `%.2f` $value }} requests a second answered 429 at the gateway over 5m, for 10m."
+          runbook: "prometheus/slo.md#gatewayratelimitedspike"
+
+      - alert: GatewayRequestFlood
+        expr: sum(rate(http_server_requests_seconds_count{job="api-gateway"}[5m])) > 150
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Unusually many requests at the gateway"
+          description: "{{ printf `%.2f` $value }} requests a second at the gateway over 5m, for 10m."
+          runbook: "prometheus/slo.md#gatewayrequestflood"
+
+      - alert: BookingCreationFlood
+        expr: sum(rate(http_server_requests_seconds_count{job="booking-service",method="POST",uri="/bookings",status=~"2.."}[5m])) > 1
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Bookings are being created unusually fast"
+          description: "{{ printf `%.2f` $value }} bookings a second created over 5m, for 15m. Unpaid bookings hold stock until they lapse."
+          runbook: "prometheus/slo.md#bookingcreationflood"
+
+      # The per-number unpaid cap, the per-buyer ticket limit and the queue's
+      # pass keep refusing: a script working through phone numbers or skipping
+      # the line.
+      - alert: BookingLimitsRefusing
+        expr: sum(rate({__name__=~"booking_create_(unpaid_per_number|ticket_limit|admission)_refused_total"}[5m])) > 0.2
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Booking limits are refusing many requests"
+          description: "{{ printf `%.2f` $value }} bookings a second refused by the per-number, per-buyer or queue limits over 5m, for 10m."
+          runbook: "prometheus/slo.md#bookinglimitsrefusing"
+
+      # Places given back by holds nobody paid for: bots holding stock with
+      # made-up numbers so real buyers find an event sold out.
+      - alert: UnpaidHoldsLapsing
+        expr: sum(increase(booking_expiry_places_released_total[1h])) > 500
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Many tickets are being held and dropped unpaid"
+          description: "{{ printf `%.2f` $value }} places were held and given back unpaid in the last hour."
+          runbook: "prometheus/slo.md#unpaidholdslapsing"
+
+      - alert: RegistrationFlood
+        expr: sum(rate(http_server_requests_seconds_count{job="user-service",method="POST",uri=~"/auth/register(/phone-code)?"}[5m])) > 0.1
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Business sign-ups are arriving unusually fast"
+          description: "{{ printf `%.2f` $value }} sign-up requests a second over 5m, for 15m. Each one reserves a phone and an email, and a phone code sends an SMS."
+          runbook: "prometheus/slo.md#registrationflood"
+
+      # EcoCash charges and OneMoney / O'mari starts each put a PIN prompt or a
+      # code on someone's phone.
+      - alert: PaymentPromptFlood
+        expr: sum(rate(payment_payments_ecocash_charge_total{outcome="charged"}[5m]) or rate(payment_payments_paynow_start_total{rail=~"ONEMONEY|OMARI",outcome="started"}[5m])) > 0.5
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Payment prompts are being sent to phones unusually fast"
+          description: "{{ printf `%.2f` $value }} EcoCash, OneMoney or O'mari prompts a second over 5m, for 10m."
+          runbook: "prometheus/slo.md#paymentpromptflood"
+
+      - alert: PromptCapRefusing
+        expr: sum(rate(payment_payments_ecocash_charge_total{outcome="number_limited"}[5m]) or rate(payment_payments_paynow_start_total{outcome="number_limited"}[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The per-number prompt cap keeps refusing"
+          description: "{{ printf `%.2f` $value }} payment starts a second refused by the per-number prompt cap over 5m, for 10m: someone is aiming prompts at phone numbers."
+          runbook: "prometheus/slo.md#promptcaprefusing"
+
+      # Every SMS, WhatsApp message and email booking, user and payment send
+      # (notification_messages_total). SMS costs money and reaches strangers.
+      - alert: OutboundMessageFlood
+        expr: sum by (channel) (rate(notification_messages_total{outcome="sent"}[5m])) > 1
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Unusually many {{ $labels.channel }} messages sent"
+          description: "{{ printf `%.2f` $value }} {{ $labels.channel }} messages a second over 5m, for 15m."
+          runbook: "prometheus/slo.md#outboundmessageflood"
+
+      - alert: OutboundSmsFlood
+        expr: sum(rate(notification_messages_total{channel="sms",outcome="sent"}[5m])) > 5
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "SMS are going out at a flood rate"
+          description: "{{ printf `%.2f` $value }} SMS a second over 5m, for 10m. We pay for every one, and they reach strangers."
+          runbook: "prometheus/slo.md#outboundsmsflood"
+
   # booking-service stock and payment window. Every series here is registered
   # at 0 at startup. booking.expiry.skipped counts lapsed holds whose
   # per-booking sweep transaction FAILED and rolled back (exported as

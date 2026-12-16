@@ -1,5 +1,7 @@
 package com.innbucks.bookingservice.client;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import com.innbucks.bookingservice.config.OutboundMessageMetrics;
 import com.innbucks.common.ticket.TicketNumbers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.innbucks.common.email.BrandedEmailRenderer;
@@ -45,6 +47,14 @@ import java.util.function.Function;
 @Slf4j
 @Component
 public class EmailNotificationClient {
+
+    /** Counts what is sent (TIC-185); absent in hand-built unit tests. */
+    private OutboundMessageMetrics messageMetrics;
+
+    @Autowired(required = false)
+    public void setMessageMetrics(OutboundMessageMetrics messageMetrics) {
+        this.messageMetrics = messageMetrics;
+    }
 
     private static final String LOGIN_PATH = "/auth/third-party";
     private static final String EMAIL_PATH = "/api/notification/email";
@@ -101,6 +111,11 @@ public class EmailNotificationClient {
      *         upstream rejection, or a connectivity failure.
      */
     public void sendEmail(String to, String subject, String message, String reference) {
+        OutboundMessageMetrics.around(messageMetrics, OutboundMessageMetrics.EMAIL,
+                () -> sendEmailNow(to, subject, message, reference));
+    }
+
+    private void sendEmailNow(String to, String subject, String message, String reference) {
         if (to == null || to.isBlank()) {
             throw new NotificationDeliveryException("Email recipient is blank");
         }
@@ -204,6 +219,11 @@ public class EmailNotificationClient {
      *         upstream rejection, or a connectivity failure.
      */
     public void sendSms(String to, String message, String reference) {
+        OutboundMessageMetrics.around(messageMetrics, OutboundMessageMetrics.SMS,
+                () -> sendSmsNow(to, message, reference));
+    }
+
+    private void sendSmsNow(String to, String message, String reference) {
         if (to == null || to.isBlank()) {
             throw new NotificationDeliveryException("SMS recipient is blank");
         }

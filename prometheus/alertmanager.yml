@@ -72,6 +72,10 @@ inhibit_rules:
   - source_matchers: [ 'alertname="NodeMemoryCritical"' ]
     target_matchers: [ 'alertname="NodeMemoryLow"' ]
     equal: [ 'instance' ]
+  # An SMS flood page replaces the SMS email of OutboundMessageFlood (TIC-185).
+  - source_matchers: [ 'alertname="OutboundSmsFlood"' ]
+    target_matchers: [ 'alertname="OutboundMessageFlood"', 'channel="sms"' ]
+    equal: []
   # The same for the disk: the 90% page says everything the 80% email does.
   - source_matchers: [ 'alertname="NodeDiskCritical"' ]
     target_matchers: [ 'alertname="NodeDiskFilling"' ]

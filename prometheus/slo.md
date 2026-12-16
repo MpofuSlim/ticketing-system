@@ -893,3 +893,124 @@ only where `LOYALTY_VOUCHER_PARTNER_ENABLED=true`.
 **Action:** check `LOYALTY_VOUCHER_PARTNER_RECONCILIATION_ENABLED` and the
 `shedlock` row for `partnerHoldingReconciliation` (a lock held past its
 `lock_until` by a dead pod frees itself within 30 minutes).
+
+### Floods
+
+The `floods` group (TIC-185) says when someone is hammering the platform rather
+than when something broke. Each alert emails, and `OutboundSmsFlood` texts. The
+thresholds are first settings, well above this cell's ordinary traffic; after a
+week, read each series' normal peak on the Prometheus graph page and set the
+threshold at about five times it. A planned big on-sale can trip
+`GatewayRequestFlood`, `BookingCreationFlood` and `GatewayRateLimitedSpike`:
+silence those three in Alertmanager for the on-sale's window rather than raising
+them.
+
+**Finding who it is (every flood alert).** The gateway sees every request with
+its real address (`X-Real-IP`). On the host, count the busiest addresses in the
+nginx access log for the alert's window:
+`sudo awk '{print $1}' /var/log/nginx/access.log | sort | uniq -c | sort -rn | head`.
+A handful of addresses carrying most of the traffic is a bot; block them at
+Cloudflare (Security, WAF, a custom rule on `ip.src`), which stops them before
+they reach the box. Many addresses with one shared pattern (one path, one
+user agent) call for a Cloudflare rate-limiting rule on that path instead.
+
+### `GatewayRateLimitedSpike`
+
+**Trigger:** more than 2 requests a second answered 429 by the gateway's limiters
+for 10 minutes. Either a bot pushing past a limit (expected, and the limit is
+holding), or real customers behind one carrier address meeting a limit sized for
+one person.
+
+**Action:** find the addresses (above). One or two addresses: block them. Many
+addresses on one path during an on-sale: real buyers; raise that route's
+`*_RATE_LIMIT_*` for the on-sale on the host and lower it afterwards.
+
+### `GatewayRequestFlood`
+
+**Trigger:** more than 150 requests a second through the gateway for 10 minutes.
+
+**Action:** find the addresses (above) and the paths. If it is not a planned
+on-sale, block at Cloudflare. Watch `HikariPoolExhausted`, `RedisMemoryHigh` and
+`HighHttp5xxRate`: a flood that reaches the services shows there next.
+
+### `BookingCreationFlood`
+
+**Trigger:** more than one booking a second created for 15 minutes. Every unpaid
+booking holds stock for up to its hold time, so a stream of them makes an event
+look sold out.
+
+**Action:** in booking-service's database, look at the newest PENDING bookings:
+`SELECT event_id, count(*), count(DISTINCT phone_number) FROM bookings WHERE
+status = 'PENDING' AND created_at > now() - interval '30 minutes' GROUP BY 1
+ORDER BY 2 DESC;`. Many phones on one event, none paying, is bots holding
+stock. Block the addresses (above). For an event under attack, InnBucks staff can
+put it behind the queue (`PUT /events/{id}/queue`) and set a per-buyer limit
+(`PUT /events/{id}/ticket-limit`), or pause its sales while the attack lasts.
+
+### `BookingLimitsRefusing`
+
+**Trigger:** the per-number unpaid cap, the per-buyer ticket limit or the queue's
+admission pass refused more than one booking every 5 seconds for 10 minutes.
+The limits are holding; someone is working through numbers or skipping the
+line.
+
+**Action:** find the addresses (above) and block them. Nothing is broken.
+
+### `UnpaidHoldsLapsing`
+
+**Trigger:** more than 500 places were held and given back unpaid in the last
+hour (`booking_expiry_places_released_total`).
+
+**Action:** as `BookingCreationFlood`: find the event and the addresses, and
+protect the event with the queue, a per-buyer limit or a sales pause.
+
+### `RegistrationFlood`
+
+**Trigger:** more than one business sign-up request every 10 seconds for 15
+minutes. Each sign-up reserves a phone number and an email, and a phone code
+sends an SMS.
+
+**Action:** find the addresses (above) and block them. In user-service, junk
+registrations stay pending: reject them from the Foundry portal's pending list
+(`PUT /admin/users/{id}/reject`), which frees their phone and email.
+
+### `PaymentPromptFlood`
+
+**Trigger:** more than one EcoCash, OneMoney or O'mari prompt every 2 seconds for
+10 minutes. Each one puts a PIN prompt or a code on someone's phone.
+
+**Action:** in payment-service's database, look at the newest wallet payments:
+`SELECT payment_rail, count(*), count(DISTINCT customer_msisdn) FROM payment
+WHERE payment_rail IN ('ECOCASH','ONEMONEY','OMARI') AND created_at > now() -
+interval '30 minutes' GROUP BY 1;`. Many numbers, few paid: someone is prompting
+strangers. Block the addresses (above). To stop a rail outright while it lasts,
+switch the rail off on the host (blank its credentials) and tell the frontend
+team.
+
+### `PromptCapRefusing`
+
+**Trigger:** the 5-prompts-per-number cap refused a payment start more than once
+every 20 seconds for 10 minutes. Someone keeps aiming prompts at the same
+numbers; the cap is holding.
+
+**Action:** find the addresses (above) and block them.
+
+### `OutboundMessageFlood`
+
+**Trigger:** more than one message a second on one channel (`sms`, `whatsapp`,
+`email`) for 15 minutes, counted by booking, user and payment
+(`notification_messages_total`).
+
+**Action:** find which service sends them: `sum by (job) (rate(notification_messages_total{outcome="sent"}[5m]))`.
+Then find what triggers them in that service's logs (lapsed-hold notices,
+ticket messages, sign-up codes, gate codes) and the addresses behind the
+requests (above).
+
+### `OutboundSmsFlood`
+
+**Trigger:** more than 5 SMS a second for 10 minutes: 18,000 an hour, paid for by
+us, many of them to strangers. Texts you.
+
+**Action:** as `OutboundMessageFlood`, at once. If the source cannot be blocked
+quickly, stop the sending service's SMS on the host until it can: SMS goes out
+through the notification API on the `BANK_API_*` credentials.
