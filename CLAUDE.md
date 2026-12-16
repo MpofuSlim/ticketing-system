@@ -8240,6 +8240,21 @@ called-out reason, not a silent revert.**
   dependencies resolved on the runner from setup-java's Maven cache. **A
   Maven wrapper bump may need a linter bump**: the CLI's "non-compatible
   Qodana linter" warning in the scan log is the signal.
+- **Testcontainers pulls through `mirror.gcr.io` in CI** (2026-12-16, owner's
+  go, no ticket): the `verify` steps of `ci.yml` and `release.yml` set
+  `TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io/`, Google's public
+  mirror of Docker Hub. On 2026-12-16 from about 20:16 UTC Docker Hub answered
+  GitHub's runners 401 "incorrect username or password" for anonymous pulls
+  (CI never logs in), so every Postgres and Redis test failed to start
+  (`Can't get Docker image`, `initializationError`) and no PR could pass. The
+  prefix covers every image Testcontainers starts, `testcontainers/ryuk`
+  included. **A new test image must exist on the mirror** (check
+  `https://mirror.gcr.io/v2/<repo>/manifests/<tag>`), and local runs are
+  unaffected. The Release image build uses the same mirror: `setup-qemu-action`
+  pulls `mirror.gcr.io/tonistiigi/binfmt`, `setup-buildx-action` runs
+  `mirror.gcr.io/moby/buildkit:buildx-stable-1` and mirrors `docker.io`
+  (the `eclipse-temurin` base images) through `buildkitd-config-inline`. A new
+  base image must be on the mirror too.
 - **Only a job that runs `verify` saves setup-java's Maven cache.** Its key is
   the poms' hash alone, shared by CI, Release and Qodana, and a saved key is
   never overwritten. Qodana runs `test-compile` (no surefire/failsafe) and
