@@ -87,6 +87,19 @@ public class AccountSessionRevoker {
         this.staffInvites = staffInvites;
     }
 
+    /**
+     * The code keys' lock ({@link OtpKeyLock}), taken before a key's codes are
+     * deleted, as every writer of a code takes it. A setter so the unit tests that
+     * build this class directly need none (they skip the lock); required, so the
+     * running service never does.
+     */
+    private OtpKeyLock otpKeyLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setOtpKeyLock(OtpKeyLock otpKeyLock) {
+        this.otpKeyLock = otpKeyLock;
+    }
+
     /** What one revocation did — for the caller's audit row and log line. */
     public record Revocation(long tokenVersion, int refreshTokensRevoked, int resetCodesDeleted) {
     }
@@ -155,9 +168,11 @@ public class AccountSessionRevoker {
      * with — the stored email exactly (PasswordResetService resolves the account
      * with an exact match before minting one) or the E.164 phone. Deleting both
      * keys is what stops a code requested before the deactivation from being
-     * redeemed after a reactivation.
+     * redeemed after a reactivation. Both keys' locks first, so a verify or a
+     * send of either key in flight finishes before the delete, or starts after it.
      */
     private int deleteResetCodes(User user) {
+        if (otpKeyLock != null) otpKeyLock.lockAll(user.getEmail(), user.getPhoneNumber());
         int deleted = 0;
         if (user.getEmail() != null && !user.getEmail().isBlank()) {
             deleted += otpRepository.deleteByPhoneNumber(user.getEmail());

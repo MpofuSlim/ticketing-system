@@ -214,7 +214,8 @@ public class AuthController {
                     + "answered 409 `phone_code_required`). Sends a 6-digit code to that phone by SMS (WhatsApp if "
                     + "SMS fails). Send it as `phoneCode` with the same registration to add the business to the "
                     + "account. The code lasts 5 minutes, three wrong tries void it, and a number may ask for 3 "
-                    + "codes in 10 minutes (then 429 for 30 minutes). It is only ever good for adding a business: "
+                    + "codes in 10 minutes (then 429 for 30 minutes) and 20 in the 24 hours from its first (then 429 "
+                    + "with the wait until those 24 hours end). It is only ever good for adding a business: "
                     + "it signs nobody in.\n\n"
                     + "Refused, sending nothing: a number with no account (409 `phone_code_not_needed`: register "
                     + "without a code); an account that is not only a customer, or an InnBucks staff member's "
@@ -266,15 +267,23 @@ public class AuthController {
                                     """)
                     })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
-                    description = "Too many codes for this number",
-                    content = @Content(mediaType = "application/json", examples = @ExampleObject(
-                            name = "Too many codes", value = """
+                    description = "Too many codes for this number: 3 in 10 minutes, or 20 in 24 hours",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "Too many codes", value = """
                                     {
                                       "code": "429 TOO_MANY_REQUESTS",
                                       "message": "Too many OTP requests. Try again in 30 minute(s).",
                                       "data": null
                                     }
-                                    """)))
+                                    """),
+                            @ExampleObject(name = "Daily limit", value = """
+                                    {
+                                      "code": "429 TOO_MANY_REQUESTS",
+                                      "message": "Too many OTP requests. Try again in 1380 minute(s).",
+                                      "data": null
+                                    }
+                                    """)
+                    }))
     })
     public ResponseEntity<ApiResult<Void>> requestRegistrationPhoneCode(
             @Valid @RequestBody com.innbucks.userservice.dto.OtpRequestDTO request) {
@@ -1454,8 +1463,10 @@ public class AuthController {
                     on their phone, proving they own the number. The response just acknowledges the request.
 
                     **Rate limit:** a phone number may request at most **3 OTPs within any 10-minute window**.
-                    The 4th request triggers a **30-minute lockout** (HTTP 429). A successful OTP verification
-                    resets the counter.
+                    The 4th request triggers a **30-minute lockout** (HTTP 429). It may also request at most
+                    **20 in the 24 hours from its first**; past that, HTTP 429 with the wait until those 24 hours
+                    end. A successful OTP verification starts the 10-minute count again (and ends a lockout); it
+                    does not reset the 24-hour count.
                     """)
             @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -1473,7 +1484,7 @@ public class AuthController {
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Missing or invalid phone number"),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429", description = "Retry quota exceeded — try again after the lockout expires")
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429", description = "Retry quota or daily limit exceeded — try again after the wait the message gives")
     })
     public ResponseEntity<ApiResult<Void>> requestOtp(@Valid @RequestBody OtpRequestDTO request) {
         cellAffinityChecker.requireDomesticMsisdn(request.getPhoneNumber());
@@ -1692,7 +1703,8 @@ public class AuthController {
                     the invite link.
 
                     **Rate limit:** shares the OTP quota — at most 3 codes per identifier per 10-minute
-                    window, then a 30-minute lockout (HTTP 429).
+                    window, then a 30-minute lockout (HTTP 429), and at most 20 in the 24 hours from the first
+                    (HTTP 429 with the wait until those 24 hours end).
                     """)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
@@ -1706,7 +1718,7 @@ public class AuthController {
                                     }
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Neither phoneNumber nor email supplied"),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429", description = "OTP quota exceeded — try again after the lockout expires")
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429", description = "OTP quota or daily limit exceeded — try again after the wait the message gives")
     })
     public ResponseEntity<ApiResult<Void>> forgotPassword(@Valid @RequestBody ForgotPasswordRequestDTO request) {
         log.info("Forgot-password request via={}",

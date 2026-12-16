@@ -105,6 +105,20 @@ audit:
 # profile while this holds the change-me placeholder. Generate: openssl rand -base64 48
 otp:
   hmac-secret: ${OTP_HMAC_SECRET:change-me-otp-hmac-secret}
+  # At most this many codes per key (a phone, an email address, or a prefixed
+  # key such as gate-sign-in:<phone>) in the 24 hours from the first, beside the
+  # 3-per-10-minutes quota (V61, 2026-12-16 bot-abuse review). Past it: the same
+  # 429 the quota answers, with the wait until the day ends. 0 or less = no cap.
+  daily-send-limit: ${OTP_DAILY_SEND_LIMIT:20}
+  # The nightly purge of otp_retry_attempts rows that decide nothing any more:
+  # no lockout in force, day over, window started more than two days ago
+  # (OtpRetryAttemptPurgeJob). In batches of batch-size (at most 1000), each its
+  # own transaction, at most max-per-run rows a night. false = off.
+  retry-purge:
+    enabled: ${OTP_RETRY_PURGE_ENABLED:true}
+    cron: ${OTP_RETRY_PURGE_CRON:0 53 2 * * *}
+    batch-size: ${OTP_RETRY_PURGE_BATCH_SIZE:500}
+    max-per-run: ${OTP_RETRY_PURGE_MAX_PER_RUN:50000}
 
 # 2FA / TOTP — AES-GCM key for the users.mfa_secret column at rest. Base64'd
 # 32-byte value; ProductionSecretsGuard refuses to boot under prod while this

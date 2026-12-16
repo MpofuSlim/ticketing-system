@@ -29,4 +29,16 @@ public class OtpRetryAttempt {
     private Instant windowStartsAt;
 
     private Instant lockedUntil;
+
+    /**
+     * Codes counted in the current day (V61): the 24 hours from the first send
+     * counted in it. Capped by {@code otp.daily-send-limit}, beside the
+     * 10-minute quota above.
+     */
+    @Column(nullable = false)
+    @Builder.Default
+    private int dailySendCount = 0;
+
+    /** When the current day began: the first send counted in it. Null = none counted since V61. */
+    private Instant dailyWindowStartsAt;
 }

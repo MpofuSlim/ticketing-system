@@ -130,6 +130,23 @@ class AccountSessionRevokerTest {
     }
 
     @Test
+    void theResetCodes_areDeletedUnderBothKeysLocks_takenFirst() {
+        // Every writer of a code takes its key's lock (OtpKeyLock, 2026-12-16):
+        // a verify or a send of either key in flight finishes before the delete,
+        // or starts after it. Both keys in one call, so they are taken in one order.
+        OtpKeyLock keyLock = mock(OtpKeyLock.class);
+        revoker.setOtpKeyLock(keyLock);
+        User user = staff();
+        when(users.deactivateAndIncrementTokenVersion(4812L)).thenReturn(12L);
+
+        revoker.revokeAll(user, "admin_deactivation");
+
+        InOrder order = inOrder(keyLock, otps);
+        order.verify(keyLock).lockAll("tariro.moyo@innbucks.co.zw", "+263771234567");
+        order.verify(otps, org.mockito.Mockito.times(2)).deleteByPhoneNumber(anyString());
+    }
+
+    @Test
     void itAlwaysRunsInsideTheCallersTransaction() throws NoSuchMethodException {
         Transactional tx = AccountSessionRevoker.class
                 .getMethod("revokeAll", User.class, String.class)

@@ -13,6 +13,14 @@ import java.time.Instant;
 @Builder
 public class Otp {
 
+    /**
+     * Wrong guesses that void a code. Here, beside the column it bounds, because
+     * {@link com.innbucks.userservice.repository.OtpRepository}'s statements carry
+     * it as a literal in their guards and {@code OtpService} counts against it:
+     * one number for both.
+     */
+    public static final int MAX_FAILED_VERIFICATIONS = 3;
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;

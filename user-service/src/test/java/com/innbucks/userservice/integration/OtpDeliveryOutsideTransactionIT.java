@@ -169,7 +169,11 @@ class OtpDeliveryOutsideTransactionIT extends PostgresIntegrationTestBase {
 
         assertThat(otpService.verifyOtp(key, first)).isTrue();
         assertThat(otpRow(key)).isNull();
-        assertThat(attemptCount(key)).isNull();                    // a successful verify clears the counter
+        // A successful verify starts the 10-minute count again, but keeps the
+        // day's: the row stays (2026-12-16), with the one code it delivered.
+        assertThat(attemptCount(key)).isZero();
+        assertThat(jdbc.queryForObject("SELECT daily_send_count FROM otp_retry_attempts WHERE phone_number = ?",
+                Integer.class, key)).isEqualTo(1);
     }
 
     @Test

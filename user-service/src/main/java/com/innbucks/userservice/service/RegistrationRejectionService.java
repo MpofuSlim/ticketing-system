@@ -167,6 +167,19 @@ public class RegistrationRejectionService {
     }
 
     /**
+     * The code keys' lock ({@link OtpKeyLock}), taken before a key's codes are
+     * deleted, as every writer of a code takes it. A setter so the unit tests that
+     * build this class directly need none (they skip the lock); required, so the
+     * running service never does.
+     */
+    private OtpKeyLock otpKeyLock;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setOtpKeyLock(OtpKeyLock otpKeyLock) {
+        this.otpKeyLock = otpKeyLock;
+    }
+
+    /**
      * Rejects the registration of account {@code id}, removing it and the
      * business it created. Called by the authenticated endpoint only:
      * {@code adminEmail} is the caller, the audit row's actor.
@@ -298,6 +311,8 @@ public class RegistrationRejectionService {
      * password of a registration made again with the same details.
      */
     private int deleteResetCodes(String email, String phone) {
+        // Both keys' locks first, as every writer of a code takes them.
+        if (otpKeyLock != null) otpKeyLock.lockAll(email, phone);
         int deleted = 0;
         if (email != null && !email.isBlank()) {
             deleted += otps.deleteByPhoneNumber(email);

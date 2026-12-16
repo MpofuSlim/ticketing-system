@@ -308,6 +308,23 @@ class RegistrationRejectionServiceTest {
     }
 
     @Test
+    @DisplayName("the reset codes are deleted under both keys' locks, taken first, after the account row's")
+    void theResetCodes_areDeletedUnderBothKeysLocks() {
+        // Every writer of a code takes its key's lock (OtpKeyLock, 2026-12-16), so
+        // a verify or a send of either key in flight is never cut in half.
+        OtpKeyLock keyLock = mock(OtpKeyLock.class);
+        service.setOtpKeyLock(keyLock);
+
+        reject();
+
+        InOrder order = inOrder(users, keyLock, otps);
+        order.verify(users).lockById(ID);
+        order.verify(keyLock).lockAll(EMAIL, PHONE);
+        order.verify(otps).deleteByPhoneNumber(EMAIL);
+        order.verify(otps).deleteByPhoneNumber(PHONE);
+    }
+
+    @Test
     @DisplayName("an account with no phone: only the email's reset code is deleted")
     void noPhone_onlyTheEmailKey() {
         User noPhone = pending();

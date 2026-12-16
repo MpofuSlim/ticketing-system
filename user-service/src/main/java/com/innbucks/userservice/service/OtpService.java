@@ -17,6 +17,8 @@ import com.innbucks.userservice.repository.PendingRegistrationRepository;
 import com.innbucks.userservice.repository.UserRepository;
 import com.innbucks.userservice.util.MsisdnCountryResolver;
 import com.innbucks.userservice.util.MsisdnValidator;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -47,7 +49,15 @@ public class OtpService {
     static final Duration RETRY_WINDOW = Duration.ofMinutes(10);
     static final int RETRY_LIMIT = 3;
     static final Duration LOCKOUT_DURATION = Duration.ofMinutes(30);
-    static final int MAX_FAILED_VERIFICATIONS = 3;
+    /** Wrong guesses that void a code; the repository's guards carry the same number. */
+    static final int MAX_FAILED_VERIFICATIONS = Otp.MAX_FAILED_VERIFICATIONS;
+
+    /** {@code otp.daily-send-limit}'s default: codes per key in a day (V61). */
+    static final int DEFAULT_DAILY_SEND_LIMIT = 20;
+    /** A day of the daily cap: the 24 hours from the first code counted in it. */
+    static final Duration DAILY_WINDOW = Duration.ofHours(24);
+    /** Code requests refused at the daily cap. Registered at zero. */
+    public static final String DAILY_CAP_REFUSED_METRIC = "user.otp.daily_cap_refused";
 
     private final OtpRepository otpRepository;
     private final com.innbucks.userservice.security.OtpHasher otpHasher;
@@ -66,6 +76,14 @@ public class OtpService {
      *  Spring's @Value overrides this from INNBUCKS_COUNTRY at runtime. */
     @Value("${innbucks.country:ZW}")
     private String deploymentCountry = "ZW";
+
+    /**
+     * Codes per key in a day ({@link #DAILY_WINDOW}), beside the 10-minute
+     * quota; 0 or less = no daily cap. The initializer is the plain-{@code new}
+     * unit tests' value; Spring sets it from {@code otp.daily-send-limit}.
+     */
+    @Value("${otp.daily-send-limit:" + DEFAULT_DAILY_SEND_LIMIT + "}")
+    private int dailySendLimit = DEFAULT_DAILY_SEND_LIMIT;
 
     /**
      * The phases of a send and of a verify each get a transaction of their own,
@@ -93,6 +111,31 @@ public class OtpService {
     }
 
     /**
+     * The key's lock ({@link OtpKeyLock}), taken first by every phase that reads
+     * or writes a key's code or quota row. A setter so the many plain-{@code new}
+     * unit tests keep their construction: without it (only there) the lock is
+     * skipped. Required, so a running service never skips it.
+     */
+    private OtpKeyLock keyLock;
+
+    @Autowired
+    void setKeyLock(OtpKeyLock keyLock) {
+        this.keyLock = keyLock;
+    }
+
+    /** Null without a registry (plain unit tests): the refusal still happens, nothing is counted. */
+    private Counter dailyCapRefused;
+
+    /** Registers {@link #DAILY_CAP_REFUSED_METRIC} at zero, so its first increase is visible to an alert. */
+    @Autowired(required = false)
+    void setMeterRegistry(MeterRegistry registry) {
+        this.dailyCapRefused = registry == null ? null : Counter.builder(DAILY_CAP_REFUSED_METRIC)
+                .description("Code requests refused because the key already had otp.daily-send-limit codes "
+                        + "in its current 24 hours")
+                .register(registry);
+    }
+
+    /**
      * Send an OTP with rate-limit enforcement. Used by the public /auth/otp/request endpoint
      * and by the initial tier-1 registration flow.
      *
@@ -111,8 +154,9 @@ public class OtpService {
 
     /**
      * Verify and consume the OTP. Returns true on success.
-     * On a correct OTP: the row is deleted atomically, the retry counter is cleared,
-     * and — if the phone belongs to a customer — phoneVerified is flipped to true.
+     * On a correct OTP: the row is deleted atomically, the 10-minute request count
+     * starts again (the day's count stays), and — if the phone belongs to a
+     * customer — phoneVerified is flipped to true.
      * On an incorrect OTP: increments failedAttempts and deletes the OTP once that reaches MAX_FAILED_VERIFICATIONS.
      *
      * <p>The consume and the local-account work commit in one transaction; loyalty
@@ -238,9 +282,13 @@ public class OtpService {
      * answers cannot be told apart by the quota.
      */
     public void countGateSignInRequest(String canonicalPhone) {
-        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
-        TransactionPhases.runInTransaction(tx,
-                () -> enforceRetryQuota(GATE_SIGN_IN_KEY_PREFIX + canonicalPhone, now));
+        String key = GATE_SIGN_IN_KEY_PREFIX + canonicalPhone;
+        QuotaCheck check = TransactionPhases.inTransaction(tx, () -> {
+            lockKey(key);
+            return enforceRetryQuota(key, Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        });
+        // After the commit, so a refusal that started the 30-minute lockout leaves it stored.
+        throwIfRefused(check.refusal());
     }
 
     /**
@@ -333,6 +381,10 @@ public class OtpService {
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void sendPasswordResetOtpToEmailAfterCommit(String email, java.util.function.Consumer<Boolean> onDelivery) {
+        // The key's lock, like every other writer of a code: a customer's verify
+        // of the code this replaces, or their own send, queues behind it.
+        // Held until the CALLER's transaction ends; the email leaves after that.
+        lockKey(email);
         Instant now = Instant.now();
         String code = generateCode();
         replaceOtp(email, now, otpHasher.hash(code));
@@ -401,31 +453,55 @@ public class OtpService {
     }
 
     /**
-     * Atomically consume the OTP; on a wrong code, bump the failed-attempt
-     * counter (invalidating the OTP after {@link #MAX_FAILED_VERIFICATIONS}).
-     * Returns true iff the code matched a live OTP. Shared by the registration
-     * verify and the password-reset verify.
+     * Consume the code; on a wrong one, count the miss (the code dies at the
+     * {@link #MAX_FAILED_VERIFICATIONS}th). Returns true iff the code matched a
+     * live code that was not spent. Shared by every verify, and the FIRST thing
+     * each verify's transaction does.
+     *
+     * <p>Every step is ONE statement, never a read, an increment in Java and a
+     * save (2026-12-16): concurrent wrong guesses each read the same count, so a
+     * burst got far more than three tries, and a right guess racing the third
+     * wrong one could still pass. Now a miss is counted by a guarded
+     * {@code UPDATE} (Postgres queues concurrent ones on the row lock, each sees
+     * the last one's count, and the count stops at the limit), the transaction
+     * that counts the last one deletes the row, and the consume itself refuses a
+     * spent row: once the third miss is counted, no code passes.
+     *
+     * <p><b>The key's lock comes first</b>, before the code is read: the guarded
+     * statements alone still let every guess whose {@code consume} ran before the
+     * third miss was counted be tried against the code, so a burst of twenty got
+     * twenty tries. Under the lock the guesses queue, each sees the misses
+     * committed before it, and a code is tried at most three times. The lock is
+     * the sends' too, so a send can no longer replace a code under a verify of it.
      */
-    private boolean consumeOtp(String phoneNumber, String code) {
+    private boolean consumeOtp(String key, String code) {
+        lockKey(key);
         Instant now = Instant.now();
         // A02: rows store the HMAC of the code — hash the submitted code so the
         // consume query matches HMAC-to-HMAC (deterministic keyed digest).
-        int consumed = otpRepository.consume(phoneNumber, otpHasher.hash(code), now);
+        int consumed = otpRepository.consume(key, otpHasher.hash(code), now);
         if (consumed > 0) {
-            retryRepository.findByPhoneNumber(phoneNumber).ifPresent(retryRepository::delete);
+            // The 10-minute count and any lockout start again, as deleting the row
+            // did; the day's count stays. Deleting it let anyone who can read
+            // their own codes reset the daily cap with every right one.
+            retryRepository.restartShortWindow(key, now.truncatedTo(java.time.temporal.ChronoUnit.MICROS));
             return true;
         }
-        // Counted in one statement each (TIC-186): wrong guesses sent at once
-        // can no longer all read the same count, so a code dies after exactly
-        // MAX_FAILED_VERIFICATIONS of them however they arrive.
-        if (otpRepository.countFailedAttempt(phoneNumber) > 0
-                && otpRepository.deleteIfFailedAtLeast(phoneNumber, MAX_FAILED_VERIFICATIONS) > 0) {
+        // Not counted (0): no live code, or it is already spent.
+        if (otpRepository.countWrongGuess(key, now) > 0 && otpRepository.deleteSpent(key) > 0) {
             log.warn("OTP invalidated after {} failed attempts phone={}",
-                    MAX_FAILED_VERIFICATIONS, MsisdnMasking.mask(phoneNumber));
+                    MAX_FAILED_VERIFICATIONS, MsisdnMasking.mask(key));
         }
         return false;
     }
 
+    /**
+     * Deletes expired codes and pending registrations. Takes no key lock
+     * ({@link OtpKeyLock}): an expired code is one no verify can match and no
+     * miss can count, and a send replaces a key's code with a bulk delete that
+     * simply finds nothing if this got there first. Idle quota rows are
+     * {@link OtpRetryAttemptPurgeJob}'s.
+     */
     @Scheduled(fixedDelayString = "PT5M")
     @Transactional
     public void purgeExpired() {
@@ -437,7 +513,54 @@ public class OtpService {
         }
     }
 
-    private OtpRetryAttempt enforceRetryQuota(String phoneNumber, Instant now) {
+    /**
+     * Takes the key's lock ({@link OtpKeyLock}) for the rest of the current
+     * transaction. Every phase that reads or writes a key's code or quota row
+     * takes it first: the send, the gate count, the revert of a failed send,
+     * every verify, and the support reset's code. Never held across a send: the
+     * phases that take it commit before the message leaves.
+     *
+     * <p>Skipped only without an {@link OtpKeyLock}, i.e. in a plain-{@code new}
+     * unit test. The lock itself refuses to run outside a transaction.
+     */
+    private void lockKey(String key) {
+        if (keyLock != null) keyLock.lock(key);
+    }
+
+    /** Every quota refusal reads the same, only the wait differs. */
+    private static String tooManyRequests(long minutes) {
+        return "Too many OTP requests. Try again in " + minutes + " minute(s).";
+    }
+
+    /**
+     * What one request against a key's quota decided: counted ({@code row} is
+     * the row as now written), or refused ({@code refusal} is the answer).
+     * A refusal is RETURNED, never thrown inside the phase: the phase must
+     * commit what the refusal wrote (the 30-minute lockout) before the caller
+     * throws it ({@link #throwIfRefused}). Thrown inside, it rolled the lockout
+     * back, so the next request met an ordinary 10-minute window.
+     */
+    private record QuotaCheck(OtpRetryAttempt row, String refusal) {
+        static QuotaCheck counted(OtpRetryAttempt row) {
+            return new QuotaCheck(row, null);
+        }
+
+        static QuotaCheck refused(String message) {
+            return new QuotaCheck(null, message);
+        }
+    }
+
+    /** Throws the quota's refusal, if there is one. Call only once the phase that decided it has committed. */
+    private static void throwIfRefused(String refusal) {
+        if (refusal != null) throw new OtpRateLimitException(refusal);
+    }
+
+    /**
+     * Counts one request against the key's quota, or refuses it; either way
+     * returns what it decided (see {@link QuotaCheck}). Call under
+     * {@link #lockKey}, in the phase whose commit stores what this wrote.
+     */
+    private QuotaCheck enforceRetryQuota(String phoneNumber, Instant now) {
         OtpRetryAttempt attempt = retryRepository.findByPhoneNumber(phoneNumber)
                 .orElseGet(() -> OtpRetryAttempt.builder()
                         .phoneNumber(phoneNumber)
@@ -445,10 +568,21 @@ public class OtpService {
                         .windowStartsAt(now)
                         .build());
 
+        // The daily cap (V61) first: when it refuses, its wait (until the day
+        // ends) is the true one, however long the 10-minute lockout has left.
+        boolean newDay = attempt.getDailyWindowStartsAt() == null
+                || !now.isBefore(attempt.getDailyWindowStartsAt().plus(DAILY_WINDOW));
+        int sentToday = newDay ? 0 : attempt.getDailySendCount();
+        if (dailySendLimit > 0 && sentToday >= dailySendLimit) {
+            Instant dayEnds = attempt.getDailyWindowStartsAt().plus(DAILY_WINDOW);
+            if (dailyCapRefused != null) dailyCapRefused.increment();
+            log.info("OTP daily cap reached phone={} limit={}", MsisdnMasking.mask(phoneNumber), dailySendLimit);
+            return QuotaCheck.refused(tooManyRequests(Math.max(1, Duration.between(now, dayEnds).toMinutes())));
+        }
+
         if (attempt.getLockedUntil() != null && attempt.getLockedUntil().isAfter(now)) {
             long minutesLeft = Math.max(1, Duration.between(now, attempt.getLockedUntil()).toMinutes());
-            throw new OtpRateLimitException(
-                    "Too many OTP requests. Try again in " + minutesLeft + " minute(s).");
+            return QuotaCheck.refused(tooManyRequests(minutesLeft));
         }
 
         // Window has rolled over — start fresh.
@@ -460,13 +594,19 @@ public class OtpService {
 
         attempt.setAttemptCount(attempt.getAttemptCount() + 1);
         if (attempt.getAttemptCount() > RETRY_LIMIT) {
+            // The lockout: stored by the phase's commit, then refused. It is not
+            // a code sent, so the day's count does not move.
             attempt.setLockedUntil(now.plus(LOCKOUT_DURATION));
             retryRepository.save(attempt);
-            throw new OtpRateLimitException(
-                    "Too many OTP requests. Try again in " + LOCKOUT_DURATION.toMinutes() + " minute(s).");
+            return QuotaCheck.refused(tooManyRequests(LOCKOUT_DURATION.toMinutes()));
         }
+        // Counted: one more code today, and the first starts the day.
+        if (newDay) {
+            attempt.setDailyWindowStartsAt(now);
+        }
+        attempt.setDailySendCount(sentToday + 1);
         retryRepository.save(attempt);
-        return attempt;
+        return QuotaCheck.counted(attempt);
     }
 
     private void replaceOtp(String phoneNumber, Instant now, String codeHash) {
@@ -497,22 +637,28 @@ public class OtpService {
         }
     }
 
-    /** The counter fields of an {@link OtpRetryAttempt} row. */
-    private record RetrySnapshot(int attemptCount, Instant windowStartsAt, Instant lockedUntil) {
+    /** The counter fields of an {@link OtpRetryAttempt} row: the 10-minute quota's and the day's (V61). */
+    private record RetrySnapshot(int attemptCount, Instant windowStartsAt, Instant lockedUntil,
+                                 int dailySendCount, Instant dailyWindowStartsAt) {
         static RetrySnapshot of(OtpRetryAttempt attempt) {
-            return new RetrySnapshot(attempt.getAttemptCount(), attempt.getWindowStartsAt(), attempt.getLockedUntil());
+            return new RetrySnapshot(attempt.getAttemptCount(), attempt.getWindowStartsAt(), attempt.getLockedUntil(),
+                    attempt.getDailySendCount(), attempt.getDailyWindowStartsAt());
         }
 
         boolean matches(OtpRetryAttempt attempt) {
             return attempt.getAttemptCount() == attemptCount
                     && java.util.Objects.equals(attempt.getWindowStartsAt(), windowStartsAt)
-                    && java.util.Objects.equals(attempt.getLockedUntil(), lockedUntil);
+                    && java.util.Objects.equals(attempt.getLockedUntil(), lockedUntil)
+                    && attempt.getDailySendCount() == dailySendCount
+                    && java.util.Objects.equals(attempt.getDailyWindowStartsAt(), dailyWindowStartsAt);
         }
 
         void applyTo(OtpRetryAttempt attempt) {
             attempt.setAttemptCount(attemptCount);
             attempt.setWindowStartsAt(windowStartsAt);
             attempt.setLockedUntil(lockedUntil);
+            attempt.setDailySendCount(dailySendCount);
+            attempt.setDailyWindowStartsAt(dailyWindowStartsAt);
         }
     }
 
@@ -547,7 +693,10 @@ public class OtpService {
      * back.
      */
     private void issueAndDeliver(String key, Consumer<String> deliver) {
-        Issued issued = TransactionPhases.inTransaction(tx, () -> issue(key));
+        IssueOutcome outcome = TransactionPhases.inTransaction(tx, () -> issue(key));
+        // After the commit, so a refusal that started the 30-minute lockout leaves it stored.
+        throwIfRefused(outcome.refusal());
+        Issued issued = outcome.issued();
         try {
             deliver.accept(issued.code());
         } catch (RuntimeException deliveryFailure) {
@@ -563,8 +712,19 @@ public class OtpService {
         }
     }
 
-    /** Phase 1, in its own transaction: count the request and replace the code. */
-    private Issued issue(String key) {
+    /** Phase 1's answer: the code issued, or the quota's refusal, thrown only once the phase has committed. */
+    private record IssueOutcome(Issued issued, String refusal) {
+    }
+
+    /**
+     * Phase 1, in its own transaction: count the request and replace the code,
+     * under the key's lock. A refusal issues nothing and is returned, so the
+     * phase commits what it wrote (see {@link QuotaCheck}).
+     */
+    private IssueOutcome issue(String key) {
+        // First: the counter is read below, and must be the one the previous
+        // holder of the lock committed.
+        lockKey(key);
         // Microseconds: what Postgres stores. The revert recognises "the counter
         // this send wrote" by comparing values, and a nanosecond Instant would
         // never equal the one read back.
@@ -572,20 +732,25 @@ public class OtpService {
         // Snapshot BEFORE the quota check mutates the (same, managed) retry row.
         RetrySnapshot previousRetry = retryRepository.findByPhoneNumber(key).map(RetrySnapshot::of).orElse(null);
         OtpSnapshot previousOtp = otpRepository.findByPhoneNumber(key).map(OtpSnapshot::of).orElse(null);
-        OtpRetryAttempt written = enforceRetryQuota(key, now);
+        QuotaCheck check = enforceRetryQuota(key, now);
+        if (check.refusal() != null) return new IssueOutcome(null, check.refusal());
         String code = generateCode();
         String codeHash = otpHasher.hash(code);
         replaceOtp(key, now, codeHash);
-        return new Issued(key, code, codeHash, previousOtp, previousRetry, RetrySnapshot.of(written));
+        return new IssueOutcome(
+                new Issued(key, code, codeHash, previousOtp, previousRetry, RetrySnapshot.of(check.row())), null);
     }
 
     /**
-     * The compensation, in its own transaction. Each half only undoes what THIS
-     * send wrote: if a newer request replaced the code, or moved the counter,
-     * since — or the code was already used — that newer state stands.
+     * The compensation, in its own transaction, under the key's lock. Each
+     * half only undoes what THIS send wrote: if a newer request replaced the
+     * code, or moved the counter, since — or the code was already used — that
+     * newer state stands. The day's count is put back with the rest, so a code
+     * that never left costs none of the day's allowance.
      */
     private void revert(Issued issued) {
         String key = issued.key();
+        lockKey(key);
         otpRepository.findByPhoneNumber(key)
                 .filter(current -> issued.codeHash().equals(current.getCode()))
                 .ifPresent(ours -> {
