@@ -947,4 +947,12 @@ class GatewayRouteTableTest {
                 .as("ordinary authenticated routes stay on the default Redis limiter")
                 .isFalse();
     }
+
+    // TIC-183: a registering caller has no token, and any made-up bearer used
+    // to buy a fresh bucket, so sign-ups were unlimited.
+    @org.junit.jupiter.api.Test
+    void register_isKeyedByTheCallersAddress() {
+        assertThat(limiterArgsContain("auth-register-route", "preAuthIpKeyResolver")).isTrue();
+        assertThat(limiterArgsContain("auth-register-route", "gatewayKeyResolver")).isFalse();
+    }
 }

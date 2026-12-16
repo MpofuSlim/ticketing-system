@@ -17,9 +17,10 @@ import java.time.Duration;
 
 /**
  * Resolves the bucket key the gateway's RequestRateLimiter charges against.
- * Authenticated requests are keyed by their bearer token (so a logged-in
- * user's quota stays consistent across IP changes); everyone else is keyed
- * by client IP. Falls back to a single shared "anonymous" bucket if neither
+ * A request carrying a well-formed JWT is keyed by the token's SHA-256 (so a
+ * logged-in user's quota stays consistent across IP changes, and no token is
+ * ever stored in Redis); everyone else, including a malformed bearer, is keyed
+ * by client IP (TIC-183). Falls back to a single shared "anonymous" bucket if neither
  * is available, which is a deliberately tight quota.
  *
  * <p>Every IP key comes from {@link #gatewayRemoteAddressResolver}, which reads
@@ -59,12 +60,53 @@ public class RateLimiterConfig {
             String authHeader = exchange.getRequest()
                     .getHeaders()
                     .getFirst(HttpHeaders.AUTHORIZATION);
-            if (authHeader != null && authHeader.startsWith("Bearer ")) {
-                // The token itself is the key; identical tokens => one bucket.
-                return Mono.just("token:" + authHeader.substring(7));
+            String token = wellFormedBearer(authHeader);
+            if (token != null) {
+                // One bucket per token, named by its hash (TIC-183).
+                return Mono.just("token:" + sha256Hex(token));
             }
             return ipKey(gatewayRemoteAddressResolver, exchange, "anonymous");
         };
+    }
+
+    /** A JWT is three base64url segments joined by dots, and nothing else. */
+    private static final java.util.regex.Pattern JWT_SHAPE =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+");
+
+    /** Longer than any token the fleet mints; a longer value is no token of ours. */
+    static final int MAX_TOKEN_CHARS = 4096;
+
+    /**
+     * The bearer token when the header carries a well-formed JWT of a sane
+     * length, else null (TIC-183). The gateway verifies no token, and the key
+     * used to be the raw header: any made-up value bought a fresh bucket, and
+     * each request stored up to 8 KB of caller-chosen text as two Redis key
+     * names (enough requests filled the cell's Redis, and live tokens sat in
+     * Redis and its AOF in the clear). A value that is not JWT-shaped now falls
+     * to the caller's address; that includes a real token with characters
+     * appended (jjwt still verifies some of those, so they would otherwise each
+     * get a bucket of their own).
+     */
+    static String wellFormedBearer(String authHeader) {
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            return null;
+        }
+        String token = authHeader.substring(7);
+        if (token.isEmpty() || token.length() > MAX_TOKEN_CHARS || !JWT_SHAPE.matcher(token).matches()) {
+            return null;
+        }
+        return token;
+    }
+
+    /** SHA-256 in hex: a fixed-size key name that never carries the token itself. */
+    static String sha256Hex(String value) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is always available", e);
+        }
     }
 
     /**

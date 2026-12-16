@@ -390,6 +390,32 @@ remote address itself, and never keys on a full IPv6 address.
   user-service uses `ClientAddress.rateLimitKey`. `PosTokenController` keeps its
   own strict reading (a missing or conflicting header is a null address).
 
+## The default limiter key is a token's hash, or the caller's address (TIC-183)
+
+**`gatewayKeyResolver` keys a request on `token:<SHA-256 of the token>` only
+when `Authorization` carries a well-formed JWT (three base64url segments, at
+most 4096 characters, `RateLimiterConfig.wellFormedBearer`); anything else,
+malformed bearers included, is keyed by the caller's address like an anonymous
+request.** Found in the bot-attack review, 2026-12-16: the key was the raw
+header, which the gateway never verifies, so any made-up value was a fresh
+bucket, and each request stored up to 8 KB of caller-chosen text as two Redis
+key names (a few thousand requests a second filled the cell's Redis), with
+every live token sitting in Redis and its AOF in the clear. A real token with
+`=` or `~` appended still verifies in jjwt, so the shape check also stops one
+token buying a bucket per suffix.
+
+- **`auth-register-route` is keyed by address** (`preAuthIpKeyResolver`): a
+  registering caller has no token, so sign-ups were unlimited, each a 16 MB
+  password hash and a reserved phone and email.
+- **Residual, stated:** a made-up but JWT-shaped value still gets a bucket of
+  its own (a 70-byte key now). Every backend that verifies tokens (booking,
+  event, seat, payment, user outside `/auth`) answers it 401 before any work,
+  so it buys only 401s. A route whose backend reads no token must be keyed by
+  address, never left on the default resolver.
+- Never put a request value into a Redis key name as sent: hash or bound it.
+- Pinned by `ClientIpResolverTest` (`aWellFormedToken_*`,
+  `aMalformedOrHugeBearer_*`) and `GatewayRouteTableTest.register_isKeyedByTheCallersAddress`.
+
 ## Internal endpoints — three files must agree
 
 **An internal-only endpoint (e.g. `/events/*/availability/consume`,
