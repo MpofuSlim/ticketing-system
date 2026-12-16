@@ -170,6 +170,26 @@ public class AuthService implements ApplicationEventPublisherAware {
         if (securityMetrics != null) op.accept(securityMetrics);
     }
 
+    /**
+     * Per-(account, address) password strikes (TIC-186). Spring always injects
+     * {@link JdbcLoginLockoutStore}; a service built with {@code new} in a plain
+     * unit test gets its own in-memory store, the way {@link #sec} tolerates a
+     * missing SecurityMetrics.
+     */
+    private LoginLockoutStore loginLockoutStore;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setLoginLockoutStore(LoginLockoutStore loginLockoutStore) {
+        this.loginLockoutStore = loginLockoutStore;
+    }
+
+    private LoginLockoutStore loginLockouts() {
+        if (loginLockoutStore == null) {
+            loginLockoutStore = new InMemoryLoginLockoutStore();
+        }
+        return loginLockoutStore;
+    }
+
     @Override
     public void setApplicationEventPublisher(ApplicationEventPublisher applicationEventPublisher) {
         this.eventPublisher = applicationEventPublisher;
@@ -243,7 +263,7 @@ public class AuthService implements ApplicationEventPublisherAware {
 
     /**
      * Raised by {@link #login} when the resolved account has an active
-     * lockout (see {@link User#getLockedUntil()}). Carries the deadline
+     * lockout for this address (see {@link LoginLockoutStore}). Carries the deadline
      * the FE renders as a countdown; the controller maps this to a
      * 423 LOCKED response and surfaces {@code lockedUntil} in the body.
      */
@@ -621,32 +641,38 @@ public class AuthService implements ApplicationEventPublisherAware {
         }
 
         Instant now = Instant.now();
+        // TIC-186 (owner decision, 2026-12-16): strikes and the lock belong to
+        // this (account, client address) pair, never to the account as a whole.
+        // An account-wide lock let anyone who knew a sign-in email keep its owner
+        // out by typing junk passwords. The owner is still emailed at each lock.
+        String addressKey = LoginLockoutStore.normalise(auditContext == null ? null : auditContext.addressKey());
+        LoginLockoutStore.State lockout = loginLockouts().find(user.getId(), addressKey).orElse(null);
+        // A lock written to the account before V59 still holds until it lapses
+        // (at most the lock duration after the deploy); nothing writes it now.
+        if (lockout == null && user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
+            lockout = new LoginLockoutStore.State(user.getFailedLoginAttempts(), user.getLockedUntil());
+        }
 
-        // Active lockout — short-circuit BEFORE the password check so
-        // an attacker who happens to guess the right password during a
-        // lockout window still can't sneak in. Stale rate-limit /
-        // brute-force counters aren't reset here.
-        if (user.getLockedUntil() != null && user.getLockedUntil().isAfter(now)) {
-            log.warn("Login rejected — account locked userId={} lockedUntil={}",
-                    user.getId(), user.getLockedUntil());
+        // Active lockout — short-circuit BEFORE the password check so an
+        // attacker who guesses the right password during the lock still can't
+        // sneak in from this address.
+        if (lockout != null && lockout.lockedAt(now)) {
+            log.warn("Login rejected — locked for this address userId={} lockedUntil={}",
+                    user.getId(), lockout.lockedUntil());
             auditService.recordFailure(
                     AuditEventType.AUTH_LOGIN_REJECTED_LOCKED,
                     null, AuditService.ACTOR_TYPE_ANONYMOUS,
                     String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
                     "account_locked",
-                    java.util.Map.of("lockedUntil", user.getLockedUntil().toString()),
+                    java.util.Map.of("lockedUntil", lockout.lockedUntil().toString()),
                     auditContext);
             sec(m -> m.loginFailure("account_locked"));
-            throw new AccountLockedException(user.getLockedUntil());
+            throw new AccountLockedException(lockout.lockedUntil());
         }
-        // Lockout served — auto-reset so the user gets a fresh window
-        // on this attempt. The reset lands in the DB as part of the
-        // success or failure write below, not a separate round-trip.
-        if (user.getLockedUntil() != null) {
-            user.setFailedLoginAttempts(0);
-            user.setLockedUntil(null);
-            // A09: record the auto-unlock so the lockout lifecycle is complete in
-            // the audit trail (pairs with AUTH_ACCOUNT_LOCKED).
+        // Lockout served — the strike below (or the success) starts a fresh
+        // count for this address. A09: record the auto-unlock so the lockout
+        // lifecycle is complete in the audit trail (pairs with AUTH_ACCOUNT_LOCKED).
+        if (lockout != null && lockout.lockElapsedAt(now)) {
             auditService.recordSuccess(
                     AuditEventType.AUTH_ACCOUNT_UNLOCKED,
                     null, AuditService.ACTOR_TYPE_SYSTEM,
@@ -657,23 +683,19 @@ public class AuthService implements ApplicationEventPublisherAware {
         }
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPassword())) {
-            int attempts = user.getFailedLoginAttempts() + 1;
-            user.setFailedLoginAttempts(attempts);
-            boolean justLocked = false;
-            Instant lockedUntil = null;
-            if (attempts >= maxFailedLoginAttempts) {
-                lockedUntil = now.plus(Duration.ofMinutes(lockoutDurationMinutes));
-                user.setLockedUntil(lockedUntil);
-                justLocked = true;
-                log.warn("Account locked userId={} attempts={} until={}",
-                        user.getId(), attempts, lockedUntil);
+            // One atomic statement: two wrong passwords at once can never both
+            // read 6 and both write 7 (TIC-186). justLocked is true exactly once.
+            LoginLockoutStore.Strike strike = loginLockouts().strike(user.getId(), addressKey, now,
+                    maxFailedLoginAttempts, Duration.ofMinutes(lockoutDurationMinutes));
+            int attempts = strike.attempts();
+            boolean justLocked = strike.justLocked();
+            if (justLocked) {
+                log.warn("Account locked for one address userId={} attempts={} until={}",
+                        user.getId(), attempts, strike.lockedUntil());
+                publishAccountLocked(user, strike.lockedUntil());
             } else {
                 log.info("Failed login attempt userId={} attempts={} threshold={}",
                         user.getId(), attempts, maxFailedLoginAttempts);
-            }
-            userRepository.save(user);
-            if (justLocked) {
-                publishAccountLocked(user, lockedUntil);
             }
 
             auditService.recordFailure(
@@ -685,16 +707,16 @@ public class AuthService implements ApplicationEventPublisherAware {
                     auditContext);
             if (justLocked) {
                 // Separate event so dashboards can alert specifically on
-                // "this row just crossed the threshold" without scanning
-                // every failure for the metadata.attempts == threshold case.
+                // "this pair just crossed the threshold".
                 auditService.recordSuccess(
                         AuditEventType.AUTH_ACCOUNT_LOCKED,
                         null, AuditService.ACTOR_TYPE_SYSTEM,
                         String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
                         java.util.Map.of(
                                 "attempts", attempts,
-                                "lockedUntil", user.getLockedUntil().toString(),
-                                "durationMinutes", lockoutDurationMinutes),
+                                "lockedUntil", strike.lockedUntil().toString(),
+                                "durationMinutes", lockoutDurationMinutes,
+                                "scope", "address"),
                         auditContext);
             }
             sec(m -> m.loginFailure("wrong_password"));
@@ -703,9 +725,9 @@ public class AuthService implements ApplicationEventPublisherAware {
             }
             // Same response shape as wrong-pw on a nonexistent account so
             // the lockout-triggering attempt doesn't become an oracle for
-            // "this identifier exists". Subsequent attempts will hit the
-            // 423 branch above. The @Transactional noRollbackFor on this
-            // method keeps the save above committed despite the throw.
+            // "this identifier exists". Later attempts from this address hit
+            // the 423 branch above. The @Transactional noRollbackFor on this
+            // method keeps the strike committed despite the throw.
             throw new InvalidCredentialsException();
         }
         if (!user.isActive()) {
@@ -747,8 +769,11 @@ public class AuthService implements ApplicationEventPublisherAware {
             refuseInactiveLogin(user, auditContext);
         }
         long newVersion = user.getTokenVersion();
-        user.setFailedLoginAttempts(0);
-        user.setLockedUntil(null);
+        // A correct password clears this address's strikes only: an attacker's
+        // other addresses stay counted (TIC-186).
+        if (lockout != null) {
+            loginLockouts().clear(user.getId(), addressKey);
+        }
         userRepository.save(user);
         int revokedFamilies = refreshTokenRepository.revokeAllForUser(user.getId(), Instant.now());
         log.info("Login bumped tokenVersion userId={} newVersion={} revokedRefreshTokens={}",
@@ -860,26 +885,20 @@ public class AuthService implements ApplicationEventPublisherAware {
         // a fresh mfaToken can't reopen the window.
         if (!mfaService.verifyForLogin(user, code)) {
             Instant now = Instant.now();
-            int attempts = user.getMfaFailedAttempts() + 1;
-            user.setMfaFailedAttempts(attempts);
-            boolean justLocked = false;
-            Instant lockedUntil = null;
-            if (attempts >= maxFailedLoginAttempts) {
-                lockedUntil = now.plus(Duration.ofMinutes(lockoutDurationMinutes));
-                user.setMfaLockedUntil(lockedUntil);
-                // Reset the counter under the lock so the post-lockout window
-                // starts clean (mirrors the elapsed-window reset above).
-                user.setMfaFailedAttempts(0);
-                justLocked = true;
+            // One atomic statement (TIC-186), per account: concurrent wrong codes
+            // can never both read the same count.
+            LoginLockoutStore.Strike strike = loginLockouts().strike(user.getId(), LoginLockoutStore.MFA_STEP,
+                    now, maxFailedLoginAttempts, Duration.ofMinutes(lockoutDurationMinutes));
+            int attempts = strike.attempts();
+            boolean justLocked = strike.justLocked();
+            Instant lockedUntil = strike.lockedUntil();
+            if (justLocked) {
                 log.warn("MFA step locked userId={} attempts={} until={}",
                         user.getId(), attempts, lockedUntil);
+                publishAccountLocked(user, lockedUntil);
             } else {
                 log.info("Failed MFA attempt userId={} attempts={} threshold={}",
                         user.getId(), attempts, maxFailedLoginAttempts);
-            }
-            userRepository.save(user);
-            if (justLocked) {
-                publishAccountLocked(user, lockedUntil);
             }
             auditService.recordFailure(
                     AuditEventType.AUTH_LOGIN_FAILURE,
@@ -988,22 +1007,26 @@ public class AuthService implements ApplicationEventPublisherAware {
      */
     private void refuseWhileMfaLocked(User user, AuditContext auditContext) {
         Instant now = Instant.now();
-        if (user.getMfaLockedUntil() != null && user.getMfaLockedUntil().isAfter(now)) {
+        Instant lockedUntil = loginLockouts().find(user.getId(), LoginLockoutStore.MFA_STEP)
+                .filter(state -> state.lockedAt(now))
+                .map(LoginLockoutStore.State::lockedUntil)
+                .orElse(null);
+        // A pre-V59 lock on the account still holds until it lapses.
+        if (lockedUntil == null && user.getMfaLockedUntil() != null && user.getMfaLockedUntil().isAfter(now)) {
+            lockedUntil = user.getMfaLockedUntil();
+        }
+        if (lockedUntil != null) {
             auditService.recordFailure(
                     AuditEventType.AUTH_LOGIN_REJECTED_LOCKED,
                     String.valueOf(user.getId()), AuditService.ACTOR_TYPE_USER,
                     String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
                     "mfa_locked",
-                    java.util.Map.of("mfaLockedUntil", user.getMfaLockedUntil().toString(), "step", "mfa"),
+                    java.util.Map.of("mfaLockedUntil", lockedUntil.toString(), "step", "mfa"),
                     auditContext);
             sec(m -> m.loginFailure("mfa_locked"));
-            throw new AccountLockedException(user.getMfaLockedUntil());
+            throw new AccountLockedException(lockedUntil);
         }
-        // Lockout window elapsed — clear it so this attempt starts a fresh count.
-        if (user.getMfaLockedUntil() != null) {
-            user.setMfaFailedAttempts(0);
-            user.setMfaLockedUntil(null);
-        }
+        // An elapsed lock needs nothing here: the next strike restarts the count.
     }
 
     /**
@@ -1028,11 +1051,7 @@ public class AuthService implements ApplicationEventPublisherAware {
                                             AuditContext auditContext) {
         // Clear any accumulated MFA strikes / lockout so a later genuine typo
         // run starts fresh.
-        if (user.getMfaFailedAttempts() != 0 || user.getMfaLockedUntil() != null) {
-            user.setMfaFailedAttempts(0);
-            user.setMfaLockedUntil(null);
-            userRepository.save(user);
-        }
+        loginLockouts().clear(user.getId(), LoginLockoutStore.MFA_STEP);
         auditService.recordSuccess(
                 AuditEventType.AUTH_LOGIN_SUCCESS,
                 String.valueOf(user.getId()), AuditService.ACTOR_TYPE_USER,

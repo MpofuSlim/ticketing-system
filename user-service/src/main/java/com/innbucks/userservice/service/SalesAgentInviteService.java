@@ -96,6 +96,23 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class SalesAgentInviteService {
 
+    /**
+     * Per-(account, address) sign-in strikes (TIC-186, V59). A reset here clears
+     * every address. Optional so a plain unit test can build this class with {@code new}.
+     */
+    private LoginLockoutStore loginLockoutStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLoginLockoutStore(LoginLockoutStore loginLockoutStore) {
+        this.loginLockoutStore = loginLockoutStore;
+    }
+
+    private void clearLoginLockouts(Long userId) {
+        if (loginLockoutStore != null && userId != null) {
+            loginLockoutStore.clearAll(userId);
+        }
+    }
+
     public static final String NEXT_SIGN_IN = "SIGN_IN";
     public static final String CREATED_MESSAGE = "Portal invite sent";
     public static final String INSPECT_MESSAGE = "Invite is valid";
@@ -410,6 +427,7 @@ public class SalesAgentInviteService {
         // They proved the phone and the mailbox: clear a password lockout, as a reset does.
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
+        clearLoginLockouts(user.getId());
         Set<String> added = new LinkedHashSet<>();
         if (!user.hasRole(User.Role.CUSTOMER)) added.add(User.Role.CUSTOMER.name());
         if (!user.hasRole(User.Role.SALES_AGENT)) added.add(User.Role.SALES_AGENT.name());

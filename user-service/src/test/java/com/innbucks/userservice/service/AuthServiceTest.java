@@ -53,7 +53,26 @@ class AuthServiceTest {
         // one wired to a mock publisher.
         org.springframework.test.util.ReflectionTestUtils.setField(
                 svc, "tokenVersionBumper", new InMemoryTokenVersionBumper(null));
+        // TIC-186: strikes and locks live per (account, address) in this store.
+        svc.setLoginLockoutStore(new InMemoryLoginLockoutStore());
         return svc;
+    }
+
+    private static InMemoryLoginLockoutStore lockouts(AuthService svc) {
+        return (InMemoryLoginLockoutStore) org.springframework.test.util.ReflectionTestUtils
+                .getField(svc, "loginLockoutStore");
+    }
+
+    /** Seeds alice's (id 101) strikes for the no-address key {@link AuditContext#none()} counts under. */
+    private static AuthService seeded(AuthService svc, int attempts, java.time.Instant lockedUntil) {
+        if (attempts > 0 || lockedUntil != null) {
+            lockouts(svc).put(101L, null, new LoginLockoutStore.State(attempts, lockedUntil));
+        }
+        return svc;
+    }
+
+    private static LoginLockoutStore.State aliceState(AuthService svc) {
+        return lockouts(svc).find(101L, null).orElse(null);
     }
 
     private AuthService newService(UserRepository userRepo,
@@ -494,7 +513,7 @@ class AuthServiceTest {
         // Active + approved account (i.e. a normal loggable user) so the flow
         // reaches the password check — an unapproved account would short-circuit
         // to the pending-approval branch instead.
-        User user = User.builder().email("u@example.com").password("hashed")
+        User user = User.builder().id(1L).email("u@example.com").password("hashed")
                 .roles(User.roleNames(User.Role.CUSTOMER)).active(true).approved(true).build();
         when(userRepo.findByEmail("u@example.com")).thenReturn(Optional.of(user));
         when(encoder.matches(any(), any())).thenReturn(false);
@@ -516,7 +535,7 @@ class AuthServiceTest {
         // (active=false). Distinct from a never-approved pending account: this
         // one has a real password and must fall through to the not-active check
         // after the password matches, NOT the pending-approval branch.
-        User user = User.builder().email("u@example.com").password("hashed")
+        User user = User.builder().id(1L).email("u@example.com").password("hashed")
                 .roles(User.roleNames(User.Role.MERCHANT_ADMIN))
                 .active(false).approved(true).build();
         when(userRepo.findByEmail("u@example.com")).thenReturn(Optional.of(user));
@@ -731,6 +750,7 @@ class AuthServiceTest {
         verifyNoInteractions(jwt);
     }
 
+    /** Alice (id 101). Her strikes, if any, are seeded into the service's store with {@link #seeded}. */
     private User aliceWithAttempts(int attempts, java.time.Instant lockedUntil) {
         return User.builder()
                 .id(101L)
@@ -738,8 +758,6 @@ class AuthServiceTest {
                 .password("hashed")
                 .roles(User.roleNames(User.Role.CUSTOMER))
                 .active(true)
-                .failedLoginAttempts(attempts)
-                .lockedUntil(lockedUntil)
                 .build();
     }
 
@@ -760,8 +778,8 @@ class AuthServiceTest {
         when(userRepo.findByEmail("alice@example.com")).thenReturn(Optional.of(user));
         when(encoder.matches("wrong", "hashed")).thenReturn(false);
 
-        AuthService svc = newService(userRepo, mock(TenantProfileRepository.class),
-                encoder, mock(JwtUtil.class));
+        AuthService svc = seeded(newService(userRepo, mock(TenantProfileRepository.class),
+                encoder, mock(JwtUtil.class)), 5, null);
         RuntimeException ex = assertThrows(RuntimeException.class,
                 () -> svc.login(loginReq("wrong"), null, com.innbucks.userservice.service.AuditContext.none()));
 
@@ -769,10 +787,9 @@ class AuthServiceTest {
         assertEquals("Invalid credentials", ex.getMessage());
         assertFalse(ex instanceof AuthService.AccountLockedException,
                 "Below-threshold failures must NOT throw the 423-mapped AccountLockedException");
-        assertEquals(6, user.getFailedLoginAttempts());
-        assertNull(user.getLockedUntil(),
+        assertEquals(6, aliceState(svc).failedAttempts());
+        assertNull(aliceState(svc).lockedUntil(),
                 "lockedUntil must stay null while attempts < threshold");
-        verify(userRepo).save(user);
     }
 
     @Test
@@ -789,8 +806,8 @@ class AuthServiceTest {
         when(userRepo.findByEmail("alice@example.com")).thenReturn(Optional.of(user));
         when(encoder.matches(any(), any())).thenReturn(false);
 
-        AuthService svc = newService(userRepo, mock(TenantProfileRepository.class),
-                encoder, mock(JwtUtil.class));
+        AuthService svc = seeded(newService(userRepo, mock(TenantProfileRepository.class),
+                encoder, mock(JwtUtil.class)), 6, null);
         RuntimeException ex = assertThrows(RuntimeException.class,
                 () -> svc.login(loginReq("wrong"), null, com.innbucks.userservice.service.AuditContext.none()));
 
@@ -800,12 +817,13 @@ class AuthServiceTest {
                         "an oracle for identifier enumeration.");
         assertFalse(ex instanceof AuthService.AccountLockedException);
 
-        assertEquals(7, user.getFailedLoginAttempts());
-        assertNotNull(user.getLockedUntil(),
+        assertEquals(7, aliceState(svc).failedAttempts());
+        assertNotNull(aliceState(svc).lockedUntil(),
                 "lockedUntil must be stamped on the threshold-crossing attempt");
-        assertTrue(user.getLockedUntil().isAfter(java.time.Instant.now()),
+        assertTrue(aliceState(svc).lockedUntil().isAfter(java.time.Instant.now()),
                 "lockedUntil must be in the future");
-        verify(userRepo).save(user);
+        // TIC-186: the account row itself carries no lock any more.
+        assertNull(user.getLockedUntil());
     }
 
     @Test
@@ -820,8 +838,8 @@ class AuthServiceTest {
         when(userRepo.findByEmail("alice@example.com")).thenReturn(Optional.of(user));
         when(encoder.matches(any(), any())).thenReturn(true);  // would have passed!
 
-        AuthService svc = newService(userRepo, mock(TenantProfileRepository.class),
-                encoder, mock(JwtUtil.class));
+        AuthService svc = seeded(newService(userRepo, mock(TenantProfileRepository.class),
+                encoder, mock(JwtUtil.class)), 7, lockedUntil);
         AuthService.AccountLockedException ex = assertThrows(
                 AuthService.AccountLockedException.class,
                 () -> svc.login(loginReq("right"), null, com.innbucks.userservice.service.AuditContext.none()));
@@ -832,8 +850,8 @@ class AuthServiceTest {
         verify(encoder, never()).matches(any(), any());
         // No state mutation — counter / lockout stay as-is.
         verify(userRepo, never()).save(any());
-        assertEquals(7, user.getFailedLoginAttempts());
-        assertEquals(lockedUntil, user.getLockedUntil());
+        assertEquals(7, aliceState(svc).failedAttempts());
+        assertEquals(lockedUntil, aliceState(svc).lockedUntil());
     }
 
     @Test
@@ -848,13 +866,14 @@ class AuthServiceTest {
         User user = aliceWithAttempts(7, lockedUntil);
         when(userRepo.findByEmail("alice@example.com")).thenReturn(Optional.of(user));
 
-        AuthService svc = newService(userRepo, mock(TenantProfileRepository.class),
-                encoder, mock(JwtUtil.class));
+        AuthService svc = seeded(newService(userRepo, mock(TenantProfileRepository.class),
+                encoder, mock(JwtUtil.class)), 7, lockedUntil);
         assertThrows(AuthService.AccountLockedException.class,
                 () -> svc.login(loginReq("wrong-again"), null, com.innbucks.userservice.service.AuditContext.none()));
         verify(encoder, never()).matches(any(), any());
         verify(userRepo, never()).save(any());
-        assertEquals(lockedUntil, user.getLockedUntil());
+        assertEquals(7, aliceState(svc).failedAttempts());
+        assertEquals(lockedUntil, aliceState(svc).lockedUntil());
     }
 
     @Test
@@ -871,16 +890,16 @@ class AuthServiceTest {
         when(userRepo.findByEmail("alice@example.com")).thenReturn(Optional.of(user));
         when(encoder.matches(any(), any())).thenReturn(false);
 
-        AuthService svc = newService(userRepo, mock(TenantProfileRepository.class),
-                encoder, mock(JwtUtil.class));
+        AuthService svc = seeded(newService(userRepo, mock(TenantProfileRepository.class),
+                encoder, mock(JwtUtil.class)), 7, pastLockout);
         RuntimeException ex = assertThrows(RuntimeException.class,
                 () -> svc.login(loginReq("wrong"), null, com.innbucks.userservice.service.AuditContext.none()));
 
         assertEquals("Invalid credentials", ex.getMessage());
-        assertEquals(1, user.getFailedLoginAttempts(),
+        assertEquals(1, aliceState(svc).failedAttempts(),
                 "Expired lockout must reset the counter — a single typo after waiting it out " +
                         "should NOT re-lock immediately");
-        assertNull(user.getLockedUntil(),
+        assertNull(aliceState(svc).lockedUntil(),
                 "Auto-reset must clear the stale lockedUntil even on a failed attempt");
     }
 
@@ -901,12 +920,12 @@ class AuthServiceTest {
         when(jwt.generateToken(any(), any(), any(), any(), anyInt(), anyBoolean(), any(), any(), any(),
                 any(), any(), any(), anyLong(), isNull(), any(), any(), anyBoolean(), any(), any(), anyBoolean())).thenReturn("tok");
 
-        AuthResponseDTO resp = newService(userRepo, mock(TenantProfileRepository.class),
-                customerRepo, encoder, jwt).login(loginReq("right"), null, com.innbucks.userservice.service.AuditContext.none());
+        AuthService svc = seeded(newService(userRepo, mock(TenantProfileRepository.class),
+                customerRepo, encoder, jwt), 7, pastLockout);
+        AuthResponseDTO resp = svc.login(loginReq("right"), null, com.innbucks.userservice.service.AuditContext.none());
 
         assertEquals("tok", resp.getToken());
-        assertEquals(0, user.getFailedLoginAttempts(), "successful login must reset the strike counter");
-        assertNull(user.getLockedUntil(), "successful login must clear any prior lockout");
+        assertNull(aliceState(svc), "successful login must clear this address's strikes and lock");
     }
 
     @Test
@@ -931,6 +950,7 @@ class AuthServiceTest {
                 mock(RefreshTokenService.class),
                 mock(RefreshTokenRepository.class),
                 audit));
+        seeded(svc, 6, null);
 
         assertThrows(AuthService.InvalidCredentialsException.class,
                 () -> svc.login(loginReq("wrong"), null, AuditContext.none()));
@@ -946,6 +966,42 @@ class AuthServiceTest {
                 isNull(), eq(AuditService.ACTOR_TYPE_SYSTEM),
                 eq("101"), eq(AuditService.TARGET_TYPE_USER),
                 any(), any());
+    }
+
+    @Test
+    void login_aLockFromOneAddress_neverLocksTheOwnerOutFromAnother() {
+        // TIC-186 (owner decision, 2026-12-16): seven wrong passwords from an
+        // attacker's address lock that address only. The owner, signing in from
+        // their own address with the right password, gets in.
+        UserRepository userRepo = mock(UserRepository.class);
+        CustomerProfileRepository customerRepo = mock(CustomerProfileRepository.class);
+        PasswordEncoder encoder = mock(PasswordEncoder.class);
+        JwtUtil jwt = mock(JwtUtil.class);
+        User user = aliceWithAttempts(0, null);
+        when(userRepo.findByEmail("alice@example.com")).thenReturn(Optional.of(user));
+        when(customerRepo.findByUserId(101L)).thenReturn(Optional.of(
+                CustomerProfile.builder().user(user).registrationTier(2).verified(true).build()));
+        when(encoder.matches("wrong", "hashed")).thenReturn(false);
+        when(encoder.matches("right", "hashed")).thenReturn(true);
+        when(jwt.generateToken(any(), any(), any(), any(), anyInt(), anyBoolean(), any(), any(), any(),
+                any(), any(), any(), anyLong(), isNull(), any(), any(), anyBoolean(), any(), any(), anyBoolean())).thenReturn("tok");
+        AuthService svc = newService(userRepo, mock(TenantProfileRepository.class), customerRepo, encoder, jwt);
+        AuditContext attacker = new AuditContext("203.0.113.7", "bot", "ip:203.0.113.7");
+        AuditContext owner = new AuditContext("198.51.100.4", "app", "ip:198.51.100.4");
+
+        for (int i = 0; i < LOCKOUT_THRESHOLD; i++) {
+            assertThrows(AuthService.InvalidCredentialsException.class,
+                    () -> svc.login(loginReq("wrong"), null, attacker));
+        }
+        assertThrows(AuthService.AccountLockedException.class,
+                () -> svc.login(loginReq("right"), null, attacker),
+                "the attacker's address stays locked, even with the right password");
+
+        AuthResponseDTO resp = svc.login(loginReq("right"), null, owner);
+        assertEquals("tok", resp.getToken(), "the owner's own address is not locked");
+        assertTrue(lockouts(svc).find(101L, "ip:203.0.113.7").orElseThrow().lockedAt(java.time.Instant.now()),
+                "the owner's success leaves the attacker's address locked");
+        assertNull(user.getLockedUntil(), "nothing is stamped on the account itself");
     }
 
     @Test
@@ -967,6 +1023,7 @@ class AuthServiceTest {
                 mock(RefreshTokenService.class),
                 mock(RefreshTokenRepository.class),
                 audit));
+        seeded(svc, 7, lockedUntil);
 
         assertThrows(AuthService.AccountLockedException.class,
                 () -> svc.login(loginReq("anything"), null, AuditContext.none()));
@@ -1034,11 +1091,11 @@ class AuthServiceTest {
         when(jwt.generateToken(any(), any(), any(), any(), anyInt(), anyBoolean(), any(), any(), any(),
                 any(), any(), any(), anyLong(), isNull(), any(), any(), anyBoolean(), any(), any(), anyBoolean())).thenReturn("tok");
 
-        newService(userRepo, mock(TenantProfileRepository.class), customerRepo, encoder, jwt)
-                .login(loginReq("right"), null, com.innbucks.userservice.service.AuditContext.none());
+        AuthService svc = seeded(newService(userRepo, mock(TenantProfileRepository.class), customerRepo, encoder, jwt),
+                2, null);
+        svc.login(loginReq("right"), null, com.innbucks.userservice.service.AuditContext.none());
 
-        assertEquals(0, user.getFailedLoginAttempts());
-        assertNull(user.getLockedUntil());
+        assertNull(aliceState(svc), "a correct password clears this address's strikes");
     }
 
     /**
@@ -1422,13 +1479,15 @@ class AuthServiceTest {
                     "attempt below threshold must not be a 423 lockout");
             assertTrue(ex instanceof MfaService.MfaException, "expected MfaException, got " + ex.getClass());
         }
-        assertNull(user.getMfaLockedUntil(), "must not be locked before the threshold");
+        assertNull(lockouts(svc).find(55L, LoginLockoutStore.MFA_STEP).orElseThrow().lockedUntil(),
+                "must not be locked before the threshold");
 
         // Threshold-th wrong code: 423-mapped AccountLockedException + lock stamped.
         assertThrows(AuthService.AccountLockedException.class,
                 () -> svc.completeLoginWithMfa("step1", "000000", null, false, AuditContext.none()));
-        assertNotNull(user.getMfaLockedUntil(), "mfa_locked_until must be stamped at the threshold");
-        assertTrue(user.getMfaLockedUntil().isAfter(java.time.Instant.now()));
+        java.time.Instant mfaLock = lockouts(svc).find(55L, LoginLockoutStore.MFA_STEP).orElseThrow().lockedUntil();
+        assertNotNull(mfaLock, "the 2FA step's lock must be stamped at the threshold");
+        assertTrue(mfaLock.isAfter(java.time.Instant.now()));
 
         // Even the CORRECT code is now rejected with 423 until the window elapses.
         assertThrows(AuthService.AccountLockedException.class,
@@ -1444,7 +1503,6 @@ class AuthServiceTest {
         RefreshTokenService refreshTokenService = mock(RefreshTokenService.class);
 
         User user = mfaSystemUser();
-        user.setMfaFailedAttempts(3); // pretend 3 prior wrong codes
         when(userRepo.findById(55L)).thenReturn(Optional.of(user));
         when(refreshTokenService.issueNewFamily(any(), any())).thenReturn("refresh");
         when(jwt.generateToken(any(), any(), any(), any(), anyInt(), anyBoolean(), any(), any(), any(),
@@ -1464,10 +1522,12 @@ class AuthServiceTest {
                 mock(RefreshTokenRepository.class), mock(AuditService.class)));
         wireMfa(svc, realMfaPolicy(), tokenService, mfaService,
                 mock(DeviceTrustService.class));
+        lockouts(svc).put(55L, LoginLockoutStore.MFA_STEP, new LoginLockoutStore.State(3, null)); // 3 prior wrong codes
 
         AuthResponseDTO resp = svc.completeLoginWithMfa("step1", "472938", null, false, AuditContext.none());
         assertEquals("tok", resp.getToken());
-        assertEquals(0, user.getMfaFailedAttempts(), "a correct code must clear the MFA strike counter");
+        assertTrue(lockouts(svc).find(55L, LoginLockoutStore.MFA_STEP).isEmpty(),
+                "a correct code must clear the MFA strike counter");
     }
 
     @Test
@@ -1660,7 +1720,6 @@ class AuthServiceTest {
         UserRepository userRepo = mock(UserRepository.class);
         User user = mfaSystemUser();
         user.setMfaEnabled(false);
-        user.setMfaLockedUntil(java.time.Instant.now().plusSeconds(600));
         when(userRepo.findById(55L)).thenReturn(Optional.of(user));
 
         com.innbucks.userservice.security.MfaTokenService tokenService =
@@ -1675,6 +1734,8 @@ class AuthServiceTest {
                 mock(TokenRevocationService.class), mock(RefreshTokenService.class),
                 mock(RefreshTokenRepository.class), mock(AuditService.class)));
         wireMfa(svc, realMfaPolicy(), tokenService, mfaService, mock(DeviceTrustService.class));
+        lockouts(svc).put(55L, LoginLockoutStore.MFA_STEP,
+                new LoginLockoutStore.State(7, java.time.Instant.now().plusSeconds(600)));
 
         assertThrows(AuthService.AccountLockedException.class,
                 () -> svc.completeEnrollmentAndSignIn("enrol-token", "472938", null, AuditContext.none()));
