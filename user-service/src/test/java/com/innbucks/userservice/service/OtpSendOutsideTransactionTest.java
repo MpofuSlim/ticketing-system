@@ -285,8 +285,11 @@ class OtpSendOutsideTransactionTest {
     @DisplayName("verify: a wrong code commits the spent attempt and promotes nobody")
     void wrongCodeCommitsTheAttemptAndPromotesNobody() {
         when(otps.consume(eq(PHONE), any(), any())).thenReturn(0);
-        when(otps.findByPhoneNumber(PHONE)).thenReturn(Optional.of(Otp.builder().phoneNumber(PHONE)
-                .code(HASHER.hash("111111")).expiresAt(Instant.now().plusSeconds(60)).createdAt(Instant.now()).build()));
+        // TIC-186: the wrong guess is counted in one statement, not read and saved.
+        when(otps.countFailedAttempt(PHONE)).thenAnswer(inv -> {
+            writesInTransaction.add(inTransaction());
+            return 1;
+        });
 
         assertThat(service.verifyOtp(PHONE, "222222")).isFalse();
 

@@ -2289,6 +2289,56 @@ reset then fails (the person asks for a new code: the safe side).
   `POST /auth/reset-password`: one wrong code is counted, three void the code,
   the right code first time still resets).
 
+## A wrong password locks one address, never the account (user-service V59, TIC-186)
+
+**Seven wrong passwords lock the account for the client address they came from
+(`ClientAddress.rateLimitKey`: nginx's `X-Real-IP`, an IPv6 client by its /64),
+for 30 minutes; the owner on any other address signs in as normal.** Owner
+decision, 2026-12-16 (bot-attack review, batch 5). The lock used to be the
+account's own (`users.locked_until`), so anyone who knew a Foundry sign-in
+email kept its owner out by typing junk passwords; and every counter was read,
+incremented in Java and saved, so a burst of wrong guesses all read the same
+count.
+
+- **`login_lockouts` (V59): one row per (account, address)**, written only
+  through `LoginLockoutStore` (`JdbcLoginLockoutStore`), every strike ONE
+  `INSERT ... ON CONFLICT DO UPDATE ... RETURNING`. An ended lock restarts the
+  count at 1; reaching the threshold stamps the lock; `justLocked` is true
+  exactly once per lock, so the owner gets ONE "account locked" email (still
+  sent, `publishAccountLocked`). A correct password clears that address only,
+  so an attacker's other addresses stay counted.
+- **The 2FA step counts per ACCOUNT, in the same store under the key `mfa`**
+  (a client address always starts `ip:` or `peer:`): whoever reaches it holds
+  the password already, so its lock denies nobody else.
+- **Every reset clears every address**: password reset, the support console's
+  unlock, staff invite accepted, staff adoption/reactivation, sales-agent
+  invite accepted (`clearLoginLockouts`). A new reset site does the same.
+- **The login limiter's per-account bucket is per (account, address) too**
+  (`LoginRateLimiter.identifierRef(identifier, ip)`, still 64 hex): five junk
+  attempts a minute from a stranger no longer answer the owner 429.
+- **Reset codes are counted in one statement** (`OtpRepository.countFailedAttempt`,
+  then `deleteIfFailedAtLeast`): three wrong codes void a code however they
+  arrive.
+- **The pre-V59 columns** (`users.failed_login_attempts`, `locked_until`,
+  `mfa_*`) are no longer written by sign-in. A lock they hold still counts
+  until it lapses (at most 30 minutes after the deploy), at login and in the
+  support and staff views, which show the latest lock of any address.
+- **Residual, stated:** someone with many addresses gets seven guesses per
+  address at an account (per /64 for IPv6). Staff, organizer and merchant
+  accounts need 2FA, so a guessed password alone signs none of them in.
+  `AUTH_LOGIN_FAILURE` audit rows and the flood alerts (TIC-185) are what show
+  a spread-out guessing run.
+- **Purge:** rows idle for a day whose lock has ended go nightly
+  (`JdbcLoginLockoutStore.purge`, 03:17 UTC, no lock needed: one idempotent
+  `DELETE`).
+- **Deploy:** user-service alone. V59 is one new table. Rollback is clean: the
+  previous image ignores the table and goes back to account-wide locks.
+- Pinned by `AuthServiceTest` (`login_aLockFromOneAddress_*` and the lockout
+  cases), `LoginRateLimiterTest.login_thePerAccountBucket_*`, `OtpServiceTest`,
+  `OtpSendOutsideTransactionTest` and `LoginLockoutPerAddressPostgresIT` (the
+  per-address lock, 16 strikes at once each counted with one lock, three
+  concurrent wrong codes voiding the code).
+
 ## The sign-in limiter's keys have a fixed size (user-service, TIC-183)
 
 **`LoginRateLimiter` keys its per-identifier bucket on the SHA-256 of the

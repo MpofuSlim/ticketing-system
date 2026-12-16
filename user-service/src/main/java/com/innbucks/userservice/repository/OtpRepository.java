@@ -23,6 +23,19 @@ public interface OtpRepository extends JpaRepository<Otp, Long> {
                 @Param("code") String code,
                 @Param("now") Instant now);
 
+    /**
+     * One wrong code, counted in ONE statement (TIC-186): concurrent wrong
+     * guesses each add one, never read the same count and write it back.
+     */
+    @Modifying(clearAutomatically = true)
+    @Query("update Otp o set o.failedAttempts = o.failedAttempts + 1 where o.phoneNumber = :phone")
+    int countFailedAttempt(@Param("phone") String phoneNumber);
+
+    /** Voids the code once it has used up its wrong guesses. */
+    @Modifying(clearAutomatically = true)
+    @Query("delete from Otp o where o.phoneNumber = :phone and o.failedAttempts >= :max")
+    int deleteIfFailedAtLeast(@Param("phone") String phoneNumber, @Param("max") int max);
+
     @Modifying
     @Query("delete from Otp o where o.expiresAt < :now")
     int deleteExpired(@Param("now") Instant now);

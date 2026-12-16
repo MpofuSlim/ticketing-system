@@ -415,16 +415,14 @@ public class OtpService {
             retryRepository.findByPhoneNumber(phoneNumber).ifPresent(retryRepository::delete);
             return true;
         }
-        otpRepository.findByPhoneNumber(phoneNumber).ifPresent(otp -> {
-            otp.setFailedAttempts(otp.getFailedAttempts() + 1);
-            if (otp.getFailedAttempts() >= MAX_FAILED_VERIFICATIONS) {
-                log.warn("OTP invalidated after {} failed attempts phone={}",
-                        otp.getFailedAttempts(), MsisdnMasking.mask(phoneNumber));
-                otpRepository.delete(otp);
-            } else {
-                otpRepository.save(otp);
-            }
-        });
+        // Counted in one statement each (TIC-186): wrong guesses sent at once
+        // can no longer all read the same count, so a code dies after exactly
+        // MAX_FAILED_VERIFICATIONS of them however they arrive.
+        if (otpRepository.countFailedAttempt(phoneNumber) > 0
+                && otpRepository.deleteIfFailedAtLeast(phoneNumber, MAX_FAILED_VERIFICATIONS) > 0) {
+            log.warn("OTP invalidated after {} failed attempts phone={}",
+                    MAX_FAILED_VERIFICATIONS, MsisdnMasking.mask(phoneNumber));
+        }
         return false;
     }
 

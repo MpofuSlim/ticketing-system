@@ -147,7 +147,10 @@ public class LoginRateLimiter {
      *                   (nginx's X-Real-IP; an IPv6 client by its /64, FC-92).
      */
     public void checkLogin(String identifier, String ip) {
-        enforce("login", identifier, ip,
+        // TIC-186 (owner decision, 2026-12-16): the per-account bucket counts
+        // each address on its own. Counted for the account alone, a stranger
+        // sending five junk passwords a minute kept its owner answering 429.
+        enforce("login", identifier, ip, true,
                 loginPerIdentifierMax, loginPerIpMax, loginWindow);
     }
 
@@ -164,11 +167,11 @@ public class LoginRateLimiter {
      *                   host is exactly what we want to throttle.
      */
     public void checkRefresh(String identifier, String ip) {
-        enforce("refresh", identifier, ip,
+        enforce("refresh", identifier, ip, false,
                 refreshPerIdentifierMax, refreshPerIpMax, refreshWindow);
     }
 
-    private void enforce(String kind, String identifier, String ip,
+    private void enforce(String kind, String identifier, String ip, boolean identifierPerAddress,
                          int perIdentifierMax, int perIpMax, Duration window) {
         // Per-IP bucket FIRST (TIC-183). A caller over its address cap is
         // refused before anything about the identifier is written, so a
@@ -189,7 +192,10 @@ public class LoginRateLimiter {
         // hash, never the identifier itself: a key name the caller writes must
         // have a fixed size (TIC-183).
         if (identifier != null && !identifier.isBlank()) {
-            long count = increment(key(kind, "id", identifierRef(identifier)), window);
+            String ref = identifierPerAddress
+                    ? identifierRef(identifier, ip)
+                    : identifierRef(identifier);
+            long count = increment(key(kind, "id", ref), window);
             if (count > perIdentifierMax) {
                 log.warn("Auth rate limit hit kind={} dimension=identifier identifier={} count={} max={}",
                         kind, mask(identifier), count, perIdentifierMax);
@@ -268,6 +274,15 @@ public class LoginRateLimiter {
      * cell's 256 MB Redis ({@code noeviction}: every write in the cell then
      * fails). It also keeps emails and phone numbers out of Redis key names.
      */
+    /**
+     * The per-account bucket of one address (TIC-186): the SHA-256 of the
+     * normalised identifier and the address together, still 64 hex whatever
+     * either holds.
+     */
+    static String identifierRef(String identifier, String ip) {
+        return identifierRef(normalise(identifier) + "\u0000" + (ip == null ? "" : ip));
+    }
+
     static String identifierRef(String identifier) {
         try {
             byte[] digest = java.security.MessageDigest.getInstance("SHA-256")

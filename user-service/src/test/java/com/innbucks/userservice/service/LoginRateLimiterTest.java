@@ -88,7 +88,7 @@ class LoginRateLimiterTest {
 
         String windowMs = Long.toString(WINDOW_SECONDS * 1000L);
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
-                eq(List.of("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com"))), eq(windowMs));
+                eq(List.of("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com", "1.2.3.4"))), eq(windowMs));
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
                 eq(List.of("auth:rl:login:ip:1.2.3.4")), eq(windowMs));
         verify(redis, never()).expire(anyString(), any(java.time.Duration.class));
@@ -133,7 +133,7 @@ class LoginRateLimiterTest {
         limiter.checkLogin("alice@example.com", "1.2.3.4");
 
         // Both calls must increment the SAME identifier-bucket key.
-        verify(redis, times(2)).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com")), any());
+        verify(redis, times(2)).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com", "1.2.3.4")), any());
     }
 
     @Test
@@ -207,7 +207,7 @@ class LoginRateLimiterTest {
         limiter.checkLogin("alice@example.com", "1.2.3.4");
         limiter.checkRefresh("alice@example.com", "1.2.3.4");
 
-        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com")), any());
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com", "1.2.3.4")), any());
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:refresh:id:" + LoginRateLimiter.identifierRef("alice@example.com")), any());
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:ip:1.2.3.4"), any());
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:refresh:ip:1.2.3.4"), any());
@@ -238,7 +238,7 @@ class LoginRateLimiterTest {
         limiter.checkLogin(huge, "1.2.3.4");
 
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
-                keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef(huge)), any());
+                keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef(huge, "1.2.3.4")), any());
         assertEquals(64, LoginRateLimiter.identifierRef(huge).length());
         verify(redis, never()).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyedContaining("xxxx"), any());
     }
@@ -287,5 +287,23 @@ class LoginRateLimiterTest {
 
     private static List<String> keyedContaining(String fragment) {
         return argThat(keys -> keys != null && !keys.isEmpty() && keys.get(0).contains(fragment));
+    }
+
+    @Test
+    void login_thePerAccountBucket_countsEachAddressOnItsOwn() {
+        // TIC-186: a stranger spending an account's five attempts from their own
+        // address never answers the owner, on another address, with a 429.
+        when(incrementOf(k -> true)).thenReturn(1L);
+
+        limiter.checkLogin("alice@example.com", "ip:203.0.113.7");
+        limiter.checkLogin("alice@example.com", "ip:198.51.100.4");
+
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
+                eq(List.of("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com", "ip:203.0.113.7"))), any());
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
+                eq(List.of("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com", "ip:198.51.100.4"))), any());
+        assertNotEquals(LoginRateLimiter.identifierRef("alice@example.com", "ip:203.0.113.7"),
+                LoginRateLimiter.identifierRef("alice@example.com", "ip:198.51.100.4"));
+        assertEquals(64, LoginRateLimiter.identifierRef("alice@example.com", "ip:203.0.113.7").length());
     }
 }

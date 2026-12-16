@@ -61,6 +61,18 @@ import java.util.stream.Collectors;
 @Component
 public class ConsoleSupportSection {
 
+    /**
+     * Sign-in strikes per (account, address) and the 2FA step's (TIC-186, V59).
+     * Optional so a plain unit test can build this class with {@code new}; then
+     * the account's own (pre-V59) columns are shown.
+     */
+    private com.innbucks.userservice.service.LoginLockoutStore loginLockoutStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLoginLockoutStore(com.innbucks.userservice.service.LoginLockoutStore loginLockoutStore) {
+        this.loginLockoutStore = loginLockoutStore;
+    }
+
     public static final String NAME = "console";
 
     public static final String ACTION_UNLOCK = "unlock";
@@ -145,8 +157,26 @@ public class ConsoleSupportSection {
      * renders whatever it is given.
      */
     public ConsoleAccountView view(User u, SupportAgent agent, LocalDateTime now) {
-        LocalDateTime lockedUntil = future(u.getLockedUntil(), now);
-        LocalDateTime mfaLockedUntil = future(u.getMfaLockedUntil(), now);
+        Instant passwordLock = u.getLockedUntil();
+        int passwordStrikes = u.getFailedLoginAttempts();
+        Instant mfaLock = u.getMfaLockedUntil();
+        int mfaStrikes = u.getMfaFailedAttempts();
+        if (loginLockoutStore != null && u.getId() != null) {
+            Instant at = now.toInstant(ZoneOffset.UTC);
+            com.innbucks.userservice.service.LoginLockoutStore.Summary summary = loginLockoutStore.summary(u.getId(), at);
+            // The pre-V59 account columns still count while a lock they hold is
+            // live: nothing writes them now, so they lapse on their own.
+            passwordLock = later(passwordLock, summary.lockedUntil());
+            passwordStrikes = Math.max(passwordStrikes, summary.failedAttempts());
+            var mfa = loginLockoutStore.find(u.getId(), com.innbucks.userservice.service.LoginLockoutStore.MFA_STEP)
+                    .filter(st -> !st.lockElapsedAt(at)).orElse(null);
+            if (mfa != null) {
+                mfaLock = later(mfaLock, mfa.lockedUntil());
+                mfaStrikes = Math.max(mfaStrikes, mfa.failedAttempts());
+            }
+        }
+        LocalDateTime lockedUntil = future(passwordLock, now);
+        LocalDateTime mfaLockedUntil = future(mfaLock, now);
         boolean mfaEnrolled = u.isMfaEnabled() && u.getMfaSecret() != null;
         String status = !u.isApproved() ? "PENDING_APPROVAL" : (u.isActive() ? "ACTIVE" : "DEACTIVATED");
 
@@ -158,8 +188,8 @@ public class ConsoleSupportSection {
         // not active AND approved, so none is offered for one (409 account_inactive).
         List<String> actions = new ArrayList<>();
         if ("ACTIVE".equals(status)) {
-            boolean locked = lockedUntil != null || mfaLockedUntil != null || u.getFailedLoginAttempts() > 0
-                    || u.getMfaFailedAttempts() > 0;
+            boolean locked = lockedUntil != null || mfaLockedUntil != null || passwordStrikes > 0
+                    || mfaStrikes > 0;
             boolean manage = agent.holds(PermissionCatalog.SUPPORT_CONSOLE_MANAGE);
             if (locked && manage) actions.add(ACTION_UNLOCK);
             if (manage && u.getEmail() != null && !u.getEmail().isBlank()) actions.add(ACTION_SEND_PASSWORD_RESET);
@@ -169,7 +199,7 @@ public class ConsoleSupportSection {
         }
         return new ConsoleAccountView(u.getId(), u.getUserUuid(), name(u), u.getEmail(), u.getPhoneNumber(), status,
                 List.copyOf(new TreeSet<>(u.getRoles())), false, mfaEnrolled, lockedUntil, mfaLockedUntil,
-                u.getFailedLoginAttempts(), u.getLastSignInAt(), u.isMustChangePassword(), u.getCreatedAt(), orgs,
+                passwordStrikes, u.getLastSignInAt(), u.isMustChangePassword(), u.getCreatedAt(), orgs,
                 requests, guidance(u, status, lockedUntil, mfaLockedUntil, mfaEnrolled, now), List.copyOf(actions));
     }
 
@@ -263,6 +293,12 @@ public class ConsoleSupportSection {
         String last = u.getLastName() == null ? "" : u.getLastName().strip();
         String full = (first + " " + last).strip();
         return full.isEmpty() ? null : full;
+    }
+
+    private static Instant later(Instant a, Instant b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        return a.isAfter(b) ? a : b;
     }
 
     private static LocalDateTime future(Instant at, LocalDateTime now) {

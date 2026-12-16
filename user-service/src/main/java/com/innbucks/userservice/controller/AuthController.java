@@ -1091,7 +1091,7 @@ public class AuthController {
     }
 
     private static AuditContext auditContext(HttpServletRequest request) {
-        return new AuditContext(clientIp(request), request.getHeader("User-Agent"));
+        return new AuditContext(clientIp(request), request.getHeader("User-Agent"), rateLimitKey(request));
     }
 
     /**

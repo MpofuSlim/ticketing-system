@@ -77,6 +77,23 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class StaffAccountService {
 
+    /**
+     * Per-(account, address) sign-in strikes (TIC-186, V59). A reset here clears
+     * every address. Optional so a plain unit test can build this class with {@code new}.
+     */
+    private LoginLockoutStore loginLockoutStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLoginLockoutStore(LoginLockoutStore loginLockoutStore) {
+        this.loginLockoutStore = loginLockoutStore;
+    }
+
+    private void clearLoginLockouts(Long userId) {
+        if (loginLockoutStore != null && userId != null) {
+            loginLockoutStore.clearAll(userId);
+        }
+    }
+
     public static final String STATUS_INVITED = "INVITED";
     public static final String STATUS_ACTIVE = "ACTIVE";
     public static final String STATUS_DEACTIVATED = "DEACTIVATED";
@@ -539,6 +556,7 @@ public class StaffAccountService {
         user.setMfaSecret(null);
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
+        clearLoginLockouts(user.getId());
         user.setMfaFailedAttempts(0);
         user.setMfaLockedUntil(null);
         backupCodes.deleteAllForUser(user.getId());
@@ -627,8 +645,15 @@ public class StaffAccountService {
     StaffDTOs.StaffView view(User user, StaffProfile profile, RoleGrantGuard.Caller caller) {
         String status = status(user, profile);
         Instant nowInstant = Instant.now();
+        // The pre-V59 account columns count while a lock they hold is live.
         boolean lockedOut = (user.getLockedUntil() != null && user.getLockedUntil().isAfter(nowInstant))
                 || (user.getMfaLockedUntil() != null && user.getMfaLockedUntil().isAfter(nowInstant));
+        if (!lockedOut && loginLockoutStore != null && user.getId() != null) {
+            // TIC-186: a lock now belongs to one address (or the 2FA step).
+            lockedOut = loginLockoutStore.summary(user.getId(), nowInstant).lockedUntil() != null
+                    || loginLockoutStore.find(user.getId(), LoginLockoutStore.MFA_STEP)
+                            .map(st -> st.lockedAt(nowInstant)).orElse(false);
+        }
         StaffDTOs.InviteState invite = null;
         if (STATUS_INVITED.equals(status)) {
             invite = invites.findLive(user.getId()).stream().findFirst()

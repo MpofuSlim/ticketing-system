@@ -59,6 +59,23 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class StaffInviteService {
 
+    /**
+     * Per-(account, address) sign-in strikes (TIC-186, V59). A reset here clears
+     * every address. Optional so a plain unit test can build this class with {@code new}.
+     */
+    private LoginLockoutStore loginLockoutStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLoginLockoutStore(LoginLockoutStore loginLockoutStore) {
+        this.loginLockoutStore = loginLockoutStore;
+    }
+
+    private void clearLoginLockouts(Long userId) {
+        if (loginLockoutStore != null && userId != null) {
+            loginLockoutStore.clearAll(userId);
+        }
+    }
+
     public static final String REPLAY_METRIC = "user.staff.invite.replayed";
     public static final String ACCEPTED_MESSAGE =
             "Your password is set. Sign in to finish setting up two-step verification.";
@@ -143,6 +160,7 @@ public class StaffInviteService {
         user.setEmailVerifiedAt(now);
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
+        clearLoginLockouts(user.getId());
         user.setMfaFailedAttempts(0);
         user.setMfaLockedUntil(null);
         profile.setInviteAcceptedAt(now);

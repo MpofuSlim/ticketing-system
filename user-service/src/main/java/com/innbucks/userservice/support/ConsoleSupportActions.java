@@ -89,6 +89,23 @@ import java.util.UUID;
 @Slf4j
 public class ConsoleSupportActions {
 
+    /**
+     * Per-(account, address) sign-in strikes (TIC-186, V59). A reset here clears
+     * every address. Optional so a plain unit test can build this class with {@code new}.
+     */
+    private com.innbucks.userservice.service.LoginLockoutStore loginLockoutStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLoginLockoutStore(com.innbucks.userservice.service.LoginLockoutStore loginLockoutStore) {
+        this.loginLockoutStore = loginLockoutStore;
+    }
+
+    private void clearLoginLockouts(Long userId) {
+        if (loginLockoutStore != null && userId != null) {
+            loginLockoutStore.clearAll(userId);
+        }
+    }
+
     /** The three console writes: operation name, permission, and the event they seal. */
     public enum Op {
         UNLOCK("CONSOLE_UNLOCK", PermissionCatalog.SUPPORT_CONSOLE_MANAGE,
@@ -376,6 +393,7 @@ public class ConsoleSupportActions {
         if (!wasLocked) return NOT_LOCKED_NEXT;
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
+        clearLoginLockouts(user.getId());
         user.setMfaFailedAttempts(0);
         user.setMfaLockedUntil(null);
         users.saveAndFlush(user);
