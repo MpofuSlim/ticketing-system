@@ -110,6 +110,14 @@ otp:
   # 3-per-10-minutes quota (V61, 2026-12-16 bot-abuse review). Past it: the same
   # 429 the quota answers, with the wait until the day ends. 0 or less = no cap.
   daily-send-limit: ${OTP_DAILY_SEND_LIMIT:20}
+  # The cell-wide ceiling on codes to a phone: at most per-hour in each clock
+  # hour, every number together (OtpCellCeiling, 2026-12-16 bot-abuse review).
+  # Bounds SMS pumping through many numbers, which the per-number limits cannot.
+  # enforce = the same 429 the quota answers, until the hour ends; watch = send
+  # and count over_ceiling. Email resets do not count. 0 or less = off.
+  cell-ceiling:
+    per-hour: ${OTP_CELL_CEILING_PER_HOUR:1000}
+    mode: ${OTP_CELL_CEILING_MODE:enforce}
   # The nightly purge of otp_retry_attempts rows that decide nothing any more:
   # no lockout in force, day over, window started more than two days ago
   # (OtpRetryAttemptPurgeJob). In batches of batch-size (at most 1000), each its

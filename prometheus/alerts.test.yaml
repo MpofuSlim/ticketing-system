@@ -422,3 +422,46 @@ tests:
               summary: "A loyalty sign-out could not be written or read"
               description: "loyalty-service could not record a phone's sign-out cutoff (no Redis, or the write failed), or payment-service could not read one. Refresh chains are still revoked; the phone's access tokens live out their TTL (at most 12 hours)."
               runbook: "prometheus/slo.md#phonesignoutnotenforced"
+
+  # The cell-wide SMS code ceiling: a refusal pages at once; a quiet hour of
+  # allowed codes never fires; watch-mode or unavailable sends ticket.
+  - interval: 1m
+    input_series:
+      - series: 'user_otp_cell_ceiling_total{job="user-service",instance="user-service:8081",outcome="refused"}'
+        values: '0x5 3x20'
+      - series: 'user_otp_cell_ceiling_total{job="user-service",instance="user-service:8081",outcome="allowed"}'
+        values: '0+10x25'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: OtpCellCeilingRefusing
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: OtpCellCeilingRefusing
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "The cell-wide ceiling on SMS codes is refusing codes"
+              description: "user-service sent its hourly ceiling of verification codes (otp.cell-ceiling.per-hour) and is refusing every further code to a phone until the hour ends: customers cannot sign in or reset by code. Usually SMS pumping across many numbers."
+              runbook: "prometheus/slo.md#otpcellceilingrefusing"
+      - eval_time: 7m
+        alertname: OtpCellCeilingCrossed
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'user_otp_cell_ceiling_total{job="user-service",instance="user-service:8081",outcome="over_ceiling"}'
+        values: '0x5 1x20'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: OtpCellCeilingCrossed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "SMS codes passed the cell-wide ceiling unchecked"
+              description: "In the last hour user-service sent codes past its hourly ceiling in watch mode (over_ceiling), or could not ask Redis (unavailable) and sent anyway."
+              runbook: "prometheus/slo.md#otpcellceilingcrossed"
+      - eval_time: 7m
+        alertname: OtpCellCeilingRefusing
+        exp_alerts: []

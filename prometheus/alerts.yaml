@@ -1153,3 +1153,23 @@ groups:
           summary: "A loyalty sign-out could not be written or read"
           description: "loyalty-service could not record a phone's sign-out cutoff (no Redis, or the write failed), or payment-service could not read one. Refresh chains are still revoked; the phone's access tokens live out their TTL (at most 12 hours)."
           runbook: "prometheus/slo.md#phonesignoutnotenforced"
+
+      - alert: OtpCellCeilingRefusing
+        expr: sum(increase(user_otp_cell_ceiling_total{outcome="refused"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "The cell-wide ceiling on SMS codes is refusing codes"
+          description: "user-service sent its hourly ceiling of verification codes (otp.cell-ceiling.per-hour) and is refusing every further code to a phone until the hour ends: customers cannot sign in or reset by code. Usually SMS pumping across many numbers."
+          runbook: "prometheus/slo.md#otpcellceilingrefusing"
+
+      - alert: OtpCellCeilingCrossed
+        expr: sum(increase(user_otp_cell_ceiling_total{outcome=~"over_ceiling|unavailable"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "SMS codes passed the cell-wide ceiling unchecked"
+          description: "In the last hour user-service sent codes past its hourly ceiling in watch mode (over_ceiling), or could not ask Redis (unavailable) and sent anyway."
+          runbook: "prometheus/slo.md#otpcellceilingcrossed"

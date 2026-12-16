@@ -123,6 +123,18 @@ public class OtpService {
         this.keyLock = keyLock;
     }
 
+    /**
+     * The cell-wide hourly ceiling on codes to a phone ({@link OtpCellCeiling}).
+     * Optional so the plain-{@code new} unit tests keep their construction;
+     * always present in a running service.
+     */
+    private OtpCellCeiling cellCeiling;
+
+    @Autowired(required = false)
+    void setCellCeiling(OtpCellCeiling cellCeiling) {
+        this.cellCeiling = cellCeiling;
+    }
+
     /** Null without a registry (plain unit tests): the refusal still happens, nothing is counted. */
     private Counter dailyCapRefused;
 
@@ -322,7 +334,7 @@ public class OtpService {
      * notification API.
      */
     public void sendPasswordResetOtpToEmail(String email) {
-        issueAndDeliver(email, code -> sendResetEmail(email, code));
+        issueAndDeliver(email, code -> sendResetEmail(email, code), false);
     }
 
     // The password reset here is the Foundry portal's, so the message names Foundry, not InnBucks.
@@ -693,10 +705,30 @@ public class OtpService {
      * back.
      */
     private void issueAndDeliver(String key, Consumer<String> deliver) {
+        issueAndDeliver(key, deliver, true);
+    }
+
+    /**
+     * @param toPhone whether this code goes to a phone, and so counts against
+     *                the cell-wide ceiling ({@link OtpCellCeiling}); an email
+     *                reset does not.
+     */
+    private void issueAndDeliver(String key, Consumer<String> deliver, boolean toPhone) {
         IssueOutcome outcome = TransactionPhases.inTransaction(tx, () -> issue(key));
         // After the commit, so a refusal that started the 30-minute lockout leaves it stored.
         throwIfRefused(outcome.refusal());
         Issued issued = outcome.issued();
+        // The cell-wide ceiling, asked only for a code the number's own quota
+        // has counted: a number hammered past its quota never uses the cell's
+        // hour up. Refused: put the number's code and count back, exactly as a
+        // failed delivery does, so the refusal costs the number nothing.
+        if (toPhone && cellCeiling != null) {
+            OtpCellCeiling.Decision ceiling = cellCeiling.claim(Instant.now());
+            if (ceiling.refused()) {
+                TransactionPhases.runInTransaction(tx, () -> revert(issued));
+                throw new OtpRateLimitException(tooManyRequests(ceiling.waitMinutes()));
+            }
+        }
         try {
             deliver.accept(issued.code());
         } catch (RuntimeException deliveryFailure) {
