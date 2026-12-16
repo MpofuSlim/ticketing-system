@@ -31,3 +31,8 @@ staff:
 mfa:
   encryption-key: bWZhLXRlc3Qta2V5LTAwMDAwMDAwMDAwMDAwMDAtMzI=
   issuer: InnBucks-Test
+
+# TIC-184: tests read an audit row as soon as the call returns, so the
+# best-effort write stays inside the call here (production defers it).
+audit:
+  defer-in-transaction: false

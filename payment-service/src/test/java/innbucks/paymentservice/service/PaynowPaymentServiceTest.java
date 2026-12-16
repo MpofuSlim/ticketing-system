@@ -78,8 +78,8 @@ class PaynowPaymentServiceTest {
         properties.setReturnUrl("https://ticketize.example.co.zw/checkout/paynow-return");
         ReflectionTestUtils.setField(service, "cellCurrency", "USD");
         when(records.recentCharges(any(), any(), any())).thenReturn(new PaymentRecordService.RecentCharges(0, null));
-        when(records.openPending(any())).thenAnswer(inv -> {
-            Payment p = inv.getArgument(0);
+        when(records.openPendingUnderCap(any(), any())).thenAnswer(inv -> {
+            Payment p = inv.getArgument(1);
             p.setId(UUID.randomUUID());
             p.setStatus(Payment.PaymentStatus.PENDING);
             return p;
@@ -163,7 +163,7 @@ class PaynowPaymentServiceTest {
         ArgumentCaptor<String> trace = ArgumentCaptor.forClass(String.class);
         InOrder order = inOrder(gateway, records, client);
         order.verify(gateway).extendHold(anyString(), any());
-        order.verify(records).openPending(draft.capture());
+        order.verify(records).openPendingUnderCap(any(), draft.capture());
         order.verify(records).markPaynowIssued(any(), anyString(), any());
         order.verify(client).initiateWeb(eq("USD"), anyString(), eq(1250L), eq("Ticketize tickets"),
                 returnUrl.capture(), trace.capture(), isNull());
@@ -243,7 +243,7 @@ class PaynowPaymentServiceTest {
         verify(client, never()).initiateWeb(eq("USD"), anyString(), anyLong(), anyString(), anyString(), anyString(),
                 any());
         ArgumentCaptor<Payment> draft = ArgumentCaptor.forClass(Payment.class);
-        verify(records).openPending(draft.capture());
+        verify(records).openPendingUnderCap(any(), draft.capture());
         assertThat(draft.getValue().getCurrency()).isEqualTo("ZWG");
     }
 
@@ -264,7 +264,7 @@ class PaynowPaymentServiceTest {
         assertThatThrownBy(() -> service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString()))
                 .satisfies(e -> assertThat(((InvalidPaymentRequestException) e).getStatusCode()).isEqualTo(503));
         verify(gateway, never()).extendHold(anyString(), any());
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
     }
 
     @Test
@@ -698,7 +698,7 @@ class PaynowPaymentServiceTest {
                     assertThat(e.getMessage()).isEqualTo("OneMoney cannot be used with this number — please pay another way");
                 });
         verify(gateway, never()).extendHold(anyString(), any());
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
         assertThat(starts("ONEMONEY", "test_number")).isEqualTo(1);
 
         properties.setTestNumbersAllowed(true);
@@ -742,14 +742,14 @@ class PaynowPaymentServiceTest {
         service.start(PaymentRail.ONEMONEY, OrderType.BOOKING, UUID.randomUUID().toString(), "+263719876543");
         verify(client).initiateExpress(eq("USD"), anyString(), eq(1250L), anyString(), anyString(), eq("onemoney"),
                 eq("0719876543"));
-        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
                 d -> "+263719876543".equals(d.getCustomerMsisdn())));
 
         when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
                 .thenReturn(new PaynowInitiation("https://www.paynow.co.zw/payment/link/x", POLL, "9521",
                         null, null, null));
         service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString(), "+263719876543");
-        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
                 d -> d.getPaymentRail() == PaymentRail.PAYNOW_CARD && "+263712345678".equals(d.getCustomerMsisdn())));
     }
 
@@ -815,7 +815,7 @@ class PaynowPaymentServiceTest {
                             .isEqualTo("OneMoney: the payment didn't go through. Try again in 2 minutes, or pay another way.");
                 });
         verify(gateway, never()).fetch(anyString());
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
         verify(client, never()).initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(),
                 anyString(), anyString());
         assertThat(starts("ONEMONEY", "decline_held")).isEqualTo(1);

@@ -110,6 +110,46 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     List<Payment> findByStatusAndPaymentRail(
             Payment.PaymentStatus status, PaymentRail paymentRail, Pageable pageable);
 
+    /**
+     * The prompt cap's lock (TIC-184): transaction-scoped, one per payer
+     * number, taken by {@code PaymentRecordService.openPendingUnderCap} before
+     * it counts the number's recent prompts and inserts, so a burst of
+     * requests for one phone queues and the cap holds exactly. Released at
+     * commit or rollback. Nothing else takes it, and a transaction takes at
+     * most one. pg_advisory_xact_lock returns void; called in FROM, it always runs.
+     */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(CAST(:namespace AS integer), CAST(:numberKey AS integer))",
+            nativeQuery = true)
+    Integer lockPromptCap(@Param("namespace") int namespace, @Param("numberKey") int numberKey);
+
+    /**
+     * The InnBucks code and EcoCash pollers' rows (TIC-184): open payments on
+     * one rail, least recently checked first ({@code poll_checked_at}, else
+     * when the payment was made). The poller stamps a row before it asks the
+     * rail, so every open payment gets its turn however many are open, and a
+     * row whose check keeps failing never holds the head. Served by
+     * {@code idx_payment_poll_due} (V20).
+     */
+    @Query("""
+            select p from Payment p
+             where p.status = :status
+               and p.paymentRail = :rail
+             order by coalesce(p.pollCheckedAt, p.createdAt) asc, p.createdAt asc
+            """)
+    List<Payment> findPollDue(
+            @Param("status") Payment.PaymentStatus status,
+            @Param("rail") PaymentRail rail,
+            Pageable pageable);
+
+    /**
+     * Stamp when a poller asked the rail (TIC-184). One statement on the live
+     * row, never a save of a copy read earlier, so it can never write a stale
+     * status back over a transition that landed meanwhile.
+     */
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Payment p set p.pollCheckedAt = :now where p.id = :id")
+    int stampPollChecked(@Param("id") UUID id, @Param("now") Instant now);
+
     /** Open payments on any of the Paynow rails (tests and support reads; the sweep uses {@link #findPaynowDue}). */
     List<Payment> findByStatusAndPaymentRailIn(
             Payment.PaymentStatus status, Collection<PaymentRail> paymentRails, Pageable pageable);

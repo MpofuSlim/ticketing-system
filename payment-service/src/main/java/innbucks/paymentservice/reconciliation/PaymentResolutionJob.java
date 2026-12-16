@@ -148,7 +148,9 @@ public class PaymentResolutionJob {
     public void pollCodePayments() {
         // Rail-scoped: card rows are resolved by pollCardPayments below —
         // their open state is opaque to the InnBucks code-inquiry endpoint.
-        List<Payment> open = paymentRepository.findByStatusAndPaymentRail(
+        // Least recently checked first (TIC-184): with more open codes than
+        // one batch, every code still gets its turn.
+        List<Payment> open = paymentRepository.findPollDue(
                 PaymentStatus.TOKEN_ISSUED, PaymentRail.INNBUCKS_CODE, PageRequest.of(0, batchSize));
         if (open.isEmpty()) {
             return;
@@ -161,6 +163,9 @@ public class PaymentResolutionJob {
         for (Payment p : open) {
             // Per-row isolation: one code's query failure must not stall the rest.
             try {
+                // Stamped before the rail is asked, so a row whose check keeps
+                // failing moves to the back instead of holding the head.
+                paymentRecordService.stampPolled(p.getId());
                 resolveCodePayment(p);
             } catch (RuntimeException e) {
                 metrics.incCodeResolution("error");
@@ -367,7 +372,7 @@ public class PaymentResolutionJob {
     @Scheduled(fixedDelayString = "${payment-service.ecocash-poll.interval:PT20S}")
     @SchedulerLock(name = "PaymentResolutionJob.pollEcocashPayments", lockAtMostFor = "PT2M", lockAtLeastFor = "PT10S")
     public void pollEcocashPayments() {
-        List<Payment> open = paymentRepository.findByStatusAndPaymentRail(
+        List<Payment> open = paymentRepository.findPollDue(
                 PaymentStatus.TOKEN_ISSUED, PaymentRail.ECOCASH, PageRequest.of(0, batchSize));
         if (open.isEmpty()) {
             return;
@@ -380,6 +385,7 @@ public class PaymentResolutionJob {
         for (Payment p : open) {
             // Per-row isolation: one charge's query failure must not stall the rest.
             try {
+                paymentRecordService.stampPolled(p.getId());
                 ecocashPaymentService.resolveOpenCharge(p);
             } catch (RuntimeException e) {
                 metrics.incEcocashResolution("error");

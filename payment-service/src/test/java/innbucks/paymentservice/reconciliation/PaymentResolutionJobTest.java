@@ -309,7 +309,7 @@ class PaymentResolutionJobTest {
         InnbucksApiClient innbucksApi = mock(InnbucksApiClient.class);
         PaymentMetrics metrics = new PaymentMetrics(new SimpleMeterRegistry());
         Payment open = tokenIssuedRow(Instant.now().plus(Duration.ofMinutes(8)));
-        when(payments.findByStatusAndPaymentRail(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
+        when(payments.findPollDue(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
                 .thenReturn(List.of(open));
         when(innbucksApi.isConfigured()).thenReturn(true);
         when(innbucksApi.inquireCodeStatus("701285660")).thenReturn(status(CodeStatusResult.Status.PAID));
@@ -329,7 +329,7 @@ class PaymentResolutionJobTest {
         BookingServiceClient bookings = mock(BookingServiceClient.class);
         InnbucksApiClient innbucksApi = mock(InnbucksApiClient.class);
         Payment open = tokenIssuedRow(Instant.now().plus(Duration.ofMinutes(8)));
-        when(payments.findByStatusAndPaymentRail(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
+        when(payments.findPollDue(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
                 .thenReturn(List.of(open));
         when(innbucksApi.isConfigured()).thenReturn(true);
         when(innbucksApi.inquireCodeStatus("701285660")).thenReturn(status(CodeStatusResult.Status.CLAIMED));
@@ -353,7 +353,7 @@ class PaymentResolutionJobTest {
         InnbucksApiClient innbucksApi = mock(InnbucksApiClient.class);
         PaymentMetrics metrics = new PaymentMetrics(new SimpleMeterRegistry());
         Payment open = tokenIssuedRow(Instant.now().plus(Duration.ofMinutes(8)));
-        when(payments.findByStatusAndPaymentRail(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
+        when(payments.findPollDue(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
                 .thenReturn(List.of(open));
         when(innbucksApi.isConfigured()).thenReturn(true);
         when(innbucksApi.inquireCodeStatus("701285660")).thenReturn(status(CodeStatusResult.Status.PAID));
@@ -376,7 +376,7 @@ class PaymentResolutionJobTest {
         PaymentMetrics metrics = new PaymentMetrics(new SimpleMeterRegistry());
         Payment expired = tokenIssuedRow(Instant.now().minus(Duration.ofMinutes(1)));
         Payment timedOut = tokenIssuedRow(Instant.now().minus(Duration.ofMinutes(2)));
-        when(payments.findByStatusAndPaymentRail(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
+        when(payments.findPollDue(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
                 .thenReturn(List.of(expired, timedOut));
         when(innbucksApi.isConfigured()).thenReturn(true);
         when(innbucksApi.inquireCodeStatus(expired.getInnbucksCode()))
@@ -397,7 +397,7 @@ class PaymentResolutionJobTest {
         InnbucksApiClient innbucksApi = mock(InnbucksApiClient.class);
         PaymentMetrics metrics = new PaymentMetrics(new SimpleMeterRegistry());
         Payment open = tokenIssuedRow(Instant.now().plus(Duration.ofMinutes(8)));
-        when(payments.findByStatusAndPaymentRail(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
+        when(payments.findPollDue(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
                 .thenReturn(List.of(open));
         when(innbucksApi.isConfigured()).thenReturn(true);
         when(innbucksApi.inquireCodeStatus("701285660")).thenReturn(status(CodeStatusResult.Status.NEW));
@@ -416,7 +416,7 @@ class PaymentResolutionJobTest {
         InnbucksApiClient innbucksApi = mock(InnbucksApiClient.class);
         // Deadline 10 minutes ago — far past the 2-minute grace.
         Payment open = tokenIssuedRow(Instant.now().minus(Duration.ofMinutes(10)));
-        when(payments.findByStatusAndPaymentRail(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
+        when(payments.findPollDue(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
                 .thenReturn(List.of(open));
         when(innbucksApi.isConfigured()).thenReturn(true);
         when(innbucksApi.inquireCodeStatus("701285660")).thenReturn(status(CodeStatusResult.Status.NEW));
@@ -439,7 +439,7 @@ class PaymentResolutionJobTest {
         PaymentMetrics metrics = new PaymentMetrics(new SimpleMeterRegistry());
         Payment unknown = tokenIssuedRow(Instant.now().minus(Duration.ofHours(2)));
         Payment erroring = tokenIssuedRow(Instant.now().minus(Duration.ofHours(3)));
-        when(payments.findByStatusAndPaymentRail(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
+        when(payments.findPollDue(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
                 .thenReturn(List.of(unknown, erroring));
         when(innbucksApi.isConfigured()).thenReturn(true);
         when(innbucksApi.inquireCodeStatus(unknown.getInnbucksCode()))
@@ -461,7 +461,7 @@ class PaymentResolutionJobTest {
         PaymentRecordService records = mock(PaymentRecordService.class);
         InnbucksApiClient innbucksApi = mock(InnbucksApiClient.class);
         Payment open = tokenIssuedRow(Instant.now().plus(Duration.ofMinutes(8)));
-        when(payments.findByStatusAndPaymentRail(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
+        when(payments.findPollDue(eq(Payment.PaymentStatus.TOKEN_ISSUED), eq(PaymentRail.INNBUCKS_CODE), any(Pageable.class)))
                 .thenReturn(List.of(open));
         when(innbucksApi.isConfigured()).thenReturn(false);
 

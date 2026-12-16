@@ -309,7 +309,12 @@ public class EcocashPaymentService {
                 .build();
         Payment opened;
         try {
-            opened = paymentRecordService.openPending(draft);
+            // The cap is counted again under a per-number lock in the same
+            // transaction as the insert (TIC-184): the count above ran before
+            // the hold call, so a burst for one phone could all pass it.
+            opened = paymentRecordService.openPendingUnderCap(promptCap(customerMsisdn), draft);
+        } catch (PaymentRecordService.PromptCapReachedException e) {
+            throw promptCapRefusal(customerMsisdn, e.recent(), Instant.now());
         } catch (org.springframework.dao.DataIntegrityViolationException e) {
             if (!PaymentRecordService.isActiveOrderConflict(e)) {
                 // A schema refusal, not a race: surface it as the defect it is.
@@ -470,12 +475,29 @@ public class EcocashPaymentService {
         if (recent.count() < max) {
             return;
         }
+        throw promptCapRefusal(msisdn, recent, now);
+    }
+
+    /** The cap re-checked at the insert, or null when the cap is off. */
+    private PaymentRecordService.PromptCap promptCap(String msisdn) {
+        int max = ecocashProperties.getMaxPromptsPerNumber();
+        if (max <= 0) {
+            return null;
+        }
+        return new PaymentRecordService.PromptCap(java.util.List.of(PaymentRail.ECOCASH), spellingsOf(msisdn),
+                Instant.now().minus(ecocashProperties.getPromptsPerNumberWindow()), max);
+    }
+
+    private InvalidPaymentRequestException promptCapRefusal(String msisdn,
+                                                            PaymentRecordService.RecentCharges recent, Instant now) {
+        int max = ecocashProperties.getMaxPromptsPerNumber();
+        Duration window = ecocashProperties.getPromptsPerNumberWindow();
         Instant frees = recent.oldest() == null ? now.plus(window) : recent.oldest().plus(window);
         long minutes = Math.max(1, (Duration.between(now, frees).toSeconds() + 59) / 60);
         metrics.incEcocashCharge("number_limited");
         log.warn("[ecocash] charge refused: {} prompts to {} in the last {} (max {})",
                 recent.count(), MsisdnMasking.mask(msisdn), window, max);
-        throw new InvalidPaymentRequestException(
+        return new InvalidPaymentRequestException(
                 "Too many EcoCash payment requests to this number. Try again in " + minutes
                         + (minutes == 1 ? " minute" : " minutes") + ", or pay with an InnBucks code.", 429);
     }
