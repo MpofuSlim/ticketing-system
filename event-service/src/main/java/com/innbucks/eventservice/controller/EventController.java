@@ -57,6 +57,9 @@ public class EventController {
      * a reject for everyone else.
      */
     private static final int MAX_PAGE_SIZE = 100;
+    /** TIC-186: a search keyword's length, and how deep a search may page. */
+    static final int MAX_SEARCH_LENGTH = 100;
+    static final int MAX_SEARCH_PAGE = 50;
 
     /**
      * Shared secret booking-service must present on the internal
@@ -1036,11 +1039,12 @@ public class EventController {
             @ApiResponse(responseCode = "400", description = "Missing or blank `q` parameter")
     })
     public ResponseEntity<ApiResult<Page<EventResponseDTO>>> searchEvents(
-            @Parameter(description = "Search keyword — matches title, description, or venue (case-insensitive substring)")
+            @Parameter(description = "Search keyword — matches title, description, or venue (case-insensitive "
+                    + "substring). At most " + MAX_SEARCH_LENGTH + " characters.")
             @RequestParam("q") String q,
 
-            @Parameter(description = "Zero-based page index")
-            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @Parameter(description = "Zero-based page index, at most " + MAX_SEARCH_PAGE)
+            @RequestParam(defaultValue = "0") @Min(0) @Max(MAX_SEARCH_PAGE) int page,
 
             @Parameter(description = "Page size")
             @RequestParam(defaultValue = "10") @Min(1) @Max(MAX_PAGE_SIZE) int size,
@@ -1051,6 +1055,13 @@ public class EventController {
         if (q == null || q.isBlank()) {
             return ResponseEntity.badRequest()
                     .body(ApiResult.error(HttpStatus.BAD_REQUEST, "Search keyword 'q' is required"));
+        }
+        if (q.strip().length() > MAX_SEARCH_LENGTH) {
+            // TIC-186: a substring search over three text columns; a long one costs
+            // Postgres a scan and becomes a public-page cache key of its own.
+            return ResponseEntity.badRequest()
+                    .body(ApiResult.error(HttpStatus.BAD_REQUEST,
+                            "Search keyword 'q' must be at most " + MAX_SEARCH_LENGTH + " characters"));
         }
         log.debug("GET /events/search q={} page={} size={} sortBy={}", q, page, size, sortBy);
         Page<EventResponseDTO> result = eventService.searchEvents(q, page, size, sortBy);
@@ -1353,10 +1364,19 @@ public class EventController {
             @ApiResponse(responseCode = "400", description = "Event not found or no banner uploaded")
     })
     public ResponseEntity<byte[]> getEventBanner(
-            @Parameter(description = "Event UUID") @PathVariable UUID id
+            @Parameter(description = "Event UUID") @PathVariable UUID id,
+            @Parameter(description = "The ETag of a copy the client already holds; a match is 304 with no body")
+            @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch
     ) {
-        EventService.BannerImage banner = eventService.getEventBanner(id);
+        EventService.BannerImage banner = eventService.getEventBanner(id, ifNoneMatch);
+        if (banner.notModified()) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED)
+                    .eTag(banner.etag())
+                    .cacheControl(CacheControl.maxAge(java.time.Duration.ofHours(1)).cachePublic())
+                    .build();
+        }
         return ResponseEntity.ok()
+                .eTag(banner.etag())
                 .contentType(MediaType.parseMediaType(banner.contentType()))
                 // OWASP A03: stop the browser MIME-sniffing the stored bytes into
                 // an executable type (e.g. HTML/JS) regardless of the served

@@ -4157,6 +4157,23 @@ sessions, statements recorded per thread by the `it`-profile `SqlRecorder`).
   sizes are explicit on the two collections, so they hold whatever the global
   setting becomes.
 
+## Event search and banners are bounded (event-service, TIC-186)
+
+**`GET /events/search` refuses a keyword over 100 characters (400 "Search
+keyword 'q' must be at most 100 characters") and a `page` over 50 (400, the
+`@Max` answer); `GET /events/{id}/banner` serves its bytes from memory and
+answers `If-None-Match` with 304.** Bot-attack review, 2026-12-16: a search is
+a substring scan over three text columns and every distinct keyword is a
+public-page cache entry, and a banner (up to 10 MB) was read from Postgres on
+every request.
+
+- **The banner's ETag is its event and version** (`"b-<eventId>-<millis>"`,
+  the same version the `bannerUrl`'s `?v=` carries), so a 304 reads no bytes.
+  Visibility (published, or the owner and staff) is read live on every request
+  before the cache is asked; only the bytes are cached (`cache/BannerCache`,
+  in the table below).
+- Pinned by `EventBannerCacheTest`.
+
 ## Caching: what is cached, what never is, and why
 
 **Local (per-pod) Caffeine caches sit on the hottest public reads; nothing
@@ -4173,6 +4190,7 @@ sibling services per request.
 | `category-layout` (seat) | eventId | 60s / 5000 | create / update / delete of a category in that event, on this pod | another replica serves the old name/price/sections ≤60s. `GET /seat-categories/by-events` reads and fills the same entries |
 | `event-lookups` (booking) | eventId | 60s / 5000 | nothing (event-service owns it) | ticket list title/venue/dates, and its UPCOMING/LIVE/PAST label, ≤60s old |
 | `seating-maps` (booking) | layout version id | 24h / 50 | nothing (an approved version never changes) | nothing: the TTL only bounds memory (TIC-6) |
+| `BannerCache` (event, its own Caffeine, not in the read-cache manager) | eventId + banner version (the `?v=` of `bannerUrl`) | 1h idle / 64 MiB of bytes (`events.banner-cache.max-bytes`, 0 = off; a banner over a quarter of it is not kept) | nothing: a replaced banner moves the version | nothing: who may see the banner is read live first (TIC-186) |
 
 - **What is cached is immutable snapshots, never entities or JSON.** Records
   rebuilt into a fresh DTO on every read, so one caller decorating or mutating
