@@ -55,6 +55,14 @@ public class CreateBookingRequestDTO {
                     + "TERMS_CHANGED. Leave it out when the event has none.")
     private Integer acceptedTermsVersion;
 
+    @Schema(example = "ZWG", nullable = true, allowableValues = {"USD", "ZWG"},
+            description = "Optional. The currency to pay in, any letter case: USD (the default) or ZWG. ZWG only "
+                    + "on an event that sells in ZWG (its zwgPricing is set, see GET /bookings/currencies/{eventId}); "
+                    + "otherwise 409 CURRENCY_NOT_OFFERED. Every amount on the booking is then in this currency, "
+                    + "fixed when the tickets are held.")
+    @Pattern(regexp = "(?i)\\s*(USD|ZWG)\\s*", message = "Must be USD or ZWG.")
+    private String currency;
+
     @Schema(description = "One entry per ticket to book, in the order the tickets should be issued. "
             + "Each may name the attendee who will hold that ticket.")
     @NotEmpty(message = "At least one seat is required")

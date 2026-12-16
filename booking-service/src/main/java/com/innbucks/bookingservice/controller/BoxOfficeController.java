@@ -76,6 +76,7 @@ public class BoxOfficeController {
                 "confirmationNumber": "INN-20261120-4F2A9C",
                 "status": "CONFIRMED",
                 "totalAmount": 300.00,
+                "currency": "USD",
                 "cashAmount": 300.00,
                 "paymentMethod": "CASH",
                 "paymentMethodLabel": "Cash (box office)",
@@ -95,6 +96,7 @@ public class BoxOfficeController {
                 "confirmationNumber": "INN-20261120-9D04E1",
                 "status": "CONFIRMED",
                 "totalAmount": 150.00,
+                "currency": "USD",
                 "cashAmount": 150.00,
                 "paymentMethod": "CASH",
                 "paymentMethodLabel": "Cash (box office)",
@@ -114,6 +116,7 @@ public class BoxOfficeController {
                 "confirmationNumber": "INN-20261120-1A2B3C",
                 "status": "PENDING",
                 "totalAmount": 150.00,
+                "currency": "USD",
                 "soldBy": "Tendai Moyo",
                 "expiresAt": "2026-11-20T10:07:00+02:00",
                 "items": [ { "categoryName": "VIP", "priceAtBooking": 150.00, "ticketNumber": "20261120-*****-**M4P" } ]
@@ -152,17 +155,17 @@ public class BoxOfficeController {
                     "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "createdAt": "2026-11-20T10:02:00+02:00",
                     "customerName": "Tatenda Chirwa", "customerPhone": "****0111", "tickets": 1, "amount": 150.00,
                     "paymentMethod": "ECOCASH", "paymentMethodLabel": "EcoCash", "status": "CONFIRMED",
-                    "commissionPercent": 5.00, "commission": 7.50 },
+                    "commissionPercent": 5.00, "commission": 7.50, "currency": "USD" },
                   { "bookingId": null, "confirmationNumber": "INN-20261120-9D04E1",
                     "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "createdAt": "2026-11-20T09:15:00+02:00",
                     "customerName": "Rufaro Moyo", "customerPhone": "****4567", "tickets": 2, "amount": 300.00,
                     "paymentMethod": "CASH", "paymentMethodLabel": "Cash (box office)", "status": "CONFIRMED",
-                    "commissionPercent": 5.00, "commission": 15.00 },
+                    "commissionPercent": 5.00, "commission": 15.00, "currency": "USD" },
                   { "bookingId": null, "confirmationNumber": "INN-20261120-77E0B2",
                     "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "createdAt": "2026-11-20T08:40:00+02:00",
                     "customerName": "Farai Dube", "customerPhone": "****9902", "tickets": 1, "amount": 150.00,
                     "paymentMethod": "CASH", "paymentMethodLabel": "Cash (box office)", "status": "VOIDED",
-                    "commissionPercent": 5.00, "commission": null }
+                    "commissionPercent": 5.00, "commission": null, "currency": "USD" }
                 ],
                 "totals": { "ticketsSold": 3, "cashTaken": 450.00, "cashVoided": 150.00, "onlineSales": 150.00,
                             "commissionEarned": 22.50, "handedOver": 200.00, "cashOwed": 100.00, "currency": "USD" },
@@ -325,7 +328,7 @@ public class BoxOfficeController {
             @ApiResponse(responseCode = "200", description = "Voided",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Voided",
                             value = """
-                                    { "code": "200 OK", "message": "Sale voided", "data": { "id": "9b2e4c1a-7d3f-4e5a-8b6c-1a2b3c4d5e6f", "confirmationNumber": "INN-20261120-4F2A9C", "status": "CANCELLED", "totalAmount": 300.00, "paymentMethod": "CASH", "soldBy": "organizer@example.com", "voidedBy": "organizer@example.com", "voidedAt": "2026-11-20T14:05:00+02:00", "voidReason": "Buyer changed their mind" } }"""))),
+                                    { "code": "200 OK", "message": "Sale voided", "data": { "id": "9b2e4c1a-7d3f-4e5a-8b6c-1a2b3c4d5e6f", "confirmationNumber": "INN-20261120-4F2A9C", "status": "CANCELLED", "totalAmount": 300.00, "currency": "USD", "paymentMethod": "CASH", "soldBy": "organizer@example.com", "voidedBy": "organizer@example.com", "voidedAt": "2026-11-20T14:05:00+02:00", "voidReason": "Buyer changed their mind" } }"""))),
             @ApiResponse(responseCode = "400", description = "No reason",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "No reason",
                             value = """

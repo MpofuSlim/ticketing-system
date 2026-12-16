@@ -127,7 +127,8 @@ public class SalesAgentReportService {
                     b.getCreatedAt(), b.getCustomerName(), MsisdnMasking.mask(b.getPhoneNumber()), tickets(b),
                     scale2(b.getTotalAmount()), PaymentMethods.code(b.getPaymentRail()),
                     PaymentMethods.label(b.getPaymentRail()), status(b), b.getAgentCommissionPercent(),
-                    b.getStatus() == Booking.BookingStatus.CONFIRMED ? b.getAgentCommissionAmount() : null));
+                    b.getStatus() == Booking.BookingStatus.CONFIRMED ? b.getAgentCommissionAmount() : null,
+                    b.currencyOr(currency)));
         }
         entries.sort(Comparator.comparing(AgentSalesReportDTO.Entry::createdAt,
                 Comparator.nullsLast(Comparator.reverseOrder())));

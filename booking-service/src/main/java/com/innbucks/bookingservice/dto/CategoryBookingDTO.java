@@ -57,6 +57,8 @@ public class CategoryBookingDTO {
      */
     private String ticketNumber;
     private BigDecimal priceAtBooking;
+    /** The currency of priceAtBooking and discountAmount: the booking's, USD or ZWG (TIC-180). */
+    private String currency;
     /** The price tier the ticket was sold at; absent at the full price. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String priceTierName;

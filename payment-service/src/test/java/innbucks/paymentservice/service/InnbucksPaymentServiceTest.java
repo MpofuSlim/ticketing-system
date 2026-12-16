@@ -525,6 +525,24 @@ class InnbucksPaymentServiceTest {
     }
 
     @Test
+    void aZwgBooking_isRefusedOnTheUsdCell_beforeAnyCodeOrLedgerRow() {
+        // TIC-180: booking-service now prices a ZWG booking in ZWG and says so
+        // ("currency":"ZWG"); the InnBucks code is charged in the USD merchant
+        // account, so it must keep refusing it (the buyer pays by EcoCash or Paynow).
+        service = serviceWith("USD");
+        when(bookings.getBooking(bookingId)).thenReturn(Map.of(
+                "totalAmount", new BigDecimal("268.00"), "currency", "ZWG"));
+
+        InvalidPaymentRequestException ex = assertThrows(InvalidPaymentRequestException.class,
+                () -> processBooking("+263771234567"));
+
+        assertEquals(422, ex.getStatusCode());
+        assertEquals("InnBucks cannot take payment in ZWG — please use another payment method", ex.getMessage());
+        verify(records, never()).openPending(any());
+        verifyNoInteractions(innbucksApi);
+    }
+
+    @Test
     void orderCurrency_matchingTheCell_isAcceptedCaseInsensitively() {
         service = serviceWith("KES");
         when(bookings.getBooking(bookingId)).thenReturn(Map.of(

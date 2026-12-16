@@ -90,6 +90,21 @@ class PostponementRefundOfferTest {
     }
 
     @Test
+    void aZwgBooking_isOfferedBackInZwg() {
+        // TIC-180: a refund is in the currency paid.
+        window(LocalDateTime.now(ZoneOffset.UTC).minusHours(1), LocalDateTime.now(ZoneOffset.UTC).plusDays(5));
+        Booking b = paid();
+        b.setCurrency("ZWG");
+        b.setTotalAmount(new BigDecimal("670.00"));
+
+        PostponementRefundService.Offer offer = service.offer(b);
+
+        assertThat(offer.currency()).isEqualTo("ZWG");
+        assertThat(offer.amount()).isEqualByComparingTo("670.00");
+        assertThat(RefundWording.moneyBack(offer.amount(), offer.currency(), false, false)).contains("ZWG 670.00");
+    }
+
+    @Test
     void theOfferRefusesInTheRefundsOwnWords_andTheQuietOneIsEmpty() {
         window(LocalDateTime.now(ZoneOffset.UTC).minusDays(2), LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
         Booking b = paid();

@@ -167,7 +167,7 @@ public class PostponementRefundService {
         requireWindowOpen(snapshot, window, LocalDateTime.now(ZoneOffset.UTC));
         BigDecimal points = snapshot.getPointsUsed();
         return new Offer(window.getTitle(), window.getRefundWindowUntil(), RefundRecorder.amountPaid(snapshot),
-                refundRecorder.currency(), points != null && points.signum() > 0,
+                refundRecorder.currencyOf(snapshot), points != null && points.signum() > 0,
                 RefundRecorder.refundedBy(snapshot) == BookingRefund.RefundedBy.ORGANIZER);
     }
 

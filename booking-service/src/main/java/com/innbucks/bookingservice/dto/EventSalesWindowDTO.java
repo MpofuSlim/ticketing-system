@@ -68,4 +68,12 @@ public class EventSalesWindowDTO {
      * gave its buyer ({@code QueueService.requirePass}).
      */
     private Integer queueAdmitPerMinute;
+
+    /**
+     * Whether the event also sells in ZWG (event-service V36, TIC-180): null =
+     * USD only, {@code OFFICIAL_RATE} (USD price x InnBucks' official rate) or
+     * {@code OWN_PRICES} (each ticket type's own ZWG price). Read live before
+     * every booking, never cached.
+     */
+    private String zwgPricing;
 }

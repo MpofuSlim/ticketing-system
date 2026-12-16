@@ -591,6 +591,31 @@ class TicketDeliveryServiceTest {
     }
 
     @Test
+    void aZwgBooking_isShownInZwg_inTheCaptionAndTheReceipt() {
+        // TIC-180: every amount we send is in the BOOKING's currency, never the
+        // cell's: a ZWG booking on a USD cell reads "ZWG 268.00", not "$268.00".
+        Fixture f = fixture();
+        Booking booking = bookingWithOneTicket();
+        booking.setUserEmail("alice@example.com");
+        booking.setCurrency("ZWG");
+        booking.setTotalAmount(new java.math.BigDecimal("268.00"));
+        BookingItem ticket = ticketFor("TN-SELF", "Alice Moyo", "ALICE@example.com", null);
+        ticket.setPriceAtBooking(new java.math.BigDecimal("268.00"));
+        booking.setItems(List.of(ticket));
+
+        f.service().deliver(booking);
+
+        ArgumentCaptor<String> caption = ArgumentCaptor.forClass(String.class);
+        verify(f.whatsApp()).sendEventQrCode(eq("+263782606983"), caption.capture(), contains("TN-SELF"));
+        assertTrue(caption.getValue().contains("total ZWG 268.00"), caption.getValue());
+        assertFalse(caption.getValue().contains("$"), caption.getValue());
+        ArgumentCaptor<String> receipt = ArgumentCaptor.forClass(String.class);
+        verify(f.email()).sendEmail(eq("alice@example.com"), anyString(), receipt.capture(), anyString());
+        assertTrue(receipt.getValue().contains("Total: ZWG 268.00"), receipt.getValue());
+        assertFalse(receipt.getValue().contains("$"), receipt.getValue());
+    }
+
+    @Test
     void failedAttendeeQr_theirEmailAdmitsIt_insteadOfClaimingWhatsAppDelivery() {
         // The QR send runs before the email is built, so the email must report
         // the outcome: a guest told "it's on your WhatsApp" when it isn't

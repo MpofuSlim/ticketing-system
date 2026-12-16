@@ -76,6 +76,15 @@ class OutboundClientsArePooledTest {
     }
 
     @Test
+    @DisplayName("InnRewards' official rate (TIC-180): pooled, its own 2s/3s")
+    void loyaltyRate() {
+        com.innbucks.bookingservice.zwg.ZwgProperties props = new com.innbucks.bookingservice.zwg.ZwgProperties();
+        RestClient client = new com.innbucks.bookingservice.zwg.ZwgConfig().loyaltyRateRestClient(props, POOL, null);
+
+        assertPooled(client, 2000, 3000);
+    }
+
+    @Test
     @DisplayName("Feign: the load-balanced client wraps ApacheHttp5Client over the SAME pooled client, and no second pool exists")
     void feignRidesTheSharedPool() {
         new ApplicationContextRunner()

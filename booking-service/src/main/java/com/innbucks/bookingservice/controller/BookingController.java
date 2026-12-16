@@ -178,6 +178,19 @@ public class BookingController {
     static final String EXAMPLE_ADD_ON_SOLD_OUT = """
             { "code": "409 CONFLICT", "message": "Only 1 \\"Parking pass\\" left. Please choose fewer.", "data": { "errorCode": "ADD_ON_SOLD_OUT", "addOnId": "a1b2c3d4-0e1f-4a2b-8c3d-4e5f6a7b8c01", "remaining": 1 } }
             """;
+    // POST /bookings in ZWG (TIC-180).
+    public static final String EXAMPLE_CURRENCY_NOT_OFFERED = """
+            { "code": "409 CONFLICT", "message": "This event sells in USD only.", "data": { "errorCode": "CURRENCY_NOT_OFFERED" } }
+            """;
+    public static final String EXAMPLE_TICKET_TYPE_NOT_IN_ZWG = """
+            { "code": "409 CONFLICT", "message": "\\"General\\" isn't sold in ZWG. Pay in USD or choose another ticket type.", "data": { "errorCode": "CURRENCY_NOT_OFFERED", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11" } }
+            """;
+    public static final String EXAMPLE_NO_ZWG_RATE = """
+            { "code": "409 CONFLICT", "message": "ZWG isn't available for this event right now. Please pay in USD.", "data": { "errorCode": "CURRENCY_NOT_OFFERED" } }
+            """;
+    public static final String EXAMPLE_ZWG_RATE_UNCHECKED = """
+            { "code": "503 SERVICE_UNAVAILABLE", "message": "We couldn't check the ZWG rate just now. Please try again.", "data": { "errorCode": "TRY_AGAIN" } }
+            """;
     static final String EXAMPLE_EVENT_UNCHECKED = """
             { "code": "503 SERVICE_UNAVAILABLE", "message": "We couldn't check this event just now. Please try again.", "data": { "errorCode": "TRY_AGAIN" } }
             """;
@@ -198,7 +211,12 @@ public class BookingController {
             "attendee with their own `phoneNumber` receives their ticket directly and the purchaser does NOT get a copy (if that " +
             "send fails, the QR falls back to the purchaser to forward). Tickets without an attendee phone go to the purchaser; an " +
             "attendee `email` additionally gets a one-ticket confirmation. The purchaser's email remains the full-booking receipt. " +
-            "An attendee phone is validated exactly like the purchaser's (400 on a malformed number, stored E.164).")
+            "An attendee phone is validated exactly like the purchaser's (400 on a malformed number, stored E.164).\n\n" +
+            "**Currency (TIC-180):** optional `currency`, USD (the default) or ZWG, any case. ZWG only on an event that sells in ZWG " +
+            "(see GET /bookings/currencies/{eventId}): every amount on the booking (totalAmount, discountAmount, addOnsAmount, each " +
+            "item's priceAtBooking and add-on price) is then in ZWG, fixed now, and the booking's `currency` says so. Refusals: " +
+            "409 CURRENCY_NOT_OFFERED (the event sells in USD only, a ticket type has no ZWG price, or there is no official rate " +
+            "right now) and 503 TRY_AGAIN (the rate could not be checked).")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "201",
@@ -219,6 +237,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "PENDING",
                                         "totalAmount": 200.00,
+                                        "currency": "USD",
                                         "tenantUserUuid": "7e9a1c2b-4d5f-46a7-89b0-1c2d3e4f5a6b",
                                         "pointsUsed": null,
                                         "cashAmount": null,
@@ -277,6 +296,9 @@ public class BookingController {
                                     """),
                             @ExampleObject(name = "Unreadable field (an id that is not a UUID), keyed by its JSON path", value = """
                                     { "code": "400 BAD_REQUEST", "message": "Validation failed", "data": { "seats[0].categoryId": "Must be a valid UUID." } }
+                                    """),
+                            @ExampleObject(name = "currency neither USD nor ZWG", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "Validation failed", "data": { "currency": "Must be USD or ZWG." } }
                                     """),
                             @ExampleObject(name = "Body is not JSON", value = """
                                     { "code": "400 BAD_REQUEST", "message": "Validation failed", "data": { "body": "The request body is not valid JSON." } }
@@ -363,6 +385,12 @@ public class BookingController {
                             @ExampleObject(name = "Promo code used up", value = """
                             { "code": "409 CONFLICT", "message": "This promo code has been used up.", "data": { "errorCode": "PROMO_CODE_USED_UP" } }
                             """),
+                            @ExampleObject(name = "ZWG: the event sells in USD only, or ZWG is switched off (CURRENCY_NOT_OFFERED)",
+                                    value = EXAMPLE_CURRENCY_NOT_OFFERED),
+                            @ExampleObject(name = "ZWG: a ticket type with no ZWG price (CURRENCY_NOT_OFFERED)",
+                                    value = EXAMPLE_TICKET_TYPE_NOT_IN_ZWG),
+                            @ExampleObject(name = "ZWG: no official rate right now (CURRENCY_NOT_OFFERED)",
+                                    value = EXAMPLE_NO_ZWG_RATE),
                             @ExampleObject(name = "Promo code limit reached for this buyer", value = """
                             { "code": "409 CONFLICT", "message": "You've already used this promo code as many times as it allows.", "data": { "errorCode": "PROMO_CODE_LIMIT_REACHED" } }
                             """)
@@ -395,6 +423,8 @@ public class BookingController {
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Could not check whether the event is on sale (TRY_AGAIN)",
                                     value = EXAMPLE_EVENT_UNCHECKED),
+                            @ExampleObject(name = "ZWG: could not check the official rate (TRY_AGAIN)",
+                                    value = EXAMPLE_ZWG_RATE_UNCHECKED),
                             @ExampleObject(name = "Hold lost a lock race twice, or its references kept clashing (TRY_AGAIN)", value = """
                                     { "code": "503 SERVICE_UNAVAILABLE", "message": "We couldn't reserve your tickets just now. Please try again.", "data": { "errorCode": "TRY_AGAIN" } }
                                     """),
@@ -573,6 +603,7 @@ public class BookingController {
                                           "confirmationNumber": "INN-20260502-AB12CD",
                                           "status": "CONFIRMED",
                                           "totalAmount": 200.00,
+                                          "currency": "USD",
                                           "items": [
                                             {
                                               "seatId": "11111111-2222-3333-4444-555555555555",
@@ -634,6 +665,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "CONFIRMED",
                                         "totalAmount": 100.00,
+                                        "currency": "USD",
                                         "items": [
                                           {
                                             "seatId": "11111111-2222-3333-4444-555555555555",
@@ -711,6 +743,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "CONFIRMED",
                                         "totalAmount": 100.00,
+                                        "currency": "USD",
                                         "items": [
                                           {
                                             "seatId": "11111111-2222-3333-4444-555555555555",
@@ -788,6 +821,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "PENDING",
                                         "totalAmount": 100.00,
+                                        "currency": "USD",
                                         "items": [
                                           {
                                             "seatId": "11111111-2222-3333-4444-555555555555",
@@ -815,6 +849,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "CONFIRMED",
                                         "totalAmount": 100.00,
+                                        "currency": "USD",
                                         "items": [
                                           {
                                             "seatId": "11111111-2222-3333-4444-555555555555",
@@ -928,6 +963,7 @@ public class BookingController {
                                           "window": "UPCOMING",
                                           "live": false,
                                           "totalAmount": 100.00,
+                                          "currency": "USD",
                                           "items": [
                                             {
                                               "seatId": "11111111-2222-3333-4444-555555555555",
@@ -1036,6 +1072,7 @@ public class BookingController {
                                           "window": "UPCOMING",
                                           "live": false,
                                           "totalAmount": 100.00,
+                                          "currency": "USD",
                                           "items": [
                                             {
                                               "seatId": "11111111-2222-3333-4444-555555555555",
@@ -1783,6 +1820,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "CONFIRMED",
                                         "totalAmount": 100.00,
+                                        "currency": "USD",
                                         "items": [
                                           {
                                             "seatId": "11111111-2222-3333-4444-555555555555",
@@ -1868,6 +1906,7 @@ public class BookingController {
                                           "confirmationNumber": "INN-20260502-AB12CD",
                                           "status": "CONFIRMED",
                                           "totalAmount": 100.00,
+                                          "currency": "USD",
                                           "items": [
                                             {
                                               "seatId": "11111111-2222-3333-4444-555555555555",
@@ -1983,6 +2022,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "CANCELLED",
                                         "totalAmount": 100.00,
+                                        "currency": "USD",
                                         "items": [
                                           {
                                             "seatId": "11111111-2222-3333-4444-555555555555",
@@ -2082,6 +2122,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "CANCELLED",
                                         "totalAmount": 100.00,
+                                        "currency": "USD",
                                         "items": [
                                           {
                                             "seatId": "11111111-2222-3333-4444-555555555555",
@@ -2177,6 +2218,7 @@ public class BookingController {
                                         "confirmationNumber": "INN-20260502-AB12CD",
                                         "status": "CONFIRMED",
                                         "totalAmount": 100.00,
+                                        "currency": "USD",
                                         "items": [
                                           {
                                             "seatId": "11111111-2222-3333-4444-555555555555",

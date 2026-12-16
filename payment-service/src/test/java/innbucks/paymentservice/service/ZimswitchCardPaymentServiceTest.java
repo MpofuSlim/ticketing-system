@@ -348,6 +348,27 @@ class ZimswitchCardPaymentServiceTest {
         verify(client, never()).prepareCheckout(anyString(), anyLong(), anyString());
     }
 
+    @Test
+    @DisplayName("a ZWG booking (TIC-180) is refused by the USD card rail before any checkout")
+    void startCheckout_zwgBooking_isRefusedBeforeTheSlot() {
+        OrderGatewayRegistry registry = mock(OrderGatewayRegistry.class);
+        innbucks.paymentservice.order.OrderGateway gateway = mock(innbucks.paymentservice.order.OrderGateway.class);
+        String bookingId = java.util.UUID.randomUUID().toString();
+        when(registry.forType(innbucks.paymentservice.order.OrderType.BOOKING)).thenReturn(gateway);
+        when(gateway.fetch(bookingId)).thenReturn(new innbucks.paymentservice.order.OrderSnapshot(
+                bookingId, 26800, "ZWG", "+263771234567", "TKZ", "Ticketize tickets", true));
+        ZimswitchCardPaymentService usdCell = cardServiceOver(registry);
+        when(client.canStartCheckout()).thenReturn(true);
+
+        assertThatThrownBy(() -> usdCell.startCheckout(innbucks.paymentservice.order.OrderType.BOOKING, bookingId))
+                .isInstanceOf(InvalidPaymentRequestException.class)
+                .hasMessage("Card cannot take payment in ZWG — please use another payment method")
+                .satisfies(e -> assertThat(((InvalidPaymentRequestException) e).getStatusCode()).isEqualTo(422));
+        verify(gateway, never()).extendHold(anyString(), any());
+        verify(records, never()).openPending(any());
+        verify(client, never()).prepareCheckout(anyString(), anyLong(), anyString());
+    }
+
     /** A healthy card rail over the given registry, for the startCheckout happy path. */
     private ZimswitchCardPaymentService cardServiceOver(OrderGatewayRegistry registry) {
         ZimswitchCardPaymentService s = new ZimswitchCardPaymentService(

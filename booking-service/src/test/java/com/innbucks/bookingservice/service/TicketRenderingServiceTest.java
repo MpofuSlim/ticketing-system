@@ -160,6 +160,19 @@ class TicketRenderingServiceTest {
     }
 
     @Test
+    void aZwgBooking_pageAndEmailShowTheTotalInZwg() {
+        // TIC-180: the booking's own currency, never the cell's.
+        Booking b = booking(Booking.BookingStatus.CONFIRMED);
+        b.setCurrency("ZWG");
+        b.setTotalAmount(new java.math.BigDecimal("268.00"));
+        when(repo.findByIdWithItems(b.getId())).thenReturn(Optional.of(b));
+
+        assertThat(service.ticketPageHtml(b.getId(), BASE).orElseThrow())
+                .contains("Total paid: ZWG 268.00").doesNotContain("$268");
+        assertThat(service.confirmationEmailHtml(b, BASE)).contains("Total paid: ZWG 268.00");
+    }
+
+    @Test
     void aTicketAtTheFullPrice_printsTheCategoryAlone() {
         Booking b = booking(Booking.BookingStatus.CONFIRMED);
         when(repo.findByIdWithItems(b.getId())).thenReturn(Optional.of(b));

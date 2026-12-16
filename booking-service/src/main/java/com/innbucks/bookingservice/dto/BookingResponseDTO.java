@@ -24,6 +24,12 @@ public class BookingResponseDTO {
     private String confirmationNumber;
     private Booking.BookingStatus status;
     private BigDecimal totalAmount;
+    // The currency of every amount on the booking (TIC-180): USD (the cell's)
+    // or ZWG, fixed when the tickets were held. Never null in a response: a
+    // booking made before it existed is in the cell's currency.
+    @io.swagger.v3.oas.annotations.media.Schema(example = "USD",
+            description = "The currency of totalAmount, discountAmount, addOnsAmount and every item's price: USD or ZWG.")
+    private String currency;
     // Stable cross-service organizer identifier — mirrors events.tenant_user_uuid.
     // Captured at booking creation via EventLookupDTO; the loyalty attribution
     // key and the ticket-scan ownership pointer.
