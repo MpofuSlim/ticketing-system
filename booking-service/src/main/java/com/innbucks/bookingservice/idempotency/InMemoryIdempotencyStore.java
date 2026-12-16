@@ -5,6 +5,8 @@ import org.springframework.stereotype.Component;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
 
 @Component
 public class InMemoryIdempotencyStore implements IdempotencyStore {
@@ -48,6 +50,21 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
     @Override
     public void release(String key) {
         entries.remove(key);
+    }
+
+    private final ConcurrentHashMap<Long, AtomicLong> guestBytes = new ConcurrentHashMap<>();
+
+    @Override
+    public boolean claimGuestBudget(long bytes, long maxBytes, long windowSeconds) {
+        long window = Instant.now().getEpochSecond() / windowSeconds;
+        guestBytes.keySet().removeIf(w -> w < window - 1);
+        AtomicLong used =
+                guestBytes.computeIfAbsent(window, w -> new AtomicLong());
+        if (used.addAndGet(bytes) > maxBytes) {
+            used.addAndGet(-bytes);
+            return false;
+        }
+        return true;
     }
 
     private record Entry(IdempotencyEntry payload, long expiresAtEpochSeconds) {

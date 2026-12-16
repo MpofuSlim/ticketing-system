@@ -259,6 +259,10 @@ app:
     tier-reminder-cron: ${BOOKING_TIER_REMINDER_CRON:0 25 * * * *}
   idempotency:
     store: ${IDEMPOTENCY_STORE:memory}
+    # TIC-183: a guest's replay is kept this long (not 24 h), and all guests
+    # together may store at most this many bytes per window (live: at most twice).
+    guest-ttl-seconds: ${BOOKING_IDEMPOTENCY_GUEST_TTL_SECONDS:900}
+    guest-budget-bytes: ${BOOKING_IDEMPOTENCY_GUEST_BUDGET_BYTES:33554432}
   # Platform -> event-organizer commission invoicing. Rates are percentages
   # (10.0 = 10%); both are snapshotted onto every invoice at generation. The
   # generation + overdue jobs are ShedLock-guarded and run in the small hours UTC.
