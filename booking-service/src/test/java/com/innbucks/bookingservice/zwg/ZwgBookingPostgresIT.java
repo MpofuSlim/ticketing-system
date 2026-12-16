@@ -199,7 +199,7 @@ class ZwgBookingPostgresIT extends BookingStockPostgresTestBase {
         book("ZWG", null, "[{\"categoryId\":\"%s\"}]".formatted(general))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message").value(
-                        "\"General\" isn't sold in ZWG. Pay in USD or choose another ticket type."))
+                        "\"General\" isn't sold in ZiG. Pay in USD or choose another ticket type."))
                 .andExpect(jsonPath("$.data.errorCode").value("CURRENCY_NOT_OFFERED"))
                 .andExpect(jsonPath("$.data.categoryId").value(general.toString()));
 

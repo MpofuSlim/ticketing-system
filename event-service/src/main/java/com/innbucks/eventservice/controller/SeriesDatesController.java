@@ -50,6 +50,9 @@ public class SeriesDatesController {
                     every month with such a date, for the picker's month list. Leave month out to get the month of
                     the next date.
 
+                    When the dates also sell in ZiG, priceFrom.zwg is the same "from" price in ZiG (TIC-181), whole
+                    ZiG, worked out exactly as a ZiG booking rounds; absent otherwise.
+
                     The dates may be up to 30 seconds behind an organizer's change, and priceFrom and availability
                     up to about a minute behind sales. They are for display: the booking itself checks the stock
                     and the price.""")
@@ -68,7 +71,9 @@ public class SeriesDatesController {
                                          "salesStartDateTime":"2026-11-20T19:00:00+02:00",
                                          "salesEndDateTime":"2026-12-04T18:30:00+02:00",
                                          "priceFrom":{"currentPrice":80.00,"fullPrice":120.00,"tierName":"Early bird",
-                                           "categoryName":"Standard","soldOut":false},
+                                           "categoryName":"Standard","soldOut":false,
+                                           "zwg":{"currentPrice":2147.00,"fullPrice":3220.00,"tierName":"Early bird",
+                                             "categoryName":"Standard","soldOut":false}},
                                          "availability":"FEW_LEFT"},
                                         {"eventId":"2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091",
                                          "startDateTime":"2026-12-11T19:00:00+02:00","endDateTime":"2026-12-11T21:00:00+02:00",

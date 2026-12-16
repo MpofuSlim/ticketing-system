@@ -337,6 +337,12 @@ class SeatCategoryGatewayContractTest {
                 .formatted(eventId, name, price, availableSeats, tiers);
     }
 
+    /** A category JSON object from {@link #category} with an own ZWG price added (TIC-181). */
+    private static String withZwgPrice(String category, String zwgPrice) {
+        int end = category.lastIndexOf('}');
+        return category.substring(0, end) + ", \"zwgPrice\": " + zwgPrice + " }";
+    }
+
     private static void stubByEvents(String eventIds, String... categories) {
         wireMock.stubFor(get(urlPathEqualTo("/seat-categories/by-events"))
                 .withQueryParam("eventIds", equalTo(eventIds))
@@ -420,6 +426,51 @@ class SeatCategoryGatewayContractTest {
 
         assertEquals("Standard", from.getCategoryName());
         assertEquals(null, from.getTierName());
+    }
+
+    @Test
+    @DisplayName("priceFrom.zwg (TIC-181): own prices from each type's own ZiG price, types with none skipped")
+    void priceFrom_zwgAtOwnPrices() {
+        UUID event = UUID.randomUUID();
+        UUID usdOnly = UUID.randomUUID();
+        stubByEvents(event + "," + usdOnly,
+                withZwgPrice(category(event, "VIP", "150.00", 13, """
+                        [ { "name": "Early bird", "price": 100.00, "endsAt": "2026-09-08T23:59:59+02:00",
+                            "quantity": 100, "sold": 37 } ]"""), "4020.00"),
+                category(event, "Balcony", "120.00", 40, "[]"),
+                category(usdOnly, "GA", "60.00", 10, "[]"));
+
+        java.util.Map<UUID, com.innbucks.eventservice.dto.EventPriceFromDTO> prices = cachedGateway()
+                .fetchPriceFrom(List.of(event, usdOnly),
+                        java.util.Map.of(event, com.innbucks.eventservice.zwg.ZwgFromPrice.ownPrices()));
+
+        com.innbucks.eventservice.dto.EventPriceFromDTO.ZwgPriceFrom zwg = prices.get(event).getZwg();
+        // Balcony has no ZiG price: VIP is the cheapest in ZiG. 100 x 4020 / 150 = 2680.
+        assertEquals("VIP", zwg.getCategoryName());
+        assertEquals("2680.00", zwg.getCurrentPrice().toPlainString());
+        assertEquals("4020.00", zwg.getFullPrice().toPlainString());
+        assertEquals("Early bird", zwg.getTierName());
+        assertTrue(!zwg.isSoldOut());
+        // An event not named sells in USD only: no ZiG figure at all.
+        assertEquals(null, prices.get(usdOnly).getZwg());
+    }
+
+    @Test
+    @DisplayName("priceFrom.zwg (TIC-181): official rate converts the cheapest USD ticket; one-arg call has none")
+    void priceFrom_zwgAtTheOfficialRate() {
+        UUID event = UUID.randomUUID();
+        stubByEvents(event.toString(),
+                category(event, "VIP", "10.00", 5, "[]"),
+                category(event, "GA", "4.00", 5, "[]"));
+        SeatCategoryGateway gateway = cachedGateway();
+
+        com.innbucks.eventservice.dto.EventPriceFromDTO from = gateway.fetchPriceFrom(List.of(event),
+                java.util.Map.of(event, com.innbucks.eventservice.zwg.ZwgFromPrice.officialRate(
+                        new BigDecimal("26.83")))).get(event);
+        assertEquals("GA", from.getZwg().getCategoryName());
+        assertEquals("107.00", from.getZwg().getCurrentPrice().toPlainString());   // 107.32
+
+        assertEquals(null, gateway.fetchPriceFrom(List.of(event)).get(event).getZwg());
     }
 
     @Test

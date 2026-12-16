@@ -412,7 +412,7 @@ public class EventService {
                 : seatCategoryGateway.fetchForEvent(eventId));
         // The same answer the lists give. For the public it comes from the
         // layout fetchForEvent just cached; it is still worked out now.
-        response.setPriceFrom(priceFrom(List.of(eventId)).get(eventId));
+        response.setPriceFrom(priceFrom(Collections.singletonMap(eventId, zwgPricingOf(event))).get(eventId));
         response.setSeatingMap(seatingMaps(List.of(eventId)).get(eventId));
         // What checkout must show (V16): the current terms text and the
         // questions. Read live, like the row; the detail is the one response
@@ -617,7 +617,13 @@ public class EventService {
                 .filter(Objects::nonNull)
                 .map(EventSnapshot::tenantUserUuid)
                 .toList());
-        Map<UUID, EventPriceFromDTO> prices = priceFrom(ids);
+        Map<UUID, String> zwgPricing = new java.util.LinkedHashMap<>();
+        for (EventSnapshot snapshot : content) {
+            if (snapshot != null && snapshot.eventId() != null) {
+                zwgPricing.put(snapshot.eventId(), snapshot.zwgPricing());
+            }
+        }
+        Map<UUID, EventPriceFromDTO> prices = priceFrom(zwgPricing);
         Map<UUID, UUID> maps = seatingMaps(ids);
         return page.map(snapshot -> {
             EventResponseDTO dto = snapshot.toDto();
@@ -638,12 +644,29 @@ public class EventService {
      * events not in this pod's category cache, worked out now, never cached.
      * Empty when seat-service could not be asked: the page still serves.
      */
-    private Map<UUID, EventPriceFromDTO> priceFrom(List<UUID> eventIds) {
-        if (eventIds.isEmpty()) {
+    private Map<UUID, EventPriceFromDTO> priceFrom(Map<UUID, String> zwgPricingByEvent) {
+        if (zwgPricingByEvent.isEmpty()) {
             return Collections.emptyMap();
         }
-        Map<UUID, EventPriceFromDTO> prices = seatCategoryGateway.fetchPriceFrom(eventIds);
+        // The ZiG figure (TIC-181) for the events that also sell in ZiG: own
+        // prices, or the official rate read once for the page. Best-effort.
+        Map<UUID, com.innbucks.eventservice.zwg.ZwgFromPrice> zwg = zwgFromPrices == null
+                ? Collections.emptyMap() : zwgFromPrices.forEvents(zwgPricingByEvent);
+        Map<UUID, EventPriceFromDTO> prices = seatCategoryGateway.fetchPriceFrom(
+                new java.util.ArrayList<>(zwgPricingByEvent.keySet()), zwg);
         return prices == null ? Collections.emptyMap() : prices;
+    }
+
+    private static String zwgPricingOf(Event event) {
+        return event == null || event.getZwgPricing() == null ? null : event.getZwgPricing().name();
+    }
+
+    private com.innbucks.eventservice.zwg.ZwgFromPrices zwgFromPrices;
+
+    /** The ZiG "from" price (TIC-181); absent in hand-built tests, where no event shows one. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setZwgFromPrices(com.innbucks.eventservice.zwg.ZwgFromPrices zwgFromPrices) {
+        this.zwgFromPrices = zwgFromPrices;
     }
 
     /**
@@ -672,7 +695,13 @@ public class EventService {
         if (activeCounts == null) activeCounts = Collections.emptyMap();
         Map<UUID, Long> finalCounts = activeCounts;
         Map<UUID, OrganizerDTO> organizers = resolveOrganizers(content);
-        Map<UUID, EventPriceFromDTO> prices = priceFrom(ids);
+        Map<UUID, String> zwgPricing = new java.util.LinkedHashMap<>();
+        for (Event e : content) {
+            if (e.getEventId() != null) {
+                zwgPricing.put(e.getEventId(), zwgPricingOf(e));
+            }
+        }
+        Map<UUID, EventPriceFromDTO> prices = priceFrom(zwgPricing);
         Map<UUID, UUID> maps = seatingMaps(ids);
         return page.map(e -> {
             EventResponseDTO dto = toDtoWithAvailability(e, finalCounts);

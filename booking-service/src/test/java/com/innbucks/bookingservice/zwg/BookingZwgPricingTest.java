@@ -193,7 +193,7 @@ class BookingZwgPricingTest {
         ApiProblemException ex = org.junit.jupiter.api.Assertions.assertThrows(ApiProblemException.class,
                 () -> service(checkout(true)).createBooking(null, PHONE, request("ZWG", VIP, GA)));
         assertRefused(ex, HttpStatus.CONFLICT, "CURRENCY_NOT_OFFERED",
-                "\"General\" isn't sold in ZWG. Pay in USD or choose another ticket type.");
+                "\"General\" isn't sold in ZiG. Pay in USD or choose another ticket type.");
         assertThat(ex.data()).containsEntry("categoryId", GA);
         verifyNoInteractions(inventory);
         verify(bookingRepo, never()).save(any());
@@ -206,13 +206,13 @@ class BookingZwgPricingTest {
         ApiProblemException noRate = org.junit.jupiter.api.Assertions.assertThrows(ApiProblemException.class,
                 () -> service(checkout(true)).createBooking(null, PHONE, request("ZWG", GA)));
         assertRefused(noRate, HttpStatus.CONFLICT, "CURRENCY_NOT_OFFERED",
-                "ZWG isn't available for this event right now. Please pay in USD.");
+                "ZiG isn't available for this event right now. Please pay in USD.");
 
         when(rates.rateFor("ZWG")).thenReturn(new LoyaltyExchangeRateClient.Unavailable("503"));
         ApiProblemException unchecked = org.junit.jupiter.api.Assertions.assertThrows(ApiProblemException.class,
                 () -> service(checkout(true)).createBooking(null, PHONE, request("ZWG", GA)));
         assertRefused(unchecked, HttpStatus.SERVICE_UNAVAILABLE, "TRY_AGAIN",
-                "We couldn't check the ZWG rate just now. Please try again.");
+                "We couldn't check the ZiG rate just now. Please try again.");
         verifyNoInteractions(inventory);
         verify(bookingRepo, never()).save(any());
     }
@@ -329,6 +329,6 @@ class BookingZwgPricingTest {
         assertThat(unchecked.at("/data/errorCode").asText()).isEqualTo("TRY_AGAIN");
         var type = json.readTree(com.innbucks.bookingservice.controller.BookingController.EXAMPLE_TICKET_TYPE_NOT_IN_ZWG);
         assertThat(type.get("message").asText())
-                .isEqualTo("\"General\" isn't sold in ZWG. Pay in USD or choose another ticket type.");
+                .isEqualTo("\"General\" isn't sold in ZiG. Pay in USD or choose another ticket type.");
     }
 }

@@ -438,9 +438,9 @@ class EcocashPaymentServiceTest {
         OrderGateway gateway = gatewayPricedIn("ZAR");
 
         assertThatThrownBy(() -> service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString()))
-                .isInstanceOf(InvalidPaymentRequestException.class)
-                .hasMessageContaining("ZAR")
-                .hasMessageContaining("another payment method");
+                .isInstanceOf(CurrencyNotAcceptedException.class)
+                .hasMessage("EcoCash cannot take payment in ZAR — please use another payment method")
+                .satisfies(e -> assertThat(((CurrencyNotAcceptedException) e).getCurrency()).isEqualTo("ZAR"));
 
         verify(gateway, never()).extendHold(anyString(), any());
         verify(records, never()).openPending(any());

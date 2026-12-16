@@ -235,8 +235,7 @@ public class PaynowPaymentService {
                 throw new InvalidPaymentRequestException(label + " is not available on this deployment", 503);
             }
             metrics.incPaynowStart(rail.name(), "unsupported_currency");
-            throw new InvalidPaymentRequestException(
-                    label + " cannot take payment in " + currency + " — please use another payment method", 422);
+            throw new CurrencyNotAcceptedException(label, currency);
         }
         String msisdn = payerPhone != null && PHONE_RAILS.contains(rail) ? payerPhone : snapshot.payerMsisdn();
         if (msisdn == null || msisdn.isBlank()) {

@@ -152,6 +152,21 @@ public final class ZwgPrices {
             }
             return whole.setScale(2, RoundingMode.UNNECESSARY);
         }
+
+        /**
+         * A promo code's discount on one ticket of this type in ZWG: the ZWG
+         * price before the discount minus the ZWG price after it, each worked
+         * out by {@link #convert} from the USD amount. This is what a ZWG
+         * booking takes off the ticket ({@link ZwgPrices#convert}) and what the
+         * public promo check shows (TIC-181): one function, so the two never
+         * disagree. Null when there is no USD discount.
+         */
+        public BigDecimal discountOf(BigDecimal usdBeforeDiscount, BigDecimal usdDiscount) {
+            if (usdDiscount == null) {
+                return null;
+            }
+            return convert(usdBeforeDiscount).subtract(convert(usdBeforeDiscount.subtract(usdDiscount)));
+        }
     }
 
     /**
@@ -193,9 +208,8 @@ public final class ZwgPrices {
             BigDecimal before = line.usdBeforeDiscount();
             BigDecimal usdPaid = line.usdDiscount() == null ? before : before.subtract(line.usdDiscount());
             BigDecimal ticket = rule.convert(usdPaid);
-            BigDecimal discount = null;
-            if (line.usdDiscount() != null) {
-                discount = rule.convert(before).subtract(ticket);
+            BigDecimal discount = rule.discountOf(before, line.usdDiscount());
+            if (discount != null) {
                 discountTotal = (discountTotal == null ? ZERO : discountTotal).add(discount);
             }
             paid.add(ticket);

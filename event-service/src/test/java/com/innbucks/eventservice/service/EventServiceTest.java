@@ -288,7 +288,7 @@ class EventServiceTest {
         com.innbucks.eventservice.dto.EventPriceFromDTO from = com.innbucks.eventservice.dto.EventPriceFromDTO.builder()
                 .currentPrice(new java.math.BigDecimal("100.00")).fullPrice(new java.math.BigDecimal("150.00"))
                 .tierName("Early bird").categoryName("VIP").build();
-        when(seats.fetchPriceFrom(java.util.List.of(onSale, noPrice))).thenReturn(java.util.Map.of(onSale, from));
+        when(seats.fetchPriceFrom(eq(java.util.List.of(onSale, noPrice)), any())).thenReturn(java.util.Map.of(onSale, from));
         when(repo.findByTenantUserUuid(eq(ORGANIZER_A), any(), any(), any(), any()))
                 .thenReturn(new org.springframework.data.domain.PageImpl<>(
                         java.util.List.of(event.apply(onSale), event.apply(noPrice))));
@@ -298,11 +298,50 @@ class EventServiceTest {
 
         assertEquals(from, page.get(0).getPriceFrom());
         assertNull(page.get(1).getPriceFrom());
-        verify(seats, times(1)).fetchPriceFrom(anyCollection());
+        verify(seats, times(1)).fetchPriceFrom(anyCollection(), any());
 
         when(repo.findByEventIdAndDeletedFalse(onSale)).thenReturn(Optional.of(event.apply(onSale)));
-        when(seats.fetchPriceFrom(java.util.List.of(onSale))).thenReturn(java.util.Map.of(onSale, from));
+        when(seats.fetchPriceFrom(eq(java.util.List.of(onSale)), any())).thenReturn(java.util.Map.of(onSale, from));
         assertEquals(from, service.getEventById(onSale).getPriceFrom());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theZigFromPrice_isAskedForTheEventsThatSellInZig_onlyThem() {
+        // TIC-181: each event's zwgPricing goes to ZwgFromPrices once per page, and
+        // what it answers rides the same single seat-service call as the USD price.
+        EventRepository repo = mock(EventRepository.class);
+        SeatCategoryGateway seats = mock(SeatCategoryGateway.class);
+        com.innbucks.eventservice.zwg.ZwgFromPrices zwg = mock(com.innbucks.eventservice.zwg.ZwgFromPrices.class);
+        EventService service = new EventService(repo, new com.innbucks.eventservice.config.MarketTimeZone("ZW"),
+                new EventMapper(), seats, mock(BookingGateway.class), mock(OrganizerGateway.class),
+                mock(BookingNotificationGateway.class), mock(OrganizerNotificationGateway.class));
+        service.setZwgFromPrices(zwg);
+        UUID inZig = UUID.randomUUID();
+        UUID usdOnly = UUID.randomUUID();
+        java.util.function.BiFunction<UUID, com.innbucks.eventservice.entity.ZwgPricing, Event> event =
+                (id, pricing) -> Event.builder().eventId(id).tenantUserUuid(ORGANIZER_A)
+                        .title("T").venue("V").country("Zimbabwe").category(EventCategory.CONCERT)
+                        .startDateTime(LocalDateTime.now(ZoneOffset.UTC).plusDays(1))
+                        .endDateTime(LocalDateTime.now(ZoneOffset.UTC).plusDays(1).plusHours(2))
+                        .totalCapacity(100).availableTickets(100).active(true).deleted(false)
+                        .zwgPricing(pricing).build();
+        com.innbucks.eventservice.zwg.ZwgFromPrice own = com.innbucks.eventservice.zwg.ZwgFromPrice.ownPrices();
+        when(zwg.forEvents(any())).thenReturn(java.util.Map.of(inZig, own));
+        when(repo.findByTenantUserUuid(eq(ORGANIZER_A), any(), any(), any(), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(java.util.List.of(
+                        event.apply(inZig, com.innbucks.eventservice.entity.ZwgPricing.OWN_PRICES),
+                        event.apply(usdOnly, null))));
+
+        service.getMyEvents(ORGANIZER_A, null, null, null, 0, 10, null);
+
+        org.mockito.ArgumentCaptor<java.util.Map<UUID, String>> asked =
+                org.mockito.ArgumentCaptor.forClass(java.util.Map.class);
+        verify(zwg, times(1)).forEvents(asked.capture());
+        assertEquals("OWN_PRICES", asked.getValue().get(inZig));
+        assertTrue(asked.getValue().containsKey(usdOnly));
+        assertNull(asked.getValue().get(usdOnly));
+        verify(seats, times(1)).fetchPriceFrom(eq(java.util.List.of(inZig, usdOnly)), eq(java.util.Map.of(inZig, own)));
     }
 
     @Test

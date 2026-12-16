@@ -537,7 +537,7 @@ class InnbucksPaymentServiceTest {
                 () -> processBooking("+263771234567"));
 
         assertEquals(422, ex.getStatusCode());
-        assertEquals("InnBucks cannot take payment in ZWG — please use another payment method", ex.getMessage());
+        assertEquals("InnBucks cannot take payment in ZiG — please use another payment method", ex.getMessage());
         verify(records, never()).openPending(any());
         verifyNoInteractions(innbucksApi);
     }

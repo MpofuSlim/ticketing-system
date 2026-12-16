@@ -593,7 +593,7 @@ class TicketDeliveryServiceTest {
     @Test
     void aZwgBooking_isShownInZwg_inTheCaptionAndTheReceipt() {
         // TIC-180: every amount we send is in the BOOKING's currency, never the
-        // cell's: a ZWG booking on a USD cell reads "ZWG 268.00", not "$268.00".
+        // cell's: a ZWG booking on a USD cell reads "ZiG 268.00", not "$268.00".
         Fixture f = fixture();
         Booking booking = bookingWithOneTicket();
         booking.setUserEmail("alice@example.com");
@@ -607,11 +607,11 @@ class TicketDeliveryServiceTest {
 
         ArgumentCaptor<String> caption = ArgumentCaptor.forClass(String.class);
         verify(f.whatsApp()).sendEventQrCode(eq("+263782606983"), caption.capture(), contains("TN-SELF"));
-        assertTrue(caption.getValue().contains("total ZWG 268.00"), caption.getValue());
+        assertTrue(caption.getValue().contains("total ZiG 268.00"), caption.getValue());
         assertFalse(caption.getValue().contains("$"), caption.getValue());
         ArgumentCaptor<String> receipt = ArgumentCaptor.forClass(String.class);
         verify(f.email()).sendEmail(eq("alice@example.com"), anyString(), receipt.capture(), anyString());
-        assertTrue(receipt.getValue().contains("Total: ZWG 268.00"), receipt.getValue());
+        assertTrue(receipt.getValue().contains("Total: ZiG 268.00"), receipt.getValue());
         assertFalse(receipt.getValue().contains("$"), receipt.getValue());
     }
 

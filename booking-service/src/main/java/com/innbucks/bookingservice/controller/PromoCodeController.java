@@ -69,6 +69,9 @@ public class PromoCodeController {
             }""";
 
     private final PromoCodeService promoCodeService;
+    /** A FIXED code's ZiG figures on the public check (TIC-181); absent in hand-built tests. */
+    private final org.springframework.beans.factory.ObjectProvider<
+            com.innbucks.bookingservice.service.PromoCodeZwgDiscounts> zwgDiscounts;
 
     @PostMapping
     @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN')")
@@ -182,12 +185,21 @@ public class PromoCodeController {
             description = "Whether a code can be used on the event now, and what it gives, so the checkout can "
                     + "show it before booking. No sign-in. Not a reservation: POST /bookings checks it again "
                     + "and can still refuse it (used up meanwhile, or the buyer's own limit, "
-                    + "PROMO_CODE_LIMIT_REACHED, which only the booking can check). Branch on data.errorCode.")
+                    + "PROMO_CODE_LIMIT_REACHED, which only the booking can check). Branch on data.errorCode. "
+                    + "ZiG (TIC-181): a FIXED code's discountValue is USD; while the event sells in ZiG, "
+                    + "zwgDiscounts gives the ZiG amount a ZiG booking takes off one ticket of each ticket type "
+                    + "(the price on sale now, standard fare). A PERCENT code needs no ZiG figure: the same "
+                    + "percentage comes off the ZiG price, each ticket rounded to a whole ZiG.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Usable",
-                    content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Usable",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "Usable (a PERCENT code: the same percentage comes off a ZiG price, so no ZiG figures)",
                             value = """
-                                    { "code": "200 OK", "message": "Promo code is valid", "data": { "code": "EARLY10", "description": "10% off early tickets", "discountType": "PERCENT", "discountValue": 10.00, "categoryIds": [], "endsAt": "2026-09-08T23:59:59+02:00" } }"""))),
+                                    { "code": "200 OK", "message": "Promo code is valid", "data": { "code": "EARLY10", "description": "10% off early tickets", "discountType": "PERCENT", "discountValue": 10.00, "categoryIds": [], "endsAt": "2026-09-08T23:59:59+02:00" } }"""),
+                            @ExampleObject(name = "A FIXED code on an event that also sells in ZiG (TIC-181): discountValue is USD; zwgDiscounts is what a ZiG booking takes off one ticket of each type",
+                            value = """
+                                    { "code": "200 OK", "message": "Promo code is valid", "data": { "code": "SAVE1", "description": "USD 1 off", "discountType": "FIXED", "discountValue": 1.00, "categoryIds": [], "endsAt": null, "zwgDiscounts": [ { "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11", "discountValue": 28.00 } ] } }""")
+                    })),
             @ApiResponse(responseCode = "400", description = "Unknown, switched off, or outside its window",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Invalid", value = """
@@ -203,8 +215,13 @@ public class PromoCodeController {
                                     { "code": "409 CONFLICT", "message": "This promo code has been used up.", "data": { "errorCode": "PROMO_CODE_USED_UP" } }""")))
     })
     public ResponseEntity<ApiResult<PromoCodeCheckDTO>> check(@Valid @RequestBody PromoCodeCheckRequestDTO request) {
+        // The check's own read transaction has closed: the ZiG figures read
+        // event-service, seat-service and the rate with none open (TIC-181).
+        PromoCodeCheckDTO checked = promoCodeService.check(request.getEventId(), request.getCode());
+        com.innbucks.bookingservice.service.PromoCodeZwgDiscounts zwg =
+                zwgDiscounts == null ? null : zwgDiscounts.getIfAvailable();
         return ResponseEntity.ok(ApiResult.ok("Promo code is valid",
-                promoCodeService.check(request.getEventId(), request.getCode())));
+                zwg == null ? checked : zwg.addTo(request.getEventId(), checked)));
     }
 
     private static String actor(Authentication authentication) {

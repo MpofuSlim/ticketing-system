@@ -183,13 +183,13 @@ public class BookingController {
             { "code": "409 CONFLICT", "message": "This event sells in USD only.", "data": { "errorCode": "CURRENCY_NOT_OFFERED" } }
             """;
     public static final String EXAMPLE_TICKET_TYPE_NOT_IN_ZWG = """
-            { "code": "409 CONFLICT", "message": "\\"General\\" isn't sold in ZWG. Pay in USD or choose another ticket type.", "data": { "errorCode": "CURRENCY_NOT_OFFERED", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11" } }
+            { "code": "409 CONFLICT", "message": "\\"General\\" isn't sold in ZiG. Pay in USD or choose another ticket type.", "data": { "errorCode": "CURRENCY_NOT_OFFERED", "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11" } }
             """;
     public static final String EXAMPLE_NO_ZWG_RATE = """
-            { "code": "409 CONFLICT", "message": "ZWG isn't available for this event right now. Please pay in USD.", "data": { "errorCode": "CURRENCY_NOT_OFFERED" } }
+            { "code": "409 CONFLICT", "message": "ZiG isn't available for this event right now. Please pay in USD.", "data": { "errorCode": "CURRENCY_NOT_OFFERED" } }
             """;
     public static final String EXAMPLE_ZWG_RATE_UNCHECKED = """
-            { "code": "503 SERVICE_UNAVAILABLE", "message": "We couldn't check the ZWG rate just now. Please try again.", "data": { "errorCode": "TRY_AGAIN" } }
+            { "code": "503 SERVICE_UNAVAILABLE", "message": "We couldn't check the ZiG rate just now. Please try again.", "data": { "errorCode": "TRY_AGAIN" } }
             """;
     static final String EXAMPLE_EVENT_UNCHECKED = """
             { "code": "503 SERVICE_UNAVAILABLE", "message": "We couldn't check this event just now. Please try again.", "data": { "errorCode": "TRY_AGAIN" } }

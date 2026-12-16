@@ -22,6 +22,12 @@ public class SeatCategoryServiceResponseDTO {
      */
     private Integer availableSeats;
     private List<SeatCategorySectionDTO> sections;
+    /**
+     * The ticket type's own ZWG full price (seat-service V14, TIC-180); null
+     * when it has none. Cached with the layout as a term, like the price: the
+     * ZiG "from" price is worked out from it on every read (TIC-181).
+     */
+    private BigDecimal zwgPrice;
 
     /**
      * One seat-service price tier. Its {@code status} and the category's

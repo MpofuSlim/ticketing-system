@@ -26,8 +26,9 @@ final class SettlementCurrency {
 
     /**
      * The order's currency, canonicalised, when it IS the cell currency;
-     * otherwise a 422 naming the rail (the controller renders it for the
-     * client, which offers another method). A blank order currency inherits
+     * otherwise a 422 naming the rail ({@link CurrencyNotAcceptedException}:
+     * the controller answers it 400 with {@code data.errorCode}
+     * CURRENCY_NOT_ACCEPTED, and the client offers another method). A blank order currency inherits
      * the cell currency — bookings carry none (single-country per cell).
      */
     static String requireCellCurrency(String orderCurrency, String cellCurrency, String railName) {
@@ -42,9 +43,7 @@ final class SettlementCurrency {
             return cell;
         }
         if (!order.equals(cell)) {
-            throw new InvalidPaymentRequestException(
-                    railName + " cannot take payment in " + order
-                            + " — please use another payment method", 422);
+            throw new CurrencyNotAcceptedException(railName, order);
         }
         return order;
     }

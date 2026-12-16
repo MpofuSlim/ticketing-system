@@ -89,9 +89,14 @@ final class PromoCodes {
      * and a free ticket is not something a code may create.
      */
     static BigDecimal discountOn(PromoCode code, BigDecimal price) {
-        BigDecimal discount = code.getDiscountType() == PromoCode.DiscountType.PERCENT
-                ? price.multiply(code.getDiscountValue()).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)
-                : code.getDiscountValue().setScale(2, RoundingMode.HALF_UP);
+        return discountOn(code.getDiscountType(), code.getDiscountValue(), price);
+    }
+
+    /** The same rule from a code's terms (the public check, TIC-181, has no entity). */
+    static BigDecimal discountOn(PromoCode.DiscountType type, BigDecimal value, BigDecimal price) {
+        BigDecimal discount = type == PromoCode.DiscountType.PERCENT
+                ? price.multiply(value).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)
+                : value.setScale(2, RoundingMode.HALF_UP);
         if (discount.compareTo(price) >= 0) {
             throw tooLarge();
         }

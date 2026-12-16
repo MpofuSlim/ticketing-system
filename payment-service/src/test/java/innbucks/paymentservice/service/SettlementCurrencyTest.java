@@ -23,9 +23,12 @@ class SettlementCurrencyTest {
 
     @Test
     void zwgOnTheUsdCell_isRefusedToo() {
+        // TIC-181: the buyer reads "ZiG"; the exception carries the ISO code.
         assertThatThrownBy(() -> SettlementCurrency.requireCellCurrency("ZWG", "USD", "Card"))
-                .isInstanceOf(InvalidPaymentRequestException.class)
-                .hasMessageContaining("cannot take payment in ZWG");
+                .isInstanceOf(CurrencyNotAcceptedException.class)
+                .hasMessage("Card cannot take payment in ZiG — please use another payment method")
+                .satisfies(e -> assertThat(((CurrencyNotAcceptedException) e).getCurrency()).isEqualTo("ZWG"))
+                .satisfies(e -> assertThat(((InvalidPaymentRequestException) e).getStatusCode()).isEqualTo(422));
     }
 
     @Test
@@ -44,6 +47,7 @@ class SettlementCurrencyTest {
     void blankCellCurrency_isADeploymentFault_503() {
         assertThatThrownBy(() -> SettlementCurrency.requireCellCurrency("USD", " ", "InnBucks"))
                 .isInstanceOf(InvalidPaymentRequestException.class)
+                .isNotInstanceOf(CurrencyNotAcceptedException.class)
                 .satisfies(e -> assertThat(((InvalidPaymentRequestException) e).getStatusCode()).isEqualTo(503));
     }
 }

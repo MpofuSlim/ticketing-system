@@ -254,7 +254,10 @@ class PaynowPaymentServiceTest {
         when(gateways.forType(OrderType.BOOKING)).thenReturn(gateway);
         when(gateway.fetch(anyString())).thenReturn(new OrderSnapshot("r", 1250, "ZWG", "+263771111111", "T", "n", true));
         assertThatThrownBy(() -> service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString()))
-                .satisfies(e -> assertThat(((InvalidPaymentRequestException) e).getStatusCode()).isEqualTo(422));
+                .isInstanceOf(CurrencyNotAcceptedException.class)
+                .hasMessage("Card payment cannot take payment in ZiG — please use another payment method")
+                .satisfies(e -> assertThat(((InvalidPaymentRequestException) e).getStatusCode()).isEqualTo(422))
+                .satisfies(e -> assertThat(((CurrencyNotAcceptedException) e).getCurrency()).isEqualTo("ZWG"));
 
         when(gateway.fetch(anyString())).thenReturn(new OrderSnapshot("r", 1250, "USD", "+263771111111", "T", "n", true));
         when(client.canStartWeb("USD")).thenReturn(false);

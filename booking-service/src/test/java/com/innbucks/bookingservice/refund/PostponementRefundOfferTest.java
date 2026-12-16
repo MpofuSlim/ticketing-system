@@ -101,7 +101,7 @@ class PostponementRefundOfferTest {
 
         assertThat(offer.currency()).isEqualTo("ZWG");
         assertThat(offer.amount()).isEqualByComparingTo("670.00");
-        assertThat(RefundWording.moneyBack(offer.amount(), offer.currency(), false, false)).contains("ZWG 670.00");
+        assertThat(RefundWording.moneyBack(offer.amount(), offer.currency(), false, false)).contains("ZiG 670.00");
     }
 
     @Test

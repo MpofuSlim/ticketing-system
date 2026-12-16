@@ -7,7 +7,9 @@ import java.math.RoundingMode;
  * How we tell a buyer what they get back. One wording for the message sent
  * after a cancellation or a refund and for the buyer's ticket pages (TIC-128),
  * so the page and the SMS never disagree. Plain ASCII with none of
- * {@code ! : / ? " * ;}: the same text goes by SMS.
+ * {@code ! : / ? " * ;}: the same text goes by SMS. The amount carries the
+ * currency's buyer label ("USD 25.00", "ZiG 670.00", TIC-181), never "$",
+ * which the SMS gateway has never been proven to take.
  */
 public final class RefundWording {
 
@@ -28,7 +30,7 @@ public final class RefundWording {
     public static String moneyBack(BigDecimal amount, String currency, boolean organizerPays, boolean pointsBack) {
         StringBuilder sb = new StringBuilder();
         boolean money = amount != null && amount.signum() > 0;
-        String shown = money ? currency + " " + amount.setScale(2, RoundingMode.HALF_UP).toPlainString() : null;
+        String shown = money ? com.innbucks.bookingservice.util.Money.label(currency) + " " + amount.setScale(2, RoundingMode.HALF_UP).toPlainString() : null;
         if (money && organizerPays) {
             sb.append(" You paid cash at the box office, so please collect your ").append(shown)
                     .append(" from the organiser.");
