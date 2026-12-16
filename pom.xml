@@ -114,7 +114,7 @@
         <!-- maven-surefire-plugin and maven-failsafe-plugin are released
              together and load the same surefire-* jars, so one version covers
              both. Pinned with every other plugin in build/pluginManagement. -->
-        <surefire.version>3.6.1</surefire.version>
+        <surefire.version>3.7.0</surefire.version>
     </properties>
 
     <dependencyManagement>
