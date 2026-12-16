@@ -8090,6 +8090,59 @@ credited points for money nobody saw (InnRewards audit finding F01).
   the clear 400 rather than an unreadable-body error; `payment.shop_checkout`
   still counts them as `outcome=validation_failed`, `mode=cash|mixed`.
 - Pinned by the `shopCheckout_*` cases in `PaymentControllerTest`.
+- **Only a session that PROVED its phone spends points (the 2026-12-16
+  bot-abuse review).** `JwtFilter` makes the principal the `phoneNumber` of
+  any valid fleet token, and user-service puts phones nobody proved on many
+  of them: a SHOP_ADMIN or MERCHANT_ADMIN types one when creating shop staff,
+  `/auth/register` takes it as typed, an admin can set an account's roles to
+  `[CUSTOMER]`, and a customer can sign in with a password set through an email
+  reset. Whoever held such a token could spend the real phone holder's points
+  here. Now `JwtFilter` records `PhoneProof` as the authentication's details,
+  proven only for roles exactly `{CUSTOMER}` with `phoneProof: true` (the Super
+  app's `/auth/exchange`, FC-90, kept on refresh) or for roles empty with the
+  `loyalty-otp` / `loyalty-session` marker (the phone-scoped tokens, loyalty's
+  own rule). Everything else is unproven: a gate sign-in (`[GATE_SCANNER]`,
+  though it carries `phoneProof`), a mixed role set, a role nobody named.
+  `shopCheckout` reads `PhoneProof.provenPhone`, never `getName()`, and refuses
+  an unproven session **403** `data.errorCode` `PHONE_NOT_PROVEN`, "Sign in to
+  the InnBucks app to pay with points.", before the amounts are checked or
+  loyalty is called; counted on `payment.phone_proof.refused{endpoint}`
+  (registered at 0).
+  - **What callers see:** the Super app and InnRewards phone sessions, nothing
+    new, except that an InnRewards session loyalty has signed out gets the 403
+    here as loyalty already refuses it. Any other session, including a
+    customer's password sign-in, gets the 403 where it used to spend points. No
+    partner calls this endpoint (a POS key's token carries no phone and was
+    already a 401).
+  - **A new endpoint that spends or lists the caller's own money or points**
+    reads `PhoneProof.provenPhone` and adds its `endpoint` to
+    `PaymentMetrics.PHONE_PROOF_ENDPOINTS`. `POST /payments/innbucks` is left
+    alone on purpose: it records the session's phone as the payer of a 2D code,
+    but the code is paid from whichever InnBucks app approves it, so no money of
+    that phone moves.
+  - **Deploy:** payment-service alone, no migration, after user-service carries
+    FC-90 (#921), or every Super app shop checkout is refused. **Rollback:** a
+    clean `set image` to the previous pin, which reopens the hole.
+  - **A loyalty phone session loyalty signed out is not proven either**
+    (`LoyaltySessionRevocations`, the read side of InnRewards'
+    `PhoneSessionRevocations`, its "Security hardening batch (2026-12-09)" item
+    2; keep the two in lock-step). Those 12-hour tokens carry no `userUuid`, so
+    the fleet's token version never reaches them; loyalty's logout and support
+    sign-out write `loyalty:session:revoked-before:<sha256 of the trimmed phone>`
+    = the sign-out's epoch second + 1. A token whose `iat` is before it, or that
+    has no `iat` under it, is refused like any unproven session. **Read only,
+    never written** (loyalty owns the key and its TTL), and only when an endpoint
+    asks `provenPhone` about a loyalty-marker token: `JwtFilter` records the
+    `iat` and does no I/O. **Fails OPEN**, as loyalty's own read does: Redis
+    unable to answer (or an unreadable value) = allowed, the token's TTL is the
+    bound. `payment.loyalty_session_revocation{outcome=revoked|unavailable}`
+    (registered at 0); a sustained `unavailable` means signed-out sessions still
+    spend.
+  - Pinned by `ShopCheckoutPhoneProofTest` (the real filter chain and
+    controller, tokens minted as their issuers mint them, loyalty's sign-out in
+    a faked Redis), `PhoneProofTest`, `LoyaltySessionRevocationsTest` (the key
+    byte for byte, the same-second and no-`iat` rules, Redis down, never a
+    write) and `PaymentSecurityIT`.
 
 ## Core banking — none (Oradian removed)
 

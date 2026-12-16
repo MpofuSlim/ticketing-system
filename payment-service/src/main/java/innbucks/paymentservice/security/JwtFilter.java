@@ -6,12 +6,12 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.MDC;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -24,9 +24,13 @@ import java.util.UUID;
  * Parses {@code Authorization: Bearer <jwt>} and populates Spring's
  * {@link org.springframework.security.core.context.SecurityContext} with an
  * {@link UsernamePasswordAuthenticationToken} whose principal is the JWT's
- * {@code phoneNumber} claim. Downstream controllers read
- * {@code authentication.getName()} for the caller's MSISDN — never trusting a
- * value supplied in the request body.
+ * {@code phoneNumber} claim — never a value supplied in the request body.
+ *
+ * <p>That phone is the one the token NAMES, and many tokens name a phone
+ * nobody proved. Whether this session proved it is recorded as the
+ * authentication's details ({@link PhoneProof}); an endpoint that spends the
+ * caller's own points or money reads {@link PhoneProof#provenPhone}, never
+ * {@code getName()} (bot-abuse review, 2026-12-16).
  *
  * <p>Excluded paths (Swagger, health, OPTIONS) are skipped via
  * {@link #shouldNotFilter}. For everything else: a missing token lets the
@@ -35,7 +39,6 @@ import java.util.UUID;
  * token sent" from "tampered/expired token."
  */
 @Component
-@RequiredArgsConstructor
 @Slf4j
 public class JwtFilter extends OncePerRequestFilter {
 
@@ -56,12 +59,33 @@ public class JwtFilter extends OncePerRequestFilter {
      *  change is rejected immediately instead of living out its TTL. */
     private final TokenVersionStore tokenVersionStore;
 
+    /** loyalty's phone sign-out, read side. Never read here: handed to
+     *  {@link PhoneProof} for a loyalty phone session, which reads it only
+     *  when an endpoint asks {@link PhoneProof#provenPhone}. Null only on a
+     *  filter built without it (tests), where a loyalty session is then never
+     *  proven. */
+    private final LoyaltySessionRevocations loyaltySessionRevocations;
+
     /** This cell's country (INNBUCKS_COUNTRY). Compared against the JWT's
      *  {@code homeCountry} claim to spot wrong-cell requests. Non-final so
-     *  Lombok's @RequiredArgsConstructor stays untouched — Spring sets it
-     *  via field injection after construction. */
+     *  the constructors stay untouched — Spring sets it via field injection
+     *  after construction. */
     @Value("${innbucks.country:ZW}")
     private String deploymentCountry;
+
+    @Autowired
+    public JwtFilter(JwtUtil jwtUtil, RevokedTokenDenylist revokedTokenDenylist,
+                     TokenVersionStore tokenVersionStore, LoyaltySessionRevocations loyaltySessionRevocations) {
+        this.jwtUtil = jwtUtil;
+        this.revokedTokenDenylist = revokedTokenDenylist;
+        this.tokenVersionStore = tokenVersionStore;
+        this.loyaltySessionRevocations = loyaltySessionRevocations;
+    }
+
+    /** Without loyalty's sign-out reader: a loyalty phone session is never proven (tests that need no proof). */
+    public JwtFilter(JwtUtil jwtUtil, RevokedTokenDenylist revokedTokenDenylist, TokenVersionStore tokenVersionStore) {
+        this(jwtUtil, revokedTokenDenylist, tokenVersionStore, null);
+    }
 
     private static final List<String> EXCLUDED_PATHS = List.of(
             "/swagger-ui",
@@ -162,6 +186,11 @@ public class JwtFilter extends OncePerRequestFilter {
                 return;
             }
             var auth = new UsernamePasswordAuthenticationToken(phoneNumber, null, List.of());
+            // Whether the token PROVED this phone (PhoneProof). Read from the
+            // claims already verified above, with no I/O: loyalty's sign-out
+            // is read only when an endpoint that spends the caller's own
+            // points asks, and refused there, not here.
+            auth.setDetails(PhoneProof.of(claims, loyaltySessionRevocations));
             SecurityContextHolder.getContext().setAuthentication(auth);
         } catch (Exception e) {
             // Defensive: any claim-extraction failure is treated as an invalid
