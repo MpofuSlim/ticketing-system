@@ -135,7 +135,12 @@ public class SeatCategoryController {
             @Parameter(description = "Event UUID") @RequestParam UUID eventId
     ) {
         log.debug("GET /seat-categories eventId={}", eventId);
-        List<CreateCategoryResponseDTO> result = categoryService.getCategoriesByEvent(eventId);
+        // TIC-186: only a caller with no session may reuse the counts for 5 s.
+        org.springframework.security.core.Authentication auth =
+                org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        boolean anonymous = auth == null || !auth.isAuthenticated()
+                || auth instanceof org.springframework.security.authentication.AnonymousAuthenticationToken;
+        List<CreateCategoryResponseDTO> result = categoryService.getCategoriesByEvent(eventId, anonymous);
         return ResponseEntity.ok(ApiResult.ok("Categories retrieved successfully", result));
     }
 

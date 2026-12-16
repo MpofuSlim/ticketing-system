@@ -1109,6 +1109,17 @@ public class SeatCategoryService {
      * booking-service directly, both fail closed.
      */
     public List<CreateCategoryResponseDTO> getCategoriesByEvent(UUID eventId) {
+        return getCategoriesByEvent(eventId, false);
+    }
+
+    /**
+     * The listing, where {@code anonymous} (no session: the public event page)
+     * may reuse booking-service's counts for this event for up to
+     * {@code seats.cache.public-counts.ttl} (5 s, TIC-186). Display only: a
+     * booking claims its own stock, and a signed-in caller (the organizer
+     * building a plan, staff) always reads live.
+     */
+    public List<CreateCategoryResponseDTO> getCategoriesByEvent(UUID eventId, boolean anonymous) {
         log.debug("Fetching seat categories eventId={}", eventId);
         Map<UUID, Integer> mirrorLoadedNow = new java.util.HashMap<>();
         EventLayout layout = layoutCache.get(eventId, () -> {
@@ -1117,7 +1128,8 @@ public class SeatCategoryService {
             List<UUID> ids = categories.stream().map(SeatCategory::getId).collect(Collectors.toList());
             return EventLayout.of(categories, sectionsByCategory(ids), tiersByCategory(ids));
         });
-        List<CreateCategoryResponseDTO> listing = liveListing(layout.categories(), mirrorLoadedNow);
+        List<CreateCategoryResponseDTO> listing = liveListing(layout.categories(), mirrorLoadedNow,
+                anonymous ? eventId : null);
         // Add-ons are read live (one query) with best-effort counts; never cached.
         if (categoryAddOns != null) {
             categoryAddOns.attach(listing);
@@ -1183,7 +1195,7 @@ public class SeatCategoryService {
             categories.addAll(layouts.get(eventId).categories());
         }
         log.debug("Fetching seat categories events={} fromCache={}", events.size(), events.size() - missing.size());
-        return liveListing(categories, mirrorLoadedNow);
+        return liveListing(categories, mirrorLoadedNow, null);
     }
 
     /**
@@ -1192,17 +1204,27 @@ public class SeatCategoryService {
      * worked out now.
      */
     private List<CreateCategoryResponseDTO> liveListing(List<CategoryLayout> categories,
-                                                        Map<UUID, Integer> mirrorLoadedNow) {
+                                                        Map<UUID, Integer> mirrorLoadedNow,
+                                                        UUID publicEventId) {
         List<UUID> categoryIds = categories.stream()
                 .map(CategoryLayout::id)
                 .collect(Collectors.toList());
 
-        // One booking-service round trip covers every category in the event;
-        // null counts (booking-service down) → each category falls back to
-        // its stored mirror inside liveAvailableSeats.
-        Map<UUID, Long> counts = bookingServiceClient
-                .fetchActiveCountsByCategories(categoryIds)
-                .orElse(null);
+        BookingAnswers answers;
+        if (publicEventId != null && publicCounts != null) {
+            PublicCountsKey key = new PublicCountsKey(publicEventId, List.copyOf(categoryIds));
+            answers = publicCounts.getIfPresent(key);
+            if (answers == null) {
+                answers = askBooking(categories, categoryIds);
+                // A failure is never kept: only a full answer is reused.
+                if (answers.complete()) {
+                    publicCounts.put(key, answers);
+                }
+            }
+        } else {
+            answers = askBooking(categories, categoryIds);
+        }
+        Map<UUID, Long> counts = answers.counts();
         // Degraded path: the stored mirror, from the rows just loaded where there
         // are any and read now for the rest (a batch mixes cached and loaded events).
         Map<UUID, Integer> mirror = Map.of();
@@ -1215,21 +1237,60 @@ public class SeatCategoryService {
             mirror = known;
         }
         Map<UUID, Integer> mirrorNow = mirror;
-        Map<UUID, BookingServiceClient.PlanSeating> plan = planSeating(categoryIds);
-
-        // The price in force is worked out for THIS request, not when the
-        // layout was cached, so a tier closes on time on every replica. Tier
-        // counts are asked live, like availability, and only for categories
-        // that have tiers.
-        Map<UUID, List<CategoryPricing.Tier>> tiersByCategory = new LinkedHashMap<>();
-        categories.forEach(c -> tiersByCategory.put(c.id(), c.tiers()));
-        Map<UUID, Map<UUID, CategoryPricing.Sold>> soldCounts = tierSoldCounts(tiersByCategory);
+        Map<UUID, BookingServiceClient.PlanSeating> plan = answers.plan();
+        Map<UUID, Map<UUID, CategoryPricing.Sold>> soldCounts = answers.sold();
         LocalDateTime now = nowUtc();
         return categories.stream()
                 .map(category -> category.toDto(liveAvailableSeats(
                         category.id(), category.totalSeats(), mirrorNow.get(category.id()), counts, plan),
                         soldByTier(category.id(), soldCounts), now))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * booking-service's three answers for a listing: active counts (one round
+     * trip for every category; null = could not ask, each category then falls
+     * back to its stored mirror), seating-plan places, and tier counts (only
+     * for categories that have tiers). The price in force is NOT here: it is
+     * worked out per request, so a tier closes on time on every replica.
+     */
+    private BookingAnswers askBooking(List<CategoryLayout> categories, List<UUID> categoryIds) {
+        Map<UUID, Long> counts = bookingServiceClient
+                .fetchActiveCountsByCategories(categoryIds)
+                .orElse(null);
+        Map<UUID, BookingServiceClient.PlanSeating> plan = planSeating(categoryIds);
+        Map<UUID, List<CategoryPricing.Tier>> tiersByCategory = new LinkedHashMap<>();
+        categories.forEach(c -> tiersByCategory.put(c.id(), c.tiers()));
+        return new BookingAnswers(counts, plan, tierSoldCounts(tiersByCategory));
+    }
+
+    private record BookingAnswers(Map<UUID, Long> counts,
+                                  Map<UUID, BookingServiceClient.PlanSeating> plan,
+                                  Map<UUID, Map<UUID, CategoryPricing.Sold>> sold) {
+        boolean complete() {
+            return counts != null && sold != null;
+        }
+    }
+
+    private record PublicCountsKey(UUID eventId, List<UUID> categoryIds) {}
+
+    /**
+     * booking-service's counts reused by the anonymous listing (TIC-186, owner
+     * decision 2026-12-16: 5 s, public only). Null (the plain-{@code new} unit
+     * tests, or a TTL of 0) = always live.
+     */
+    private com.github.benmanes.caffeine.cache.Cache<PublicCountsKey, BookingAnswers> publicCounts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setPublicCountsTtl(
+            @org.springframework.beans.factory.annotation.Value("${seats.cache.enabled:true}") boolean enabled,
+            @org.springframework.beans.factory.annotation.Value("${seats.cache.public-counts.ttl:PT5S}")
+            java.time.Duration ttl) {
+        this.publicCounts = !enabled || ttl == null || ttl.isZero() || ttl.isNegative() ? null
+                : com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
+                        .expireAfterWrite(ttl)
+                        .maximumSize(5_000)
+                        .<PublicCountsKey, BookingAnswers>build();
     }
 
     /**

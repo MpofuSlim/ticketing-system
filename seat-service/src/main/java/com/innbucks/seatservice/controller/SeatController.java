@@ -194,6 +194,10 @@ public class SeatController {
     }
 
     @PostMapping("/{id}/lock")
+    // TIC-186: the per-seat hold predates seating plans; no client and no
+    // sibling service calls it (booking sells seats from its own plan stock).
+    // Open to any session, it let anyone mark legacy seats BOOKED.
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('SUPER_ADMIN')")
     @Operation(summary = "Lock seat", description = "Locks an available seat for the authenticated user for a short TTL window.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -220,6 +224,7 @@ public class SeatController {
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Missing/invalid JWT"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Not SUPER_ADMIN (TIC-186): the legacy per-seat hold is closed to every other session"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Seat not found or unavailable")
     })
     public ResponseEntity<ApiResult<SeatLockResponseDTO>> lockSeat(
@@ -233,6 +238,10 @@ public class SeatController {
     }
 
     @PostMapping("/{id}/confirm")
+    // TIC-186: the per-seat hold predates seating plans; no client and no
+    // sibling service calls it (booking sells seats from its own plan stock).
+    // Open to any session, it let anyone mark legacy seats BOOKED.
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('SUPER_ADMIN')")
     @Operation(summary = "Confirm seat", description = "Confirms a locked seat after successful payment.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -258,6 +267,7 @@ public class SeatController {
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Missing/invalid JWT"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Not SUPER_ADMIN (TIC-186): the legacy per-seat hold is closed to every other session"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Lock expired or belongs to another user")
     })
     public ResponseEntity<ApiResult<SeatResponseDTO>> confirmSeat(
@@ -271,6 +281,10 @@ public class SeatController {
     }
 
     @PostMapping("/{id}/release")
+    // TIC-186: the per-seat hold predates seating plans; no client and no
+    // sibling service calls it (booking sells seats from its own plan stock).
+    // Open to any session, it let anyone mark legacy seats BOOKED.
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('SUPER_ADMIN')")
     @Operation(summary = "Release seat lock", description = "Releases a seat lock owned by the authenticated user.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -288,6 +302,7 @@ public class SeatController {
                     )
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Missing/invalid JWT"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Not SUPER_ADMIN (TIC-186): the legacy per-seat hold is closed to every other session"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Seat not found or lock belongs to another user")
     })
     public ResponseEntity<ApiResult<Void>> releaseSeat(
