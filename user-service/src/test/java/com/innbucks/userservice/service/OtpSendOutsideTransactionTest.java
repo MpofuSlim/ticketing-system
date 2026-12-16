@@ -142,15 +142,21 @@ class OtpSendOutsideTransactionTest {
     }
 
     @Test
-    @DisplayName("over the quota: refused inside the first phase, which rolls back, and nothing is sent")
+    @DisplayName("over the quota: the first phase stores the lockout and COMMITS, the request is refused after it, and nothing is sent")
     void rateLimitedIsRefusedBeforeAnySend() {
-        when(retries.findByPhoneNumber(PHONE)).thenReturn(Optional.of(OtpRetryAttempt.builder()
-                .phoneNumber(PHONE).attemptCount(OtpService.RETRY_LIMIT).windowStartsAt(Instant.now()).build()));
+        OtpRetryAttempt counter = OtpRetryAttempt.builder()
+                .phoneNumber(PHONE).attemptCount(OtpService.RETRY_LIMIT).windowStartsAt(Instant.now()).build();
+        when(retries.findByPhoneNumber(PHONE)).thenReturn(Optional.of(counter));
 
         assertThatThrownBy(() -> service.sendOtp(PHONE)).isInstanceOf(OtpService.OtpRateLimitException.class);
 
         verifyNoInteractions(sms, whatsApp);
-        assertThat(tm.outcomes()).containsExactly(Outcome.ROLLED_BACK);
+        assertThat(savedOtps).isEmpty();
+        // The refusal is returned from the phase and thrown after its commit:
+        // thrown inside, it rolled back the lockout it had just written.
+        assertThat(counter.getLockedUntil()).isNotNull();
+        assertThat(writesInTransaction).containsExactly(true);
+        assertThat(tm.outcomes()).containsExactly(Outcome.COMMITTED);
     }
 
     // ---- a failed delivery puts the previous state back -----------------------------
@@ -285,8 +291,8 @@ class OtpSendOutsideTransactionTest {
     @DisplayName("verify: a wrong code commits the spent attempt and promotes nobody")
     void wrongCodeCommitsTheAttemptAndPromotesNobody() {
         when(otps.consume(eq(PHONE), any(), any())).thenReturn(0);
-        // TIC-186: the wrong guess is counted in one statement, not read and saved.
-        when(otps.countFailedAttempt(PHONE)).thenAnswer(inv -> {
+        // The miss is counted by one UPDATE (2026-12-16), the write this pins.
+        when(otps.countWrongGuess(eq(PHONE), any())).thenAnswer(inv -> {
             writesInTransaction.add(inTransaction());
             return 1;
         });

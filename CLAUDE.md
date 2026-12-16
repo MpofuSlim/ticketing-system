@@ -2371,9 +2371,9 @@ count.
 - **The login limiter's per-account bucket is per (account, address) too**
   (`LoginRateLimiter.identifierRef(identifier, ip)`, still 64 hex): five junk
   attempts a minute from a stranger no longer answer the owner 429.
-- **Reset codes are counted in one statement** (`OtpRepository.countFailedAttempt`,
-  then `deleteIfFailedAtLeast`): three wrong codes void a code however they
-  arrive.
+- **Reset codes are counted in one statement** (`OtpRepository.countWrongGuess`,
+  then `deleteSpent`, under the key's lock: "SMS codes: atomic counters"
+  below): three wrong codes void a code however they arrive.
 - **The pre-V59 columns** (`users.failed_login_attempts`, `locked_until`,
   `mfa_*`) are no longer written by sign-in. A lock they hold still counts
   until it lapses (at most 30 minutes after the deploy), at login and in the
@@ -2393,6 +2393,132 @@ count.
   `OtpSendOutsideTransactionTest` and `LoginLockoutPerAddressPostgresIT` (the
   per-address lock, 16 strikes at once each counted with one lock, three
   concurrent wrong codes voiding the code).
+
+## SMS codes: atomic counters, one lock per key, a stored lockout and a daily cap (user-service V61, V62, 2026-12-16)
+
+**A wrong code is counted by one guarded statement; every writer of a key's
+code or quota row takes that key's advisory lock first; a refusal that writes
+(the 30-minute lockout) commits before it is thrown; a key gets at most
+`otp.daily-send-limit` (20) codes in the 24 hours from its first, and a right
+code does not reset that; idle quota rows are purged nightly.** Found in the
+2026-12-16 bot-abuse review, in every SMS-code family `OtpService` keeps (the
+customer OTP, password reset by phone or email, `business-registration:`,
+`gate-sign-in:` and `sales-agent-invite:` keys):
+
+1. A wrong guess was counted by reading the `otps` row, adding 1 in Java and
+   saving it back, so concurrent guesses each read the same count. Ten at once
+   were recorded as 1, 1, 1, 1, 1, 2, …: the code stayed alive to be guessed
+   again, a right guess racing the third wrong one could still pass, and stale
+   saves failed as 500s.
+2. The send quota (3 in 10 minutes) was the same read-modify-write of
+   `otp_retry_attempts`, with no lock: requests at once each passed and each
+   sent an SMS, or collided on the key's unique index (500).
+3. Nothing capped a key per day: the 10-minute window starts again every 10
+   minutes, so one number could be sent a code every few minutes for ever.
+4. The 30-minute lockout was never stored: the refusal was thrown inside the
+   transaction that wrote `locked_until`, which rolled it back, so the next
+   request met an ordinary 10-minute window.
+5. A right code deleted the key's quota row, its day with it: anyone who can
+   read their own codes reset the daily cap with every one.
+6. Only the sends took the key's lock: every guess whose `consume` ran before
+   the third miss was counted was tried against the code (twenty at once,
+   twenty tries), and a send could replace a code under a verify of it.
+7. `otp_retry_attempts` was never purged: one row per key, for ever.
+
+- **A wrong guess is one `UPDATE … SET failed_attempts = failed_attempts + 1
+  WHERE phone_number = :key AND expires_at > :now AND failed_attempts < 3`**
+  (`OtpRepository.countWrongGuess`), and the transaction that counts the third
+  deletes the row (`deleteSpent`, `>= 3`). The right code's `consume` also
+  requires `failed_attempts < 3`, so once the third miss is counted no code
+  passes. **Never read the row and save it back.** The limit is
+  `Otp.MAX_FAILED_VERIFICATIONS`, a literal in all three statements. Every
+  caller's answer is unchanged, and each path keeps its own transaction (the
+  REQUIRES_NEW checks still commit the count whatever the caller does).
+- **One lock per key: `OtpKeyLock`**, `pg_advisory_xact_lock(hashtextextended('otp-send:'
+  || key, 0))`, the key exactly as the code is stored. Taken FIRST by the
+  issuing phase, the gate count, the revert of a failed send, **every verify**
+  (`consumeOtp`, before the code is read), the support reset's code
+  (`sendPasswordResetOtpToEmailAfterCommit`, in the caller's transaction), and
+  the code deletes of `AccountSessionRevoker` (deactivation, sign-out
+  everywhere) and `RegistrationRejectionService` (`lockAll`: both keys, sorted,
+  after the account row's lock). So requests for one key queue and each sees
+  what the one before committed: ten sends at once send three, twenty guesses at
+  once are compared with the code three times. **A new writer of a key's code
+  or quota row takes the lock first.** It lasts as long as its phase's
+  transaction, and **delivery never runs inside it** (keep `issueAndDeliver`'s
+  shape). The lock refuses to run outside a transaction; it is a required
+  setter, so only a plain-`new` unit test skips it. `purgeExpired` takes none
+  (an expired code can be neither matched nor counted, and a send's replace is
+  a bulk delete that finds nothing if the sweep got there first). Order: an
+  account row, then key locks. Never let a transaction that holds a key's lock
+  call a REQUIRES_NEW verify of the same key: it would wait on itself.
+- **A refusal is returned from its phase and thrown after the commit**
+  (`QuotaCheck`, `IssueOutcome`, `throwIfRefused`), so the 4th request in 10
+  minutes stores the lockout (`attempt_count` 4, `locked_until` 30 minutes on)
+  and the next requests are refused with the minutes left, writing nothing,
+  until it ends. Every send's caller runs outside any transaction
+  (`OtpCallersSendOutsideTransactionTest`), so the phase's commit is real.
+  **Never throw a refusal that writes from inside its phase.**
+- **A right code restarts the 10-minute window and keeps the day**
+  (`OtpRetryAttemptRepository.restartShortWindow`, one `UPDATE`: count 0, window
+  from now, lockout cleared; the day's columns untouched). The row is no longer
+  deleted.
+- **The daily cap** (`otp_retry_attempts.daily_send_count` /
+  `daily_window_starts_at`): every counted request (a send, or a gate request
+  for a number on no team) adds one; the day is the 24 hours from the first code
+  counted in it. **Past the limit it answers exactly as the lockout does**
+  (`OtpRateLimitException`, 429, "Too many OTP requests. Try again in N
+  minute(s).") with the wait until the day ends, checked before the lockout so
+  its wait is the true one. That refusal writes nothing. A send whose delivery
+  fails is put back with the day's count (`RetrySnapshot` carries both fields),
+  so it costs none of the day. Counted on `user.otp.daily_cap_refused`
+  (registered at 0). Swagger on the code-sending endpoints names the limit.
+- **The nightly purge** (`OtpRetryAttemptPurgeJob`, 02:53 UTC) deletes rows
+  that decide nothing any more (`OtpRetryAttemptRepository.IDLE`): no lockout in
+  force, day over (or none), window started more than two days and one window
+  ago. In batches, each its own transaction, at most `max-per-run` a night; a
+  row whose key lock is held is skipped (`pg_try_advisory_xact_lock`: a try,
+  never a wait), and the predicate is checked again on the row as it is
+  deleted. The batch is picked once (`id = ANY (ARRAY(...))`, an init-plan):
+  never `id IN (...)`, which lets the planner run the subquery again for every
+  row of the outer scan. The batch size is held to 1000 at most, because each
+  deleted row holds its key's advisory lock until the batch commits. No
+  ShedLock: one idempotent guarded `DELETE` per batch, safe on N replicas (the
+  reason is written on the job). Counted on `user.otp.retry_rows_purged`
+  (registered at 0). V62 indexes `window_starts_at` for it: EXPLAINed in the IT,
+  a quiet night finds its batch through the index; on a backlog Postgres may
+  read the table in order and stop at the batch's LIMIT, and the delete still
+  goes by primary key.
+- **Config:** `otp.daily-send-limit` (`OTP_DAILY_SEND_LIMIT`, 20; 0 or less =
+  no cap); `otp.retry-purge.enabled` / `.cron` / `.batch-size` / `.max-per-run`
+  (`OTP_RETRY_PURGE_*`: true, `0 53 2 * * *`, 500, 50000). No cell key is needed.
+- **What production notices:** the lockout now lasts its 30 minutes; a key that
+  uses its codes still gets 20 a day (a gate scanner signing in more often than
+  that waits for the day to end; raise `OTP_DAILY_SEND_LIMIT` on the host if it
+  bites); requests for one key queue for milliseconds; the first purge deletes up
+  to 50,000 old rows and the rest on the nights after.
+- **Known, not changed here:** a verify called REQUIRES_NEW from an outer
+  transaction (reset, business registration, sales-agent accept) holds two
+  pooled connections while it waits for the key's lock, as it already did while
+  waiting for the code's row lock. V62's index makes an update that moves
+  `window_starts_at` (a new window, a right code) a non-HOT update.
+- **Deploy:** user-service alone. V61 adds two columns (`NOT NULL DEFAULT 0`
+  and a nullable `TIMESTAMP`): metadata-only, under `lock_timeout` 5 s. V62 is a
+  plain `CREATE INDEX` on `otp_retry_attempts (window_starts_at)`: code requests
+  wait while it builds (the table is one narrow row per key), under
+  `lock_timeout` 5 s. **Rollback** is clean: the previous image ignores the
+  columns and the index (and loses the cap, the atomic counts, the verify lock,
+  the stored lockout and the purge).
+- Pinned by `OtpCountersTest` (each rule), `OtpKeyLockTest`,
+  `OtpRetryAttemptPurgeJobTest`, `OtpSendOutsideTransactionTest` (the lockout's
+  phase commits), the lock cases in `AccountSessionRevokerTest` and
+  `RegistrationRejectionServiceTest`, `OtpDeliveryOutsideTransactionIT` (a
+  right code keeps the day), and against real Postgres by
+  `OtpCountersPostgresIT` (real threads; a trigger on `otps` records each
+  counted miss in order, a probe on `consume` counts the guesses compared with a
+  live code) and `OtpRetryAttemptPurgePostgresIT` (what the purge deletes, the
+  busy key, the cap, the EXPLAIN). Each case fails on the code before its fix
+  (for the purge, the job and V62 did not exist).
 
 ## The sign-in limiter's keys have a fixed size (user-service, TIC-183)
 

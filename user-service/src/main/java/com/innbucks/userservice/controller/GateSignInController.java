@@ -60,6 +60,14 @@ public class GateSignInController {
             }
             """;
 
+    private static final String DAILY_LIMIT = """
+            {
+              "code": "429 TOO_MANY_REQUESTS",
+              "message": "Too many OTP requests. Try again in 1380 minute(s).",
+              "data": null
+            }
+            """;
+
     private static final String WRONG_CELL = """
             {
               "code": "409 CONFLICT",
@@ -79,7 +87,8 @@ public class GateSignInController {
                     "If this number is on a gate team, a code is on its way."
 
                     The code lasts 5 minutes; asking again replaces it. A number may ask 3 times in 10 minutes,
-                    counted whether or not a code was sent, then 429. A number on a team whose SMS and WhatsApp
+                    and 20 times in the 24 hours from its first, counted whether or not a code was sent, then 429
+                    (the message gives the wait). A number on a team whose SMS and WhatsApp
                     both fail gets a 502 (nothing was sent; it can try again).
                     """)
     @ApiResponses({
@@ -102,7 +111,10 @@ public class GateSignInController {
                             examples = @ExampleObject(name = "Wrong cell", value = WRONG_CELL))),
             @ApiResponse(responseCode = "429", description = "Too many codes asked for this number",
                     content = @Content(mediaType = "application/json",
-                            examples = @ExampleObject(name = "Quota", value = QUOTA))),
+                            examples = {
+                                    @ExampleObject(name = "Quota", value = QUOTA),
+                                    @ExampleObject(name = "Daily limit", value = DAILY_LIMIT)
+                            })),
             @ApiResponse(responseCode = "502", description = "SMS and WhatsApp both failed; nothing was sent",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Not sent",
                             value = """

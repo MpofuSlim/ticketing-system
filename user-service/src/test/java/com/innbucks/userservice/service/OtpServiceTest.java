@@ -254,30 +254,32 @@ class OtpServiceTest {
         // save of it (concurrent wrong guesses all read the same number).
         OtpRepository otpRepo = mock(OtpRepository.class);
         when(otpRepo.consume(anyString(), anyString(), any())).thenReturn(0);
-        when(otpRepo.countFailedAttempt("+263771234567")).thenReturn(1);
-        when(otpRepo.deleteIfFailedAtLeast("+263771234567", 3)).thenReturn(0);
+        when(otpRepo.countWrongGuess(eq("+263771234567"), any())).thenReturn(1);
 
         boolean ok = newService(otpRepo, mock(OtpRetryAttemptRepository.class), mock(UserRepository.class), mock(CustomerProfileRepository.class), mock(PendingRegistrationRepository.class))
                 .verifyOtp("+263771234567", "999999");
 
         assertFalse(ok);
-        verify(otpRepo).countFailedAttempt("+263771234567");
-        verify(otpRepo).deleteIfFailedAtLeast("+263771234567", 3);
-        verify(otpRepo, never()).save(any());
+        // Counted by the one guarded UPDATE (2026-12-16), never by reading the
+        // row, adding 1 in Java and saving it back.
+        verify(otpRepo).countWrongGuess(eq("+263771234567"), any());
         verify(otpRepo, never()).findByPhoneNumber(anyString());
+        verify(otpRepo, never()).save(any());
     }
 
     @Test
     void verifyOtp_afterThreeFailures_invalidatesOtp() {
         OtpRepository otpRepo = mock(OtpRepository.class);
         when(otpRepo.consume(anyString(), anyString(), any())).thenReturn(0);
-        when(otpRepo.countFailedAttempt("+263771234567")).thenReturn(1);
-        when(otpRepo.deleteIfFailedAtLeast("+263771234567", 3)).thenReturn(1);
+        // The third miss is counted, and the same transaction deletes the spent code.
+        when(otpRepo.countWrongGuess(eq("+263771234567"), any())).thenReturn(1);
+        when(otpRepo.deleteSpent("+263771234567")).thenReturn(1);
 
         newService(otpRepo, mock(OtpRetryAttemptRepository.class), mock(UserRepository.class), mock(CustomerProfileRepository.class), mock(PendingRegistrationRepository.class))
                 .verifyOtp("+263771234567", "999999");
 
-        verify(otpRepo).deleteIfFailedAtLeast("+263771234567", 3);
+        verify(otpRepo).deleteSpent("+263771234567");
+        verify(otpRepo, never()).delete(any(Otp.class));
         verify(otpRepo, never()).save(any());
     }
 
@@ -408,14 +410,15 @@ class OtpServiceTest {
         OtpRepository otpRepo = mock(OtpRepository.class);
         OtpRetryAttemptRepository retryRepo = mock(OtpRetryAttemptRepository.class);
         when(otpRepo.consume(anyString(), anyString(), any())).thenReturn(0);
-        when(otpRepo.countFailedAttempt("+263771234567")).thenReturn(1);
+        when(otpRepo.countWrongGuess(eq("+263771234567"), any())).thenReturn(1);
 
         boolean ok = newService(otpRepo, retryRepo, mock(UserRepository.class),
                 mock(CustomerProfileRepository.class), mock(PendingRegistrationRepository.class))
                 .verifyPasswordResetOtp("+263771234567", "000000");
 
         assertFalse(ok);
-        verify(otpRepo).countFailedAttempt("+263771234567");
+        // One guarded UPDATE counts the miss; nothing is read and saved back.
+        verify(otpRepo).countWrongGuess(eq("+263771234567"), any());
         verify(otpRepo, never()).save(any());
     }
 

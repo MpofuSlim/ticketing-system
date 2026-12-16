@@ -144,15 +144,24 @@ public class SalesAgentInviteController {
                             @ExampleObject(name = "Invite invalid", value = INVITE_INVALID),
                             @ExampleObject(name = "No token", value = NO_TOKEN)
                     })),
-            @ApiResponse(responseCode = "429", description = "Too many codes asked for this phone",
-                    content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Quota",
-                            value = """
+            @ApiResponse(responseCode = "429",
+                    description = "Too many codes asked for this phone: 3 in 10 minutes, or 20 in 24 hours",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "Quota", value = """
                                     {
                                       "code": "429 TOO_MANY_REQUESTS",
                                       "message": "Too many OTP requests. Try again in 30 minute(s).",
                                       "data": null
                                     }
-                                    """)))
+                                    """),
+                            @ExampleObject(name = "Daily limit", value = """
+                                    {
+                                      "code": "429 TOO_MANY_REQUESTS",
+                                      "message": "Too many OTP requests. Try again in 1380 minute(s).",
+                                      "data": null
+                                    }
+                                    """)
+                    }))
     })
     public ResponseEntity<ApiResult<Void>> phoneCode(@Valid @RequestBody SalesAgentInviteDTOs.TokenRequest request) {
         try {
