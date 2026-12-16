@@ -1035,6 +1035,16 @@ public class EventService {
 
     @Transactional(readOnly = true)
     public BannerImage getEventBanner(UUID eventId) {
+        return getEventBanner(eventId, null);
+    }
+
+    /**
+     * The banner, or {@link BannerImage#notModified} when {@code ifNoneMatch}
+     * already names it (TIC-186). Who may see it is read live every time; only
+     * the bytes come from {@link com.innbucks.eventservice.cache.BannerCache}.
+     */
+    @Transactional(readOnly = true)
+    public BannerImage getEventBanner(UUID eventId, String ifNoneMatch) {
         Event event = eventRepository.findByEventIdAndDeletedFalse(eventId)
                 .orElseThrow(() -> new NotFoundException("Event not found"));
         // Same visibility rule as getEventById: a draft/rejected event's banner is
@@ -1044,14 +1054,42 @@ public class EventService {
         if (!published && !callerMayViewUnpublished(event)) {
             throw new NotFoundException("Event not found");
         }
-        byte[] bytes = eventRepository.findBannerImage(eventId).orElse(null);
-        if (bytes == null || bytes.length == 0 || event.getBannerContentType() == null) {
+        if (event.getBannerContentType() == null) {
             throw new NotFoundException("No banner image has been uploaded for this event yet.");
         }
-        return new BannerImage(bytes, event.getBannerContentType());
+        long version = bannerVersion(event);
+        String etag = com.innbucks.eventservice.cache.BannerCache.etag(eventId, version);
+        if (com.innbucks.eventservice.cache.BannerCache.matches(ifNoneMatch, etag)) {
+            return new BannerImage(null, event.getBannerContentType(), etag, true);
+        }
+        byte[] bytes = bannerCache == null
+                ? eventRepository.findBannerImage(eventId).orElse(null)
+                : bannerCache.get(eventId, version, () -> eventRepository.findBannerImage(eventId).orElse(null));
+        if (bytes == null || bytes.length == 0) {
+            throw new NotFoundException("No banner image has been uploaded for this event yet.");
+        }
+        return new BannerImage(bytes, event.getBannerContentType(), etag, false);
     }
 
-    public record BannerImage(byte[] bytes, String contentType) {}
+    /** The {@code ?v=} of the event's {@code bannerUrl}: updatedAt, else createdAt, in milliseconds. */
+    static long bannerVersion(Event event) {
+        LocalDateTime stamp = event.getUpdatedAt() != null ? event.getUpdatedAt() : event.getCreatedAt();
+        return stamp == null ? 0L : stamp.toInstant(ZoneOffset.UTC).toEpochMilli();
+    }
+
+    private com.innbucks.eventservice.cache.BannerCache bannerCache;
+
+    /** A setter so the plain-{@code new} unit tests keep their construction; with none, every read goes to Postgres. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setBannerCache(com.innbucks.eventservice.cache.BannerCache bannerCache) {
+        this.bannerCache = bannerCache;
+    }
+
+    public record BannerImage(byte[] bytes, String contentType, String etag, boolean notModified) {
+        public BannerImage(byte[] bytes, String contentType) {
+            this(bytes, contentType, null, false);
+        }
+    }
 
     // OWASP A03: validate the user-supplied sort property against the allowlist
     // before handing it to Spring Data. A null/blank sortBy falls back to the
