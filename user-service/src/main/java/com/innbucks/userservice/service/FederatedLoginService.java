@@ -164,6 +164,18 @@ public class FederatedLoginService {
         this.tx = new TransactionTemplate(transactionManager);
     }
 
+    /**
+     * Takes a proven number back from a registration never approved (TIC-186).
+     * A setter so the plain-{@code new} unit tests keep their construction; with
+     * none set, a squatted number is refused as before.
+     */
+    private SquattedPhoneRelease squattedPhones;
+
+    @Autowired(required = false)
+    void setSquattedPhoneRelease(SquattedPhoneRelease squattedPhones) {
+        this.squattedPhones = squattedPhones;
+    }
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -336,6 +348,14 @@ public class FederatedLoginService {
 
     private FoundOrCreated findOrCreateCustomer(String phone, AuditContext auditContext) {
         Optional<User> existing = userRepository.findByPhoneNumber(phone);
+        // Proof wins (TIC-186): a registration never approved does not keep a
+        // number its owner has just proved. It keeps its row, without the phone,
+        // and the number is then a new customer's like any other.
+        if (existing.isPresent() && squattedPhones != null
+                && squattedPhones.releaseIfSquatted(existing.get(), phone,
+                        SquattedPhoneRelease.VIA_EXCHANGE, auditContext)) {
+            existing = Optional.empty();
+        }
         if (existing.isPresent()) {
             User user = existing.get();
             // Half of "only ever a CUSTOMER"; the other half is the scoping in

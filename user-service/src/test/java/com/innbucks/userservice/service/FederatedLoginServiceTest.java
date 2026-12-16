@@ -271,6 +271,66 @@ class FederatedLoginServiceTest {
     }
 
     @Test
+    @DisplayName("TIC-186: a registration never approved loses the number its owner just proved")
+    void aSquattedNumber_isTakenBack_andItsOwnerSignsIn() {
+        User pending = User.builder().id(9L).userUuid(UUID.randomUUID()).phoneNumber(PHONE)
+                .roles(User.roleNames(User.Role.EVENT_ORGANIZER)).active(false).approved(false)
+                .password("x").build();
+        when(userRepository.findByPhoneNumber(PHONE)).thenReturn(Optional.of(pending));
+        when(userRepository.releasePhoneOfUnapprovedRegistration(eq(9L), eq(PHONE), any())).thenReturn(1);
+        FederatedLoginService svc = service(true);
+        svc.setSquattedPhoneRelease(new SquattedPhoneRelease(userRepository, auditService,
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+
+        svc.exchange(assertion(PHONE, "j1", 60), null, CTX);
+
+        org.mockito.ArgumentCaptor<User> minted = org.mockito.ArgumentCaptor.forClass(User.class);
+        verify(authService).issuePhoneProofToken(minted.capture(), any());
+        assertThat(minted.getValue()).isNotSameAs(pending);
+        assertThat(minted.getValue().getPhoneNumber()).isEqualTo(PHONE);
+        assertThat(minted.getValue().getRoles()).containsExactly("CUSTOMER");
+        verify(auditService).recordSuccess(eq(AuditEventType.REGISTRATION_PHONE_RELEASED), any(), any(),
+                eq(String.valueOf(pending.getUserUuid())), any(), any(), eq(CTX));
+        assertThat(pending.getRoles()).containsExactly("EVENT_ORGANIZER");
+    }
+
+    @Test
+    @DisplayName("TIC-186: an approval that lands first wins: nothing is released and the sign-in is refused as before")
+    void aSquattedNumber_whoseRegistrationWasJustApproved_isStillRefused() {
+        User pending = User.builder().id(9L).userUuid(UUID.randomUUID()).phoneNumber(PHONE)
+                .roles(User.roleNames(User.Role.EVENT_ORGANIZER)).active(false).approved(false)
+                .password("x").build();
+        when(userRepository.findByPhoneNumber(PHONE)).thenReturn(Optional.of(pending));
+        when(userRepository.releasePhoneOfUnapprovedRegistration(eq(9L), eq(PHONE), any())).thenReturn(0);
+        FederatedLoginService svc = service(true);
+        svc.setSquattedPhoneRelease(new SquattedPhoneRelease(userRepository, auditService,
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+
+        ResponseStatusException ex = statusOf(() -> svc.exchange(assertion(PHONE, "j1", 60), null, CTX));
+
+        assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(authService, never()).issuePhoneProofToken(any(), any());
+        verify(auditService, never()).recordSuccess(eq(AuditEventType.REGISTRATION_PHONE_RELEASED), any(), any(),
+                any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("TIC-186: an APPROVED business account keeps its number")
+    void anApprovedAccount_isNeverReleased() {
+        User owner = User.builder().id(9L).userUuid(UUID.randomUUID()).phoneNumber(PHONE)
+                .roles(User.roleNames(User.Role.SHOP_USER)).active(true).approved(true)
+                .password("x").build();
+        when(userRepository.findByPhoneNumber(PHONE)).thenReturn(Optional.of(owner));
+        FederatedLoginService svc = service(true);
+        svc.setSquattedPhoneRelease(new SquattedPhoneRelease(userRepository, auditService,
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+
+        statusOf(() -> svc.exchange(assertion(PHONE, "j1", 60), null, CTX));
+
+        verify(userRepository, never()).releasePhoneOfUnapprovedRegistration(any(), any(), any());
+    }
+
+    @Test
     void aBusinessOwnerSwitchedOff_isRefused_andGainsNothing() {
         User deactivated = User.builder().id(9L).userUuid(UUID.randomUUID()).phoneNumber(PHONE)
                 .roles(User.roleNames(User.Role.EVENT_ORGANIZER)).active(false).approved(true)

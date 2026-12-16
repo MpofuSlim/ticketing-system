@@ -259,4 +259,27 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Query("SELECT DISTINCT u FROM User u LEFT JOIN u.roles r WHERE r IN :staffRoles "
             + "OR u.id IN (SELECT p.userId FROM StaffProfile p)")
     List<User> findStaffCandidates(@Param("staffRoles") Collection<String> staffRoles);
+
+    /**
+     * Takes {@code phone} off account {@code id} only while it still holds it and
+     * was never approved (TIC-186). One guarded statement, so an approval that
+     * commits first wins (0 rows) and nothing is written back by a stale entity.
+     * The persistence context is cleared: callers must not use the entity again.
+     */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE User u SET u.phoneNumber = NULL, u.phoneReleasedAt = :now "
+            + "WHERE u.id = :id AND u.phoneNumber = :phone AND u.approved = false")
+    int releasePhoneOfUnapprovedRegistration(@Param("id") Long id, @Param("phone") String phone,
+                                             @Param("now") LocalDateTime now);
+
+    /**
+     * Registrations never approved, oldest first, first seen before
+     * {@code cutoff} (TIC-186's 30-day expiry). A row with neither time is
+     * never chosen: its age is unknown.
+     */
+    @Query("SELECT u.id FROM User u WHERE u.approved = false "
+            + "AND COALESCE(u.createdAt, u.updatedAt) < :cutoff "
+            + "ORDER BY COALESCE(u.createdAt, u.updatedAt), u.id")
+    List<Long> findUnapprovedRegistrationsBefore(@Param("cutoff") LocalDateTime cutoff,
+                                                 org.springframework.data.domain.Pageable page);
 }
