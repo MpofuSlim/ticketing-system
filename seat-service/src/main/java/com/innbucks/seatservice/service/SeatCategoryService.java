@@ -1284,8 +1284,12 @@ public class SeatCategoryService {
     @org.springframework.beans.factory.annotation.Autowired
     void setPublicCountsTtl(
             @org.springframework.beans.factory.annotation.Value("${seats.cache.enabled:true}") boolean enabled,
-            @org.springframework.beans.factory.annotation.Value("${seats.cache.public-counts.ttl:PT5S}")
-            java.time.Duration ttl) {
+            @org.springframework.beans.factory.annotation.Value("${seats.cache.public-counts.ttl:5s}")
+            String ttlText) {
+        // Parsed here rather than bound as a Duration: a bare test context has no
+        // conversion service, and "5s" / "PT5S" must both read the same everywhere.
+        java.time.Duration ttl = ttlText == null || ttlText.isBlank() ? null
+                : org.springframework.boot.convert.DurationStyle.detectAndParse(ttlText.trim());
         this.publicCounts = !enabled || ttl == null || ttl.isZero() || ttl.isNegative() ? null
                 : com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
                         .expireAfterWrite(ttl)

@@ -297,7 +297,7 @@ class SeatCategoryServiceCachingTest {
 
     @Test
     void anAnonymousListing_reusesTheCountsWithinTheWindow_aSignedInOneNever() {
-        service.setPublicCountsTtl(true, java.time.Duration.ofSeconds(5));
+        service.setPublicCountsTtl(true, "5s");
         when(bookings.fetchActiveCountsByCategories(anyCollection()))
                 .thenReturn(Optional.of(Map.of(vip.getId(), 5L)))
                 .thenReturn(Optional.of(Map.of(vip.getId(), 20L)));
@@ -313,7 +313,7 @@ class SeatCategoryServiceCachingTest {
 
     @Test
     void aFailedAnswer_isNeverReused() {
-        service.setPublicCountsTtl(true, java.time.Duration.ofSeconds(5));
+        service.setPublicCountsTtl(true, "5s");
         when(bookings.fetchActiveCountsByCategories(anyCollection()))
                 .thenReturn(Optional.empty())
                 .thenReturn(Optional.of(Map.of(vip.getId(), 5L)));
@@ -326,7 +326,7 @@ class SeatCategoryServiceCachingTest {
 
     @Test
     void switchedOff_everyAnonymousListingAsks() {
-        service.setPublicCountsTtl(false, java.time.Duration.ofSeconds(5));
+        service.setPublicCountsTtl(false, "5s");
 
         service.getCategoriesByEvent(eventId, true);
         service.getCategoriesByEvent(eventId, true);
