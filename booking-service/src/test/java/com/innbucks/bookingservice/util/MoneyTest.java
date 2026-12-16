@@ -17,8 +17,19 @@ class MoneyTest {
 
     @Test
     void anyOtherCurrencyReadsWithItsCode_neverADollarSign() {
-        assertThat(Money.display(new BigDecimal("12.50"), "ZWG")).isEqualTo("ZWG 12.50");
+        assertThat(Money.display(new BigDecimal("12.50"), "ZAR")).isEqualTo("ZAR 12.50");
         assertThat(Money.display(new BigDecimal("1000"), "kes")).isEqualTo("KES 1000");
+    }
+
+    @Test
+    void zwgReadsAsZiG_neverTheIsoCode() {
+        // TIC-181: buyers read "ZiG"; the API keeps the code.
+        assertThat(Money.display(new BigDecimal("12.50"), "ZWG")).isEqualTo("ZiG 12.50");
+        assertThat(Money.display(new BigDecimal("300"), " zwg ")).isEqualTo("ZiG 300");
+        assertThat(Money.label("ZWG")).isEqualTo("ZiG");
+        assertThat(Money.label("ZIG")).isEqualTo("ZiG");
+        assertThat(Money.label("usd")).isEqualTo("USD");
+        assertThat(com.innbucks.bookingservice.util.SmsTextSanitizer.toGsmSafe("ZiG 12.50")).isEqualTo("ZiG 12.50");
     }
 
     @Test

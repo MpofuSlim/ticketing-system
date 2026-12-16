@@ -274,9 +274,7 @@ public class EcocashPaymentService {
             }
             log.warn("[ecocash] charge refused: {} {} is priced in {}, which EcoCash does not accept {}",
                     noun, orderRef, currency, EcocashCurrencies.SUPPORTED);
-            throw new InvalidPaymentRequestException(
-                    "EcoCash cannot take payment in " + currency
-                            + " — please use another payment method", 422);
+            throw new CurrencyNotAcceptedException("EcoCash", currency);
         }
         String customerMsisdn = payerPhone != null ? payerPhone : snapshot.payerMsisdn();
         if (customerMsisdn == null || customerMsisdn.isBlank()) {

@@ -96,6 +96,14 @@ public class SeriesDatesService {
         this.clock = clock;
     }
 
+    private com.innbucks.eventservice.zwg.ZwgFromPrices zwgFromPrices;
+
+    /** The ZiG "from" price on each date (TIC-181); absent in hand-built tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setZwgFromPrices(com.innbucks.eventservice.zwg.ZwgFromPrices zwgFromPrices) {
+        this.zwgFromPrices = zwgFromPrices;
+    }
+
     /**
      * One month of the series' public dates. {@code month} is {@code uuuu-MM}
      * in the market's calendar; blank means the month of the series' next
@@ -137,8 +145,15 @@ public class SeriesDatesService {
                 .filter(Objects::nonNull)
                 .filter(d -> d.endDateTime() == null || d.endDateTime().isAfter(nowUtc))
                 .toList();
+        Map<UUID, String> zwgPricing = new java.util.LinkedHashMap<>();
+        for (EventSnapshot d : live) {
+            zwgPricing.put(d.eventId(), d.zwgPricing());
+        }
+        // The ZiG "from" price (TIC-181) of the dates that also sell in ZiG.
+        Map<UUID, com.innbucks.eventservice.zwg.ZwgFromPrice> zwg = zwgFromPrices == null || live.isEmpty()
+                ? Map.of() : zwgFromPrices.forEvents(zwgPricing);
         Map<UUID, SeatCategoryGateway.SaleSummary> summaries = live.isEmpty() ? Map.of()
-                : seatCategoryGateway.fetchSaleSummaries(live.stream().map(EventSnapshot::eventId).toList());
+                : seatCategoryGateway.fetchSaleSummaries(live.stream().map(EventSnapshot::eventId).toList(), zwg);
         Map<UUID, SeatCategoryGateway.SaleSummary> found = summaries == null ? Map.of() : summaries;
 
         List<SeriesPublicDateDTO> dates = new ArrayList<>(live.size());

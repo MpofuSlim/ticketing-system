@@ -505,6 +505,13 @@ public class PaymentController {
                                               "data": null
                                             }
                                             """),
+                                    @ExampleObject(name = "This method cannot take the order's currency (TIC-181) — data.errorCode CURRENCY_NOT_ACCEPTED, data.currency the order's ISO code; offer another method. Every rail answers it this way: InnBucks code and card (cell currency only), EcoCash, Paynow rails with no integration for it", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "InnBucks cannot take payment in ZiG — please use another payment method",
+                                              "data": { "errorCode": "CURRENCY_NOT_ACCEPTED", "currency": "ZWG" }
+                                            }
+                                            """),
                                     @ExampleObject(name = "ECOCASH: EcoCash just declined this order — no new charge", value = """
                                             {
                                               "code": "400 BAD_REQUEST",
@@ -1053,6 +1060,11 @@ public class PaymentController {
                             .message(e.getMessage())
                             .data(terminalResponse(e.declined(), key, e.retryAfterSeconds()))
                             .build());
+        } catch (innbucks.paymentservice.service.CurrencyNotAcceptedException e) {
+            // This method cannot take the order's currency (TIC-181): a 400
+            // like every other 422 here, plus a code and the currency so the
+            // client offers another method without reading the message.
+            return currencyNotAccepted(e);
         } catch (InvalidPaymentRequestException e) {
             // 409 (already paying — race with another tap) degrades to replay.
             if (e.getStatusCode() == 409) {
@@ -1729,6 +1741,22 @@ public class PaymentController {
     // replay response's (which used the ledger row id). Every path now echoes
     // the row id, which is what the field was always documented to be: a
     // stable receipt id.
+
+    /**
+     * 400 {@code data: {"errorCode": "CURRENCY_NOT_ACCEPTED", "currency": "ZWG"}}
+     * (TIC-181). The data is a small map, not a {@link PaymentResponse}, so
+     * nothing claims a payment exists; the cast is only to the method's
+     * declared envelope type (generics are erased, Jackson writes the map).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static ResponseEntity<ApiResult<PaymentResponse>> currencyNotAccepted(
+            innbucks.paymentservice.service.CurrencyNotAcceptedException e) {
+        java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("errorCode", innbucks.paymentservice.service.CurrencyNotAcceptedException.ERROR_CODE);
+        data.put("currency", e.getCurrency());
+        ApiResult<java.util.Map<String, Object>> body = ApiResult.of(HttpStatus.BAD_REQUEST, e.getMessage(), data);
+        return (ResponseEntity) ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+    }
 
     private static ResponseEntity<ApiResult<PaymentResponse>> error(HttpStatus status, String message) {
         return ResponseEntity.status(status).body(

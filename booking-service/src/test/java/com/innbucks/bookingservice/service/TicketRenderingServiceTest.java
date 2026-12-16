@@ -168,8 +168,8 @@ class TicketRenderingServiceTest {
         when(repo.findByIdWithItems(b.getId())).thenReturn(Optional.of(b));
 
         assertThat(service.ticketPageHtml(b.getId(), BASE).orElseThrow())
-                .contains("Total paid: ZWG 268.00").doesNotContain("$268");
-        assertThat(service.confirmationEmailHtml(b, BASE)).contains("Total paid: ZWG 268.00");
+                .contains("Total paid: ZiG 268.00").doesNotContain("$268");
+        assertThat(service.confirmationEmailHtml(b, BASE)).contains("Total paid: ZiG 268.00");
     }
 
     @Test

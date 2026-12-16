@@ -186,10 +186,22 @@ public class SeatCategoryGateway {
      * could not be asked about, is absent: the list still serves.
      */
     public Map<UUID, EventPriceFromDTO> fetchPriceFrom(Collection<UUID> eventIds) {
+        return fetchPriceFrom(eventIds, Map.of());
+    }
+
+    /**
+     * {@link #fetchPriceFrom(Collection)}, plus the ZiG figure ({@code priceFrom.zwg},
+     * TIC-181) for each event {@code zwg} names: worked out on this request
+     * from the cached layout's own ZWG prices or the rate it is given, never
+     * cached itself.
+     */
+    public Map<UUID, EventPriceFromDTO> fetchPriceFrom(Collection<UUID> eventIds,
+                                                      Map<UUID, com.innbucks.eventservice.zwg.ZwgFromPrice> zwg) {
         LocalDateTime now = nowUtc();
+        Map<UUID, com.innbucks.eventservice.zwg.ZwgFromPrice> inZwg = zwg == null ? Map.of() : zwg;
         Map<UUID, EventPriceFromDTO> out = new LinkedHashMap<>();
         layoutsFor(eventIds).forEach((eventId, layout) -> {
-            EventPriceFromDTO priceFrom = layout.priceFrom(now);
+            EventPriceFromDTO priceFrom = layout.priceFrom(now, inZwg.get(eventId));
             if (priceFrom != null) {
                 out.put(eventId, priceFrom);
             }
@@ -205,11 +217,18 @@ public class SeatCategoryGateway {
      * absent: the caller shows it as unknown.
      */
     public Map<UUID, SaleSummary> fetchSaleSummaries(Collection<UUID> eventIds) {
+        return fetchSaleSummaries(eventIds, Map.of());
+    }
+
+    /** {@link #fetchSaleSummaries(Collection)} with each named event's ZiG "from" price (TIC-181). */
+    public Map<UUID, SaleSummary> fetchSaleSummaries(Collection<UUID> eventIds,
+                                                     Map<UUID, com.innbucks.eventservice.zwg.ZwgFromPrice> zwg) {
         LocalDateTime now = nowUtc();
+        Map<UUID, com.innbucks.eventservice.zwg.ZwgFromPrice> inZwg = zwg == null ? Map.of() : zwg;
         Map<UUID, SaleSummary> out = new LinkedHashMap<>();
         layoutsFor(eventIds).forEach((eventId, layout) -> {
             if (!layout.categories().isEmpty()) {
-                out.put(eventId, new SaleSummary(layout.priceFrom(now), layout.availability()));
+                out.put(eventId, new SaleSummary(layout.priceFrom(now, inZwg.get(eventId)), layout.availability()));
             }
         });
         return out;
@@ -348,7 +367,7 @@ public class SeatCategoryGateway {
                 }
                 views.add(new CategoryView(category.getName(), category.getDescription(),
                         category.getPrice(), List.copyOf(tiers), List.copyOf(sections),
-                        category.getAvailableSeats()));
+                        category.getAvailableSeats(), category.getZwgPrice()));
             }
             return new CategoryLayout(List.copyOf(views));
         }
@@ -391,8 +410,19 @@ public class SeatCategoryGateway {
          * {@code soldOut} set. Null for an event with no priced category.
          */
         EventPriceFromDTO priceFrom(LocalDateTime nowUtc) {
+            return priceFrom(nowUtc, null);
+        }
+
+        /**
+         * {@link #priceFrom(LocalDateTime)} plus, when {@code zwg} is given,
+         * the cheapest ticket in ZiG (TIC-181) by the same rule among the
+         * ticket types sold in ZiG: worked out now, never cached.
+         */
+        EventPriceFromDTO priceFrom(LocalDateTime nowUtc, com.innbucks.eventservice.zwg.ZwgFromPrice zwg) {
             EventPriceFromDTO cheapest = null;
             EventPriceFromDTO cheapestSoldOut = null;
+            EventPriceFromDTO.ZwgPriceFrom zwgCheapest = null;
+            EventPriceFromDTO.ZwgPriceFrom zwgCheapestSoldOut = null;
             for (CategoryView c : categories) {
                 if (c.price() == null) {
                     continue;
@@ -400,25 +430,60 @@ public class SeatCategoryGateway {
                 EventPriceTierDTO active = c.priceTiers(nowUtc).stream()
                         .filter(t -> t.getStatus() == EventPriceTierDTO.Status.ACTIVE)
                         .findFirst().orElse(null);
+                BigDecimal current = active == null ? c.price() : active.getPrice();
                 EventPriceFromDTO candidate = EventPriceFromDTO.builder()
-                        .currentPrice(active == null ? c.price() : active.getPrice())
+                        .currentPrice(current)
                         .fullPrice(c.price())
                         .tierName(active == null ? null : active.getName())
                         .categoryName(c.name())
                         .build();
-                if (c.availableSeats() != null && c.availableSeats() <= 0) {
+                boolean soldOut = c.availableSeats() != null && c.availableSeats() <= 0;
+                if (soldOut) {
                     cheapestSoldOut = cheaper(cheapestSoldOut, candidate);
                 } else {
                     cheapest = cheaper(cheapest, candidate);
                 }
+                if (zwg != null && zwg.offers(c.price(), c.zwgPrice())) {
+                    EventPriceFromDTO.ZwgPriceFrom inZwg = EventPriceFromDTO.ZwgPriceFrom.builder()
+                            .currentPrice(zwg.convert(current, c.price(), c.zwgPrice()))
+                            .fullPrice(zwg.convert(c.price(), c.price(), c.zwgPrice()))
+                            .tierName(candidate.getTierName())
+                            .categoryName(c.name())
+                            .build();
+                    if (soldOut) {
+                        zwgCheapestSoldOut = cheaperZwg(zwgCheapestSoldOut, inZwg);
+                    } else {
+                        zwgCheapest = cheaperZwg(zwgCheapest, inZwg);
+                    }
+                }
             }
-            if (cheapest != null) {
-                return cheapest;
-            }
-            if (cheapestSoldOut != null) {
+            EventPriceFromDTO from = cheapest;
+            if (from == null && cheapestSoldOut != null) {
                 cheapestSoldOut.setSoldOut(true);
+                from = cheapestSoldOut;
             }
-            return cheapestSoldOut;
+            if (from != null) {
+                if (zwgCheapest != null) {
+                    from.setZwg(zwgCheapest);
+                } else if (zwgCheapestSoldOut != null) {
+                    zwgCheapestSoldOut.setSoldOut(true);
+                    from.setZwg(zwgCheapestSoldOut);
+                }
+            }
+            return from;
+        }
+
+        /** {@link #cheaper} for the ZiG figure. */
+        private static EventPriceFromDTO.ZwgPriceFrom cheaperZwg(EventPriceFromDTO.ZwgPriceFrom best,
+                                                                 EventPriceFromDTO.ZwgPriceFrom candidate) {
+            if (best == null) {
+                return candidate;
+            }
+            int byCurrent = candidate.getCurrentPrice().compareTo(best.getCurrentPrice());
+            if (byCurrent != 0) {
+                return byCurrent < 0 ? candidate : best;
+            }
+            return candidate.getFullPrice().compareTo(best.getFullPrice()) < 0 ? candidate : best;
         }
 
         /**
@@ -472,7 +537,7 @@ public class SeatCategoryGateway {
     }
 
     record CategoryView(String name, String description, BigDecimal price, List<TierView> tiers,
-                        List<SectionView> sections, Integer availableSeats) {
+                        List<SectionView> sections, Integer availableSeats, BigDecimal zwgPrice) {
 
         /**
          * seat-service's rule (its {@code CategoryPricing}), kept in lock-step:

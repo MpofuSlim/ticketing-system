@@ -405,7 +405,7 @@ public class PriceTierReminderService {
     String smsText(String title, List<Ending> endings) {
         String parts = endings.stream()
                 .map(e -> e.tierName() + " tickets for " + e.categoryName() + " ("
-                        + ReportCurrencies.cell(cellCurrency) + " " + e.price().toPlainString()
+                        + Money.label(ReportCurrencies.cell(cellCurrency)) + " " + e.price().toPlainString()
                         + ") end " + SMS_WHEN.format(market.atMarketFromUtc(e.endsAtUtc())))
                 .collect(Collectors.joining(", "));
         return SmsTextSanitizer.toGsmSafe(title + " - " + parts + ". Book on InnBucks before the price goes up.");

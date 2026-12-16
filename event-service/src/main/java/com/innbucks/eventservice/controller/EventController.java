@@ -160,7 +160,9 @@ public class EventController {
                                             "createdAt": "2026-04-25T08:00:00",
                                             "updatedAt": "2026-05-02T15:00:00",
                                             "seatCategories": null,
-                                            "priceFrom": { "currentPrice": 60.00, "fullPrice": 60.00, "tierName": null, "categoryName": "GA", "soldOut": false }
+                                            "zwgPricing": "OFFICIAL_RATE",
+                                            "priceFrom": { "currentPrice": 60.00, "fullPrice": 60.00, "tierName": null, "categoryName": "GA", "soldOut": false,
+                                              "zwg": { "currentPrice": 1610.00, "fullPrice": 1610.00, "tierName": null, "categoryName": "GA", "soldOut": false } }
                                           }
                                         ],
                                         "pageable": {
@@ -854,7 +856,9 @@ public class EventController {
                                             ]
                                           }
                                         ],
-                                        "priceFrom": { "currentPrice": 60.00, "fullPrice": 60.00, "tierName": null, "categoryName": "GA", "soldOut": false }
+                                        "zwgPricing": "OFFICIAL_RATE",
+                                        "priceFrom": { "currentPrice": 60.00, "fullPrice": 60.00, "tierName": null, "categoryName": "GA", "soldOut": false,
+                                          "zwg": { "currentPrice": 1610.00, "fullPrice": 1610.00, "tierName": null, "categoryName": "GA", "soldOut": false } }
                                       }
                                     }
                                     """)

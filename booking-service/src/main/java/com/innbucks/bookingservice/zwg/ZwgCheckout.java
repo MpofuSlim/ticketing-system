@@ -19,6 +19,10 @@ import java.util.UUID;
  * types, and at what rate. Everything here runs with no transaction open; the
  * rate is the one remote call.
  *
+ * <p>Every message here is read by a buyer, so it names the currency "ZiG",
+ * never the ISO code "ZWG" (TIC-181); the request's {@code currency} value and
+ * every API field stay {@code ZWG}.
+ *
  * <p>Refusals, all before anything is held:
  * <ul>
  *   <li>the switch is off, or the event sells in USD only: 409
@@ -26,7 +30,7 @@ import java.util.UUID;
  *   <li>own prices, a ticket type with no ZWG price: 409
  *       {@value #CURRENCY_NOT_OFFERED}, the type named, {@code data.categoryId};</li>
  *   <li>official rate, InnRewards has no rate in force: 409
- *       {@value #CURRENCY_NOT_OFFERED} "ZWG isn't available for this event right
+ *       {@value #CURRENCY_NOT_OFFERED} "ZiG isn't available for this event right
  *       now. Please pay in USD.";</li>
  *   <li>official rate, InnRewards could not be asked: 503 {@code TRY_AGAIN}.</li>
  * </ul>
@@ -37,8 +41,8 @@ public class ZwgCheckout {
 
     public static final String CURRENCY_NOT_OFFERED = "CURRENCY_NOT_OFFERED";
     public static final String USD_ONLY_MESSAGE = "This event sells in USD only.";
-    public static final String NO_RATE_MESSAGE = "ZWG isn't available for this event right now. Please pay in USD.";
-    public static final String RATE_UNCHECKED_MESSAGE = "We couldn't check the ZWG rate just now. Please try again.";
+    public static final String NO_RATE_MESSAGE = "ZiG isn't available for this event right now. Please pay in USD.";
+    public static final String RATE_UNCHECKED_MESSAGE = "We couldn't check the ZiG rate just now. Please try again.";
     static final String TRY_AGAIN = "TRY_AGAIN";
 
     private final ZwgProperties properties;
@@ -87,7 +91,7 @@ public class ZwgCheckout {
                             : "\"" + e.getValue().getName() + "\"";
                     log.info("ZWG booking refused, ticket type has no ZWG price categoryId={}", e.getKey());
                     throw new ApiProblemException(HttpStatus.CONFLICT, CURRENCY_NOT_OFFERED,
-                            name + " isn't sold in ZWG. Pay in USD or choose another ticket type.",
+                            name + " isn't sold in ZiG. Pay in USD or choose another ticket type.",
                             Map.of("categoryId", e.getKey()));
                 }
             }

@@ -129,6 +129,16 @@ events:
     generator-cron: ${EVENTS_SERIES_GENERATOR_CRON:0 */5 * * * *}
     max-dates-per-run: ${EVENTS_SERIES_MAX_DATES_PER_RUN:100}
     run-budget: ${EVENTS_SERIES_RUN_BUDGET:PT25S}
+  # The ZiG "from" price on event cards (TIC-181): InnBucks' official rate,
+  # read from loyalty-service (GET /loyalty/internal/exchange-rates/ZWG) on
+  # the module's pool with short timeouts, kept 30 s (at most 60 s). Display
+  # only; no rate or no answer leaves the ZiG figure out.
+  zwg:
+    rate-base-url: ${EVENTS_ZWG_RATE_BASE_URL:http://loyalty-service}
+    rate-connect-timeout-ms: ${EVENTS_ZWG_RATE_CONNECT_TIMEOUT_MS:1000}
+    rate-read-timeout-ms: ${EVENTS_ZWG_RATE_READ_TIMEOUT_MS:2000}
+    rate-cache-ttl: ${EVENTS_ZWG_RATE_CACHE_TTL:PT30S}
+    rate-load-balanced: true
   cache:
     enabled: true
     public-event-pages:   # anonymous-branch list pages; max-size counts events

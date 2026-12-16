@@ -10,8 +10,9 @@ import org.springframework.web.client.RestTemplate;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * event-service's one outbound client — the load-balanced {@link RestTemplate}
- * every gateway shares — rides the module's pooled transport
+ * event-service's outbound clients — the load-balanced {@link RestTemplate}
+ * every gateway shares, and the InnRewards rate client (TIC-181) — ride the
+ * module's pooled transport
  * ({@link PooledHttpClient}) with its own timeouts. CLAUDE.md, "Outbound HTTP
  * clients are pooled".
  */
@@ -39,5 +40,22 @@ class OutboundClientsArePooledTest {
         assertThat(config.getResponseTimeout().toMilliseconds()).isEqualTo(5000);
         assertThat(config.isRedirectsEnabled()).isFalse();
         assertThat(template.getInterceptors()).hasAtLeastOneElementOfType(CorrelationIdPropagatingInterceptor.class);
+    }
+
+    @Test
+    @DisplayName("the InnRewards rate client (TIC-181): pooled, its own short connect/read timeouts")
+    @SuppressWarnings("deprecation") // RequestConfig#getConnectTimeout
+    void loyaltyRate() {
+        org.springframework.web.client.RestClient client = new com.innbucks.eventservice.zwg.ZwgRateConfig()
+                .loyaltyRateRestClient("http://loyalty-service", 1000, 2000, false, POOL, null);
+
+        Object factory = ReflectionTestUtils.getField(client, "clientRequestFactory");
+        assertThat(factory).isInstanceOf(PooledHttpClient.PooledRequestFactory.class);
+        PooledHttpClient.PooledRequestFactory pooled = (PooledHttpClient.PooledRequestFactory) factory;
+        assertThat(pooled.getHttpClient()).isSameAs(POOL.httpClient());
+        RequestConfig config = pooled.requestConfig();
+        assertThat(config.getConnectTimeout().toMilliseconds()).isEqualTo(1000);
+        assertThat(config.getResponseTimeout().toMilliseconds()).isEqualTo(2000);
+        assertThat(config.isRedirectsEnabled()).isFalse();
     }
 }

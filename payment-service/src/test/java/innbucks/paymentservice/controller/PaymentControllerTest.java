@@ -1045,6 +1045,16 @@ class PaymentControllerTest {
         sent.computeIfAbsent(declinedResp.getStatusCode().value(), s -> new HashSet<>())
                 .add(declinedResp.getBody().getCode() + " | " + declinedResp.getBody().getMessage());
 
+        // A method that cannot take the order's currency (TIC-181): the other
+        // 400 that carries data (errorCode + currency), recorded the same way.
+        Fixture zwg = fixture();
+        when(zwg.innbucks().processPayment(eq(OrderType.BOOKING), eq(bookingId.toString()), isNull(), isNull()))
+                .thenThrow(new innbucks.paymentservice.service.CurrencyNotAcceptedException("InnBucks", "ZWG"));
+        ResponseEntity<ApiResult<PaymentResponse>> notAccepted = zwg.controller().processPayment(paymentFor(bookingId));
+        assertNotNull(notAccepted.getBody().getData());
+        sent.computeIfAbsent(notAccepted.getStatusCode().value(), s -> new HashSet<>())
+                .add(notAccepted.getBody().getCode() + " | " + notAccepted.getBody().getMessage());
+
         // Paynow: the real PaynowPaymentService over a mocked Paynow client, so
         // a reworded refusal in the service fails here.
         var paynow = mock(innbucks.paymentservice.client.PaynowClient.class);

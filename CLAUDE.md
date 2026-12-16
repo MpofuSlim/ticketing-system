@@ -4313,7 +4313,9 @@ runs when a tier closes: every read works out the price in force at that moment.
   (≤ 100; seat-service answers from its own layout cache plus three batched
   queries, and asks booking-service once for availability and once for tier
   counts), caches each event's layout as `fetchForEvent` would, and works the
-  price out on every request (`CategoryLayout.priceFrom`), never caching it. A
+  price out on every request (`CategoryLayout.priceFrom`), never caching it.
+  An event that also sells in ZiG adds `priceFrom.zwg` (TIC-181, section "ZiG
+  wording, promo and from-price"). A
   category with no seats left is skipped; its seats-left count is cached with
   the layout (≤ 30s, display only, no sale reads it). `GET /events/{id}` carries
   the same field; the lists' `seatCategories` stays null. seat-service
@@ -6961,14 +6963,15 @@ billed in ZWG (part 3, the next section).
     sells in USD only.", checked right after the sales window, before the
     queue pass or the ticket types are read;
   - own prices, a ticket type with no `zwgPrice` (or a USD price of 0, which
-    has no ratio): 409 `CURRENCY_NOT_OFFERED` "\"<name>\" isn't sold in ZWG.
-    Pay in USD or choose another ticket type.", `data.categoryId`;
+    has no ratio): 409 `CURRENCY_NOT_OFFERED` "\"<name>\" isn't sold in ZiG.
+    Pay in USD or choose another ticket type.", `data.categoryId` (buyers
+    read "ZiG" since TIC-181);
   - official rate, InnRewards has none in force (its 404 `NO_FX_RATE`): 409
-    `CURRENCY_NOT_OFFERED` "ZWG isn't available for this event right now.
+    `CURRENCY_NOT_OFFERED` "ZiG isn't available for this event right now.
     Please pay in USD.";
   - official rate, InnRewards could not be asked (401, 5xx, a 2xx that is not
     a JSON object with a positive rate, no connection): 503 `TRY_AGAIN` "We
-    couldn't check the ZWG rate just now. Please try again." Never read as "no
+    couldn't check the ZiG rate just now. Please try again." Never read as "no
     rate".
 - **The conversion** (`zwg/ZwgPrices`, pure, one converter for the booking and
   the quote). Every USD rule runs first, unchanged, inside the claim (tiers
@@ -7006,11 +7009,15 @@ billed in ZWG (part 3, the next section).
   already reads. Additive JSON. **payment-service needed no change**: a ZWG
   booking pays on Paynow's ZWG integration (`PAYNOW_ZWG_INTEGRATION_*`, blank =
   Paynow's 422), on EcoCash in ZWG, and the InnBucks code and the ZimSwitch
-  card keep refusing it with their 422 (`SettlementCurrency`).
+  card keep refusing it with their 422 (`SettlementCurrency`), which
+  `POST /payments` answers 400 with `data.errorCode` `CURRENCY_NOT_ACCEPTED`
+  since TIC-181 (section "ZiG wording, promo and from-price").
 - **Every money text about ONE booking is in its currency**: the WhatsApp
   caption, the receipt email (total, prices, add-ons), the ticket page and HTML
   email, refunds owed (`booking_refunds.currency` = the booking's) and the
-  postponement offer and its wording. The price-tier reminder (about an
+  postponement offer and its wording. A ZWG amount reads "ZiG 268.00" there
+  (`Money.label`, TIC-181); the stored and API currency stays `ZWG`. The
+  price-tier reminder (about an
   event's tier, not a booking) prints the tier's price with the cell's
   currency since part 3: "$100.00" on WhatsApp, "USD 100.00" in the SMS (the
   gateway has never been proven to take "$").
@@ -7153,6 +7160,100 @@ the cell's (`innbucks.currency`, USD).
   stored currency, one invoice per currency, overlap per currency),
   `AgentHandoverRequestCurrencyTest`, `PriceTierReminderServiceTest` and
   seat-service's `SeatCategoryAnalyticsCurrencyTest`.
+
+## ZiG wording, promo and from-price (TIC-181)
+
+**Four follow-ups to TIC-180 the frontend lead asked for; owner's go
+(2026-12-16): buyers read "ZiG", a currency refusal at payment carries a code,
+the promo check gives a FIXED code's ZiG discount, and event cards show a ZiG
+"from" price.**
+
+- **Buyers read "ZiG", never "ZWG".** Every API `currency` field, request
+  value (`currency: "ZWG"` on `POST /bookings`), enum, report, CSV, invoice and
+  Swagger field enum keeps the ISO code `ZWG`. Only text a BUYER reads says
+  ZiG:
+  - booking-service `Money.label` / `Money.display` ("ZiG 12.50"; USD stays
+    "$12.50"), and so every caption, receipt, ticket page and email amount;
+    `RefundWording` ("You will get ZiG 670.00 back"); the price-tier reminder
+    SMS goes through `Money.label` too (the cell's currency, USD in ZW);
+  - `ZwgCheckout`'s refusals: "\"VIP\" isn't sold in ZiG. Pay in USD or
+    choose another ticket type.", "ZiG isn't available for this event right
+    now. Please pay in USD.", "We couldn't check the ZiG rate just now. Please
+    try again." (codes unchanged: `CURRENCY_NOT_OFFERED`, `TRY_AGAIN`);
+  - payment-service `CurrencyLabels.forBuyer`, used by every "cannot take
+    payment in" refusal (below).
+  - Organizer-facing text (reports, CSV, invoice emails, the ZWG price on a
+    ticket type, `EventLifecycleService`'s messages) keeps the code.
+  - **The label exists twice** (`Money.label`, `CurrencyLabels.forBuyer`):
+    change them together. "ZiG" is letters only, so every SMS still round-trips
+    `SmsTextSanitizer` unchanged (`MoneyTest`).
+- **A currency refusal at payment carries a code.** Every rail's "this method
+  can't take this currency" (`SettlementCurrency` for the InnBucks code and
+  the ZimSwitch card, EcoCash's allow-list, a Paynow rail with no integration
+  for the currency) throws `CurrencyNotAcceptedException` (a 422
+  `InvalidPaymentRequestException`, so every other caller is unchanged), and
+  `POST /payments` answers **400** "InnBucks cannot take payment in ZiG —
+  please use another payment method" with `data: {"errorCode":
+  "CURRENCY_NOT_ACCEPTED", "currency": "ZWG"}` (`currency` is the order's ISO
+  code). "Not available on this deployment" stays a 503 with `data: null`, and
+  every other refusal keeps its shape. `POST /payments/innbucks` (the
+  authenticated InnBucks endpoint) still answers it 422 with `data: null`.
+  Pinned by `CurrencyNotAcceptedResponseTest` (every rail, JSON body) and the
+  Swagger-vs-sent check in `PaymentControllerTest`.
+- **The promo check gives a FIXED code's ZiG discount**
+  (`POST /bookings/promo-codes/check`, `PromoCodeZwgDiscounts`): `zwgDiscounts:
+  [{categoryId, discountValue}]` (NON_NULL), one per ticket type the code
+  applies to and that is sold in ZiG, only while the event sells in ZiG now.
+  - **The figure IS the booking's**: `PromoCodes.discountOn` in USD on the
+    ticket type's price on sale now (seat-service's `currentPrice`) at the
+    standard fare, then `ZwgPrices.Rule.discountOf` (ZiG before minus ZiG
+    after), the one function `ZwgPrices.convert` now uses for a booking. A
+    child or concession fare can differ by a ZiG (each amount is rounded on
+    its own); a type the code would make free is left out (the booking
+    refuses it, `PROMO_CODE_TOO_LARGE`).
+  - PERCENT codes get none: the same percentage comes off the ZiG price.
+  - Read after the check's own read transaction closes, with none open (the
+    live sales window, seat-service's listing, the rate through `ZwgCheckout`),
+    best-effort: anything unreadable leaves the field out; the check never
+    fails over it.
+  - Pinned by `PromoCheckZwgDiscountTest` (check value == the discount a real
+    ZWG booking stores, at own prices and the official rate).
+- **Event cards show a ZiG "from" price** (`priceFrom.zwg`: `{currentPrice,
+  fullPrice, tierName, categoryName, soldOut}`, NON_NULL) on every list,
+  `GET /events/{id}` and the series date picker, for an event whose
+  `zwgPricing` is set.
+  - Own prices: from each ticket type's own `zwgPrice` (seat-service already
+    sends it on `/seat-categories` and `/by-events`; event-service now reads it
+    into the cached layout as a term); a type with none is not sold in ZiG and
+    is skipped, so the ZiG "from" may be another ticket type than the USD one.
+    Official rate: the USD prices x InnBucks' official rate.
+  - **The rounding rule now exists in two services**: event-service
+    `ZwgFromPrice.convert` (display) and booking-service
+    `ZwgPrices.Rule.convert` (what is charged): whole ZiG HALF_UP, at least 1,
+    exactly `zwgPrice` at the USD full price, ratio never rounded first.
+    **Change them together**; `ZwgFromPriceTest` uses `ZwgPricesTest`'s cases
+    and figures so the two copies stay comparable.
+  - The figure is worked out on every request from the cached layout, never
+    cached itself, in the same single seat-service call per page
+    (`SeatCategoryGateway.fetchPriceFrom(ids, zwg)` / `fetchSaleSummaries(ids,
+    zwg)`; the one-argument forms give no ZiG figure).
+  - The official rate comes from event-service's own copy of
+    `LoyaltyExchangeRateClient` (`zwg/`, booking-service's twin: change them
+    together): `GET http://loyalty-service/loyalty/internal/exchange-rates/ZWG`
+    with `X-Internal-Token`, on the module's pool at 1 s / 2 s
+    (`ZwgRateConfig`, `events.zwg.*`), a good answer kept 30 s (at most 60 s),
+    "no rate" and failures never kept. `ZwgFromPrices` asks it once per page,
+    and only when the page holds an OFFICIAL_RATE event. No rate or no answer
+    leaves those events without a ZiG figure; the page always serves.
+  - Pinned by `ZwgFromPriceTest`, `ZwgFromPricesTest`,
+    `SeatCategoryGatewayContractTest.priceFrom_zwg*`,
+    `EventServiceTest.theZigFromPrice_*`, event-service's
+    `LoyaltyExchangeRateClientContractTest` and `OutboundClientsArePooledTest`.
+- **Deploy:** booking-service, payment-service and event-service, any order.
+  No migration. event-service needs InnRewards #305 (already a prerequisite of
+  TIC-180) for the official-rate figure; without it the figure is simply
+  absent. Rollback is clean for all three (the new fields disappear; the old
+  wording comes back).
 
 ## Assigned ticket numbers: bib and seat numbers (booking-service V34)
 

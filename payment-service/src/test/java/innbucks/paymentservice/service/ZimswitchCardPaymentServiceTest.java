@@ -362,7 +362,7 @@ class ZimswitchCardPaymentServiceTest {
 
         assertThatThrownBy(() -> usdCell.startCheckout(innbucks.paymentservice.order.OrderType.BOOKING, bookingId))
                 .isInstanceOf(InvalidPaymentRequestException.class)
-                .hasMessage("Card cannot take payment in ZWG — please use another payment method")
+                .hasMessage("Card cannot take payment in ZiG — please use another payment method")
                 .satisfies(e -> assertThat(((InvalidPaymentRequestException) e).getStatusCode()).isEqualTo(422));
         verify(gateway, never()).extendHold(anyString(), any());
         verify(records, never()).openPending(any());

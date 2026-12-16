@@ -86,7 +86,7 @@ class SeriesDatesServiceTest {
                 .seriesId(seriesId).templateEventId(templateId).tenantUserUuid(UUID.randomUUID())
                 .status(EventSeries.Status.ACTIVE).build()));
         when(eventRepository.findById(templateId)).thenReturn(Optional.of(template));
-        when(seats.fetchSaleSummaries(anyCollection())).thenReturn(Map.of());
+        when(seats.fetchSaleSummaries(anyCollection(), any())).thenReturn(Map.of());
     }
 
     private Event date(LocalDateTime startUtc) {
@@ -108,7 +108,7 @@ class SeriesDatesServiceTest {
         stubMonth(List.of(onSale, unknown), onSale.getStartDateTime(), LocalDateTime.parse("2026-12-04T17:00:00"));
         EventPriceFromDTO from = EventPriceFromDTO.builder().currentPrice(new BigDecimal("80.00"))
                 .fullPrice(new BigDecimal("120.00")).tierName("Early bird").categoryName("Standard").build();
-        when(seats.fetchSaleSummaries(anyCollection())).thenReturn(Map.of(onSale.getEventId(),
+        when(seats.fetchSaleSummaries(anyCollection(), any())).thenReturn(Map.of(onSale.getEventId(),
                 new SeatCategoryGateway.SaleSummary(from, AvailabilityLevel.FEW_LEFT)));
 
         SeriesMonthDTO month = service.month(seriesId, "2026-11");
@@ -188,7 +188,7 @@ class SeriesDatesServiceTest {
 
         verify(eventRepository, times(1)).findPublicSeriesDates(eq(seriesId), any(), any(), any(), any());
         verify(eventRepository, times(1)).findPublicSeriesStarts(eq(seriesId), any(), any());
-        verify(seats, times(2)).fetchSaleSummaries(anyCollection());
+        verify(seats, times(2)).fetchSaleSummaries(anyCollection(), any());
         // The visibility check is live on every call.
         verify(eventRepository, times(2)).findById(templateId);
     }
