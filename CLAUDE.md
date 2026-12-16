@@ -8205,8 +8205,11 @@ called-out reason, not a silent revert.**
   prefix covers every image Testcontainers starts, `testcontainers/ryuk`
   included. **A new test image must exist on the mirror** (check
   `https://mirror.gcr.io/v2/<repo>/manifests/<tag>`), and local runs are
-  unaffected. The Release image builds still pull their Java base image from
-  Docker Hub; that is not covered.
+  unaffected. The Release image build uses the same mirror: `setup-qemu-action`
+  pulls `mirror.gcr.io/tonistiigi/binfmt`, `setup-buildx-action` runs
+  `mirror.gcr.io/moby/buildkit:buildx-stable-1` and mirrors `docker.io`
+  (the `eclipse-temurin` base images) through `buildkitd-config-inline`. A new
+  base image must be on the mirror too.
 - **Only a job that runs `verify` saves setup-java's Maven cache.** Its key is
   the poms' hash alone, shared by CI, Release and Qodana, and a saved key is
   never overwritten. Qodana runs `test-compile` (no surefire/failsafe) and
