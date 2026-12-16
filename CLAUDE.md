@@ -4096,6 +4096,23 @@ and `ReadThroughCacheTest` (event), `SeatCategoryServiceCachingTest` and
 `BookingServiceEventLookupCachingTest` (booking). Services share no code, so
 each module keeps its own `cache/` package; change them together.
 
+## The public seat lists answer one page at a time (seat-service, TIC-183)
+
+**`GET /seats?categoryId=` and `GET /seats/available?categoryId=` (without
+`limit`) return at most `size` seats (1 to 1000, default 1000) of page `page`
+(0 to 499, default 0), ordered by section, seat number, then id.** Both are
+anonymous, and they used to load and return EVERY seat of a category: a
+category may hold 500,000, so a few dozen parallel calls on a big one could run
+seat-service out of memory, after which nobody could book (booking-service reads
+a category's price there). Found in the bot-attack review, 2026-12-16.
+
+- A page shorter than `size` is the last one. A category of up to 1000 seats
+  answers exactly as before, apart from the order (it had none).
+- `GET /seats/available?limit=` (booking-service's random sample) is unchanged.
+- Never add a read that loads a whole category for a caller, anonymous or not:
+  push the limit into the query (a `Pageable`), as these two do.
+- Pinned by `SeatListBoundsTest`.
+
 ## Timestamps — store everything in UTC
 
 The user/booking/seat/event services map timestamps as `LocalDateTime`

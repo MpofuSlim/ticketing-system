@@ -28,10 +28,10 @@ class SeatControllerEmptyTest {
     @Test
     void getSeatsByCategory_empty_returns200_notNotFound() {
         SeatService svc = mock(SeatService.class);
-        when(svc.getSeatsByCategory(any())).thenReturn(List.of());
+        when(svc.getSeatsByCategory(any(), anyInt(), anyInt())).thenReturn(List.of());
 
         ResponseEntity<ApiResult<List<SeatResponseDTO>>> resp =
-                new SeatController(svc).getSeatsByCategory(UUID.randomUUID());
+                new SeatController(svc).getSeatsByCategory(UUID.randomUUID(), 0, 1000);
 
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         assertTrue(resp.getBody().getData().isEmpty());
@@ -40,10 +40,10 @@ class SeatControllerEmptyTest {
     @Test
     void getAvailableSeats_empty_returns200_notNotFound() {
         SeatService svc = mock(SeatService.class);
-        when(svc.getAvailableSeats(any())).thenReturn(List.of());
+        when(svc.getAvailableSeatsPage(any(), anyInt(), anyInt())).thenReturn(List.of());
 
         ResponseEntity<ApiResult<List<SeatResponseDTO>>> resp =
-                new SeatController(svc).getAvailableSeats(UUID.randomUUID(), null);
+                new SeatController(svc).getAvailableSeats(UUID.randomUUID(), null, 0, 1000);
 
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         assertTrue(resp.getBody().getData().isEmpty());
@@ -59,10 +59,10 @@ class SeatControllerEmptyTest {
         UUID categoryId = UUID.randomUUID();
 
         ResponseEntity<ApiResult<List<SeatResponseDTO>>> resp =
-                new SeatController(svc).getAvailableSeats(categoryId, 25);
+                new SeatController(svc).getAvailableSeats(categoryId, 25, 0, 1000);
 
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         verify(svc).getAvailableSeats(categoryId, 25);
-        verify(svc, never()).getAvailableSeats(any());
+        verify(svc, never()).getAvailableSeatsPage(any(), anyInt(), anyInt());
     }
 }
