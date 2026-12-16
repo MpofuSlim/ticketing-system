@@ -71,7 +71,11 @@ spring:
                     redis-rate-limiter.replenishRate: ${AUTH_REGISTER_RATE_LIMIT_REPLENISH_PER_SECOND:1}
                     redis-rate-limiter.burstCapacity: ${AUTH_REGISTER_RATE_LIMIT_BURST_CAPACITY:5}
                     redis-rate-limiter.requestedTokens: 1
-                    key-resolver: "#{@gatewayKeyResolver}"
+                    # Keyed by the caller's ADDRESS (TIC-183). A registering caller
+                    # has no token, and the default resolver gave any made-up
+                    # bearer a fresh bucket: sign-ups were unlimited, each one a
+                    # 16 MB password hash and a reserved phone and email.
+                    key-resolver: "#{@preAuthIpKeyResolver}"
                     # Fail-SAFE: keep throttling this SMS/abuse surface if Redis is down.
                     rate-limiter: "#{@resilientRedisRateLimiter}"
 

@@ -266,12 +266,49 @@ class ClientIpResolverTest {
                 .header("Authorization", "Bearer rotating-garbage-1")
                 .build();
 
+        // A bearer that is not a JWT is no token: the address (TIC-183).
         assertThat(keyResolver("gatewayKeyResolver").resolve(transformed(request)).block())
-                .isEqualTo("token:rotating-garbage-1");
+                .isEqualTo("ip:203.0.113.7");
         assertThat(keyResolver("preAuthIpKeyResolver").resolve(transformed(request)).block())
                 .isEqualTo("ip:203.0.113.7");
         assertThat(keyResolver("paymentsInnbucksIpKeyResolver").resolve(transformed(request)).block())
                 .isEqualTo("ip:203.0.113.7");
+    }
+
+    // ------------------------------------------------------------ TIC-183
+
+    private static final String JWT =
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJqYW5lQGV4YW1wbGUuY29tIn0.c2lnbmF0dXJlLXZhbHVlLWhlcmU";
+
+    private ServerWebExchange withBearer(String value) {
+        return transformed(MockServerHttpRequest.get("/events")
+                .remoteAddress(NGINX_PEER)
+                .header(ClientIpResolver.CLIENT_IP_HEADER, "203.0.113.7")
+                .header("Authorization", "Bearer " + value).build());
+    }
+
+    @Test
+    void aWellFormedToken_isKeyedByItsHash_neverStoredItself() {
+        String key = keyResolver("gatewayKeyResolver").resolve(withBearer(JWT)).block();
+
+        assertThat(key).isEqualTo("token:" + RateLimiterConfig.sha256Hex(JWT));
+        assertThat(key).hasSize("token:".length() + 64).doesNotContain(JWT.substring(0, 20));
+        // One token, one bucket, wherever it comes from.
+        assertThat(keyResolver("gatewayKeyResolver").resolve(withBearer(JWT)).block()).isEqualTo(key);
+    }
+
+    @Test
+    void aMalformedOrHugeBearer_isKeyedByTheAddress() {
+        KeyResolver keys = keyResolver("gatewayKeyResolver");
+        // jjwt still verifies a real token with these appended; they must not buy a bucket each.
+        assertThat(keys.resolve(withBearer(JWT + "=")).block()).isEqualTo("ip:203.0.113.7");
+        assertThat(keys.resolve(withBearer(JWT + "~")).block()).isEqualTo("ip:203.0.113.7");
+        assertThat(keys.resolve(withBearer(JWT + "!!")).block()).isEqualTo("ip:203.0.113.7");
+        // Up to 8 KB of made-up text used to become two Redis key names per request.
+        String huge = "a".repeat(3000) + "." + "b".repeat(3000) + "." + "c";
+        assertThat(keys.resolve(withBearer(huge)).block()).isEqualTo("ip:203.0.113.7");
+        assertThat(keys.resolve(withBearer("x".repeat(7000))).block()).isEqualTo("ip:203.0.113.7");
+        assertThat(keys.resolve(withBearer("")).block()).isEqualTo("ip:203.0.113.7");
     }
 
     // ------------------------------------------------------------ metric
