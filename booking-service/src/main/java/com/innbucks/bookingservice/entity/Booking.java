@@ -174,6 +174,27 @@ public class Booking {
     @Column(name = "add_ons_amount", precision = 10, scale = 2)
     private BigDecimal addOnsAmount;
 
+    // The currency every amount on this booking is in (V50, TIC-180): the
+    // cell's (USD) or ZWG, fixed when the tickets are held. Written on every
+    // NEW booking; NULL on rows made before V50, which are in the cell's
+    // currency (see currencyOr). Insert-only, like the other terms fixed at
+    // the hold.
+    @Column(name = "currency", length = 3, updatable = false)
+    private String currency;
+
+    // How a ZWG booking was priced (V50): OFFICIAL_RATE or OWN_PRICES, the
+    // event's setting at the hold. NULL on a USD booking.
+    @Column(name = "zwg_pricing", length = 20, updatable = false)
+    private String zwgPricing;
+
+    // The official rate a ZWG booking was priced at (ZWG per 1 USD) and
+    // InnRewards' id for it (V50). NULL unless zwg_pricing is OFFICIAL_RATE.
+    @Column(name = "fx_rate", precision = 19, scale = 6, updatable = false)
+    private BigDecimal fxRate;
+
+    @Column(name = "fx_rate_id", updatable = false)
+    private UUID fxRateId;
+
     // Why a CANCELLED booking was cancelled (V25, CHECK chk_bookings_cancel_reason).
     // Decides whether a payment that lands afterwards may resurrect it — see
     // CancelReason. NULL on every row cancelled before V25 (never resurrected)
@@ -257,6 +278,18 @@ public class Booking {
     @Column(name = "availability_released", nullable = false)
     @Builder.Default
     private boolean availabilityReleased = false;
+
+    /**
+     * The booking's currency: its own, else (a row made before V50)
+     * {@code cellCurrency}. Every amount on the booking is in it.
+     */
+    public String currencyOr(String cellCurrency) {
+        if (currency != null && !currency.isBlank()) {
+            return currency;
+        }
+        return cellCurrency == null || cellCurrency.isBlank() ? "USD"
+                : cellCurrency.trim().toUpperCase(java.util.Locale.ROOT);
+    }
 
     @PrePersist
     public void onCreate() {

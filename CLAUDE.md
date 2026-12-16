@@ -6881,6 +6881,118 @@ then promo code.
   `GatewayRouteTableTest`, `TicketFaresTest`, `BookingFaresPostgresIT` and the
   fares CSV case in `OrganizerReportServiceTest` (booking-service).
 
+## Selling tickets in ZWG: booking-service (booking-service V50, TIC-180)
+
+**A buyer pays for an event that sells in ZWG in ZWG (`currency` on
+`POST /bookings` and `POST /bookings/box-office`), at the price the event's
+setting gives: USD x InnBucks' official rate, or the organizer's own ZWG price
+per ticket type. The currency, the rate and every amount are fixed on the
+booking when the tickets are held.** Part 2 of TIC-180, on top of part 1
+(event-service V36 `zwgPricing`, seat-service V14 `zwgPrice`, InnRewards #305's
+rate). Owner decisions (2026-12-16): USD only, or USD and ZWG (official rate or
+own prices), never ZWG only; own prices are one ZWG price per ticket type and
+everything else follows that type's ratio, rounded to whole ZiG; official rate
+= InnRewards' platform rate; refund in the currency paid; commission on ZWG
+billed in ZWG (that, and every report, is the next PR).
+
+- **The switch** `app.booking.zwg.enabled` (`BOOKINGS_ZWG_ENABLED`, default
+  **false**, committed false in `cell.zw.env`, so OFF in production until the
+  reports are split by currency). Off, or no ZWG wiring (a hand-built
+  `BookingService`): a ZWG request is 409 `CURRENCY_NOT_OFFERED` "This event
+  sells in USD only." before anything is read or held. A USD booking behaves
+  exactly as before either way.
+- **The request field** `currency`: `USD` (the default, the cell's
+  `innbucks.currency`) or `ZWG`, any case; anything else is 400 "Validation
+  failed", `data.currency` "Must be USD or ZWG." (`@Pattern`).
+- **Refusals, all before anything is held** (`ZwgCheckout`, no transaction open):
+  - the event sells in USD only (`zwgPricing` null in the live sales window, or
+    a value this build does not know): 409 `CURRENCY_NOT_OFFERED` "This event
+    sells in USD only.", checked right after the sales window, before the
+    queue pass or the ticket types are read;
+  - own prices, a ticket type with no `zwgPrice` (or a USD price of 0, which
+    has no ratio): 409 `CURRENCY_NOT_OFFERED` "\"<name>\" isn't sold in ZWG.
+    Pay in USD or choose another ticket type.", `data.categoryId`;
+  - official rate, InnRewards has none in force (its 404 `NO_FX_RATE`): 409
+    `CURRENCY_NOT_OFFERED` "ZWG isn't available for this event right now.
+    Please pay in USD.";
+  - official rate, InnRewards could not be asked (401, 5xx, a 2xx that is not
+    a JSON object with a positive rate, no connection): 503 `TRY_AGAIN` "We
+    couldn't check the ZWG rate just now. Please try again." Never read as "no
+    rate".
+- **The conversion** (`zwg/ZwgPrices`, pure, one converter for the booking and
+  the quote). Every USD rule runs first, unchanged, inside the claim (tiers
+  under the stock lock, fares, the promo code, add-on limits, caps, seating);
+  then each ticket is carried into ZWG:
+  - ratio: own prices = `zwgPrice / USD full price` of the ticket's type
+    (multiplied before dividing, never rounded first); official = the rate;
+  - `conv(x)`: 0 stays 0.00 (an infant on a lap); at own prices the USD full
+    price is exactly `zwgPrice`; anything else is `x x ratio` HALF_UP to a
+    whole ZiG, at least 1 when x > 0; scale 2;
+  - `priceAtBooking` = conv(USD price after the discount); `discountAmount` =
+    conv(USD price before it) - that (null when there was none); each add-on's
+    stored price = conv(its USD price) at its own ticket's type ratio; the
+    booking's `totalAmount` / `discountAmount` / `addOnsAmount` are sums of the
+    converted amounts.
+- **What is stored** (V50, all nullable, insert-only from JPA):
+  `bookings.currency` (written on EVERY new booking, USD included; NULL on
+  rows made before V50, read as the cell's through `Booking.currencyOr`),
+  `zwg_pricing`, `fx_rate` (ZWG per 1 USD) and `fx_rate_id` (InnRewards' id;
+  both only for OFFICIAL_RATE). CHECKs `chk_bookings_zwg_pricing` (a ZWG row
+  names how it was priced, a USD row does not) and `chk_bookings_fx_rate` (a
+  rate only, and always, at the official rate). Every amount on a ZWG booking
+  is in ZWG; nothing USD is kept beside it.
+- **The rate read** (`zwg/LoyaltyExchangeRateClient`,
+  `GET /loyalty/internal/exchange-rates/ZWG`, `X-Internal-Token`), on the
+  module's pool at 2 s / 3 s, `http://loyalty-service` through the discovery
+  map (`LoadBalancerInterceptor`). A good answer is kept 30 s
+  (`BOOKINGS_ZWG_RATE_CACHE_TTL`, capped at 60 s); "no rate" and failures are
+  never kept. Pinned by `LoyaltyExchangeRateClientContractTest` and
+  `OutboundClientsArePooledTest`.
+- **`currency` on every booking view**: the buyer's, staff's, the public view,
+  the wallet (`/bookings/me/tickets`, `/bookings/public/phone/**`), the guest
+  list rows, box office and agent answers, `my-sales` rows, and the S2S read
+  (`GET /bookings/internal/{id}`), which payment-service's `BookingOrderGateway`
+  already reads. Additive JSON. **payment-service needed no change**: a ZWG
+  booking pays on Paynow's ZWG integration (`PAYNOW_ZWG_INTEGRATION_*`, blank =
+  Paynow's 422), on EcoCash in ZWG, and the InnBucks code and the ZimSwitch
+  card keep refusing it with their 422 (`SettlementCurrency`).
+- **Every money text about ONE booking is in its currency**: the WhatsApp
+  caption, the receipt email (total, prices, add-ons), the ticket page and HTML
+  email, refunds owed (`booking_refunds.currency` = the booking's) and the
+  postponement offer and its wording. Not changed: the price-tier reminder
+  (about an event's tier, not a booking; it still prints the USD tier price
+  bare).
+- **The public quote** `GET /bookings/currencies/{eventId}` (permitAll for
+  exactly that GET, `Cache-Control: public, max-age=60`, on the existing
+  `/bookings/**` route): `{eventId, currencies, zwgPricing, rate:
+  {ratePerUsd, effectiveFrom} | null, categories: [{categoryId, name, usd:
+  {price, currentPrice}, zwg | null, addOns: [{addOnId, name, usd, zwg}], fares:
+  [{fareType, name, usd, zwg}]}]}`, from seat-service's listing (its
+  `currentPrice` is the tier on sale now) through the same converter. Display
+  only. An unpublished or unknown event is the booking's 404 `EVENT_NOT_FOUND`;
+  event-service not answering is 503 `TRY_AGAIN`. ZWG not offered (switch off,
+  USD only, no rate, InnRewards down) leaves ZWG out, never an error.
+- **NOT split by currency yet (the next PR):** the organizer revenue summary,
+  by-event, by-category and tier revenue, time series, add-on sales, the
+  bookings CSV, cash-up, sales-agent totals and handovers, promo
+  `discountGiven`, invoices (`InvoiceAggregationRepository` sums
+  `totalAmount`) and seat-service's analytics revenue. They would add ZWG to
+  USD, which is why the switch stays off in production until that PR.
+- **Deploy order:** InnRewards #305 (the rate endpoint) and part 1's services
+  (event-service V36, seat-service V14) first, then booking-service. payment-
+  service unchanged. V50 is four nullable columns and two CHECKs (NOT VALID,
+  then validated; `lock_timeout` 10s).
+- **Rollback:** the previous image ignores the columns, but it would show a ZWG
+  booking's ZWG amounts as USD (and payment-service would then charge them in
+  USD). Roll back only with the switch off and no ZWG booking made.
+- Pinned by `ZwgPricesTest`, `BookingZwgPricingTest`, `CurrencyQuoteTest`,
+  `LoyaltyExchangeRateClientContractTest`, `ZwgBookingPostgresIT`, the ZWG cases
+  in `TicketDeliveryServiceTest`, `TicketRenderingServiceTest`,
+  `PostponementRefundOfferTest` and `RefundRecorderCurrencyTest`, and in
+  payment-service the ZWG cases in `PaynowPaymentServiceTest`,
+  `EcocashPaymentServiceTest`, `InnbucksPaymentServiceTest` and
+  `ZimswitchCardPaymentServiceTest`.
+
 ## Assigned ticket numbers: bib and seat numbers (booking-service V34)
 
 **An organizer gives a seat category a number series (`PUT /bookings/numbering/{categoryId}`:

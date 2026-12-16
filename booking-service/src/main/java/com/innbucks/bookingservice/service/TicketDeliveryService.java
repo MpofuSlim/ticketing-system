@@ -87,7 +87,10 @@ public class TicketDeliveryService {
     @Value("${innbucks.tickets.public-base-url:}")
     private String publicBaseUrl = "";
 
-    /** The cell's currency, shown with every amount we send ({@link Money}). */
+    /**
+     * The cell's currency: a booking made before V50 is in it. Every amount we
+     * send is shown in the BOOKING's currency ({@code Booking.currencyOr}, TIC-180).
+     */
     @Value("${innbucks.currency:USD}")
     private String currency = "USD";
 
@@ -507,7 +510,7 @@ public class TicketDeliveryService {
         }
         BigDecimal total = booking.getTotalAmount();
         if (total != null) {
-            facts.add("total " + Money.display(total, currency));
+            facts.add("total " + Money.display(total, booking.currencyOr(currency)));
         }
         StringBuilder sb = new StringBuilder(singleLine(eventTitle))
                 .append(" (").append(String.join(", ", facts));
@@ -655,15 +658,17 @@ public class TicketDeliveryService {
         if (!items.isEmpty()) {
             sb.append("Tickets: ").append(items.size()).append('\n');
         }
+        // Every amount in the booking's own currency (TIC-180): USD or ZWG.
+        String bookingCurrency = booking.currencyOr(currency);
         BigDecimal total = booking.getTotalAmount();
         if (total != null) {
-            sb.append("Total: ").append(Money.display(total, currency)).append('\n');
+            sb.append("Total: ").append(Money.display(total, bookingCurrency)).append('\n');
         }
-        String prices = priceBreakdown(items, currency);
+        String prices = priceBreakdown(items, bookingCurrency);
         if (prices != null) {
             sb.append("Prices: ").append(prices).append('\n');
         }
-        String addOns = addOnsBreakdown(items, currency);
+        String addOns = addOnsBreakdown(items, bookingCurrency);
         if (addOns != null) {
             sb.append("Add-ons: ").append(addOns).append('\n');
         }

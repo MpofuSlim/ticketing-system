@@ -72,6 +72,9 @@ public class CustomerTicketDTO {
     @Schema(description = "Total paid for the booking.", example = "100.00")
     private BigDecimal totalAmount;
 
+    @Schema(description = "The currency of totalAmount and every item's price: USD or ZWG (TIC-180).", example = "USD")
+    private String currency;
+
     @Schema(description = "The booked seats — each with its ticket number and scannable QR.")
     private List<BookingItemDTO> items;
 

@@ -224,6 +224,30 @@ class PaynowPaymentServiceTest {
     }
 
     @Test
+    @DisplayName("a ZWG booking (TIC-180) starts on Paynow's ZWG integration, never the USD one")
+    void start_zwgBooking_usesTheZwgIntegration() {
+        OrderGateway gateway = mock(OrderGateway.class);
+        when(gateways.forType(OrderType.BOOKING)).thenReturn(gateway);
+        when(gateway.fetch(anyString())).thenReturn(new OrderSnapshot(
+                UUID.randomUUID().toString(), 26800, "ZWG", "+263771111111", "AMA2KFESTIVA", "Ama2K Festiva", true));
+        when(client.isConfigured("ZWG")).thenReturn(true);
+        when(client.canStartWeb("ZWG")).thenReturn(true);
+        when(client.initiateWeb(eq("ZWG"), anyString(), eq(26800L), anyString(), anyString(), anyString(), any()))
+                .thenReturn(new PaynowInitiation("https://www.paynow.co.zw/Payment/ConfirmPayment/9511", POLL,
+                        "9511", null, null, null));
+
+        var outcome = service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString());
+
+        assertThat(outcome.failed()).isFalse();
+        verify(client).initiateWeb(eq("ZWG"), anyString(), eq(26800L), anyString(), anyString(), anyString(), any());
+        verify(client, never()).initiateWeb(eq("USD"), anyString(), anyLong(), anyString(), anyString(), anyString(),
+                any());
+        ArgumentCaptor<Payment> draft = ArgumentCaptor.forClass(Payment.class);
+        verify(records).openPending(draft.capture());
+        assertThat(draft.getValue().getCurrency()).isEqualTo("ZWG");
+    }
+
+    @Test
     @DisplayName("a currency with no integration is a 422; an integration missing its URLs is a 503")
     void start_currencyAndProvisioning() {
         OrderGateway gateway = mock(OrderGateway.class);

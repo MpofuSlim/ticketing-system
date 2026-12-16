@@ -56,7 +56,8 @@ public class RefundRecorder {
                 .eventTitle(clip(eventTitle, 255))
                 .confirmationNumber(booking.getConfirmationNumber())
                 .amount(amount)
-                .currency(currency)
+                // Refunded in the currency paid (TIC-180): the booking's own.
+                .currency(booking.currencyOr(currency))
                 .pointsUsed(pointsPaid ? points : null)
                 .paymentRail(booking.getPaymentRail())
                 .reason(reason)
@@ -89,8 +90,14 @@ public class RefundRecorder {
                 ? BookingRefund.RefundedBy.ORGANIZER : BookingRefund.RefundedBy.INNBUCKS;
     }
 
+    /** The cell's currency: what a booking made before V50 (no currency stored) is in. */
     public String currency() {
         return currency;
+    }
+
+    /** The currency {@code booking} was paid in, so refunded in: its own, else the cell's. */
+    public String currencyOf(Booking booking) {
+        return booking.currencyOr(currency);
     }
 
     private static String clip(String value, int max) {

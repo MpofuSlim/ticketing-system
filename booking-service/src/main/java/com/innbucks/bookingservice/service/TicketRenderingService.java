@@ -67,7 +67,7 @@ public class TicketRenderingService {
 
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("d MMM uuuu, HH:mm", Locale.ENGLISH);
 
-    /** The cell's currency, shown with the total on the ticket pages ({@link Money}). */
+    /** The cell's currency: a booking made before V50 is in it; pages show the booking's own (TIC-180). */
     @Value("${innbucks.currency:USD}")
     private String currency = "USD";
 
@@ -268,7 +268,7 @@ public class TicketRenderingService {
             appendTicket(sb, item, qrSrc.apply(item));
         }
         if (booking.getTotalAmount() != null) {
-            sb.append("<p class=\"tot\">Total paid: ").append(esc(Money.display(booking.getTotalAmount(), currency)))
+            sb.append("<p class=\"tot\">Total paid: ").append(esc(Money.display(booking.getTotalAmount(), booking.currencyOr(currency))))
                     .append("</p>");
         }
         sb.append("</div></body></html>");
@@ -394,7 +394,7 @@ public class TicketRenderingService {
         }
         if (booking.getTotalAmount() != null) {
             sb.append("<p style=\"color:#475569\">Total paid: ")
-                    .append(esc(Money.display(booking.getTotalAmount(), currency))).append("</p>");
+                    .append(esc(Money.display(booking.getTotalAmount(), booking.currencyOr(currency)))).append("</p>");
         }
         sb.append("<p><a href=\"").append(esc(base)).append(esc(bookingPagePath(booking)))
                 .append("\">View your tickets online</a></p></div>");

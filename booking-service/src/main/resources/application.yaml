@@ -179,6 +179,17 @@ innbucks-notify:
 
 app:
   booking:
+    # Selling tickets in ZWG (TIC-180). Off: a booking asking for ZWG is 409
+    # CURRENCY_NOT_OFFERED and the quote offers USD only. Stays off in
+    # production until the reports are split by currency. The official rate
+    # is InnRewards' (loyalty-service, through the discovery map), read with
+    # no transaction open; a good answer is kept at most 60 s, a failure never.
+    zwg:
+      enabled: ${BOOKINGS_ZWG_ENABLED:false}
+      rate-base-url: ${BOOKINGS_ZWG_RATE_BASE_URL:http://loyalty-service}
+      rate-connect-timeout-ms: ${BOOKINGS_ZWG_RATE_CONNECT_TIMEOUT_MS:2000}
+      rate-read-timeout-ms: ${BOOKINGS_ZWG_RATE_READ_TIMEOUT_MS:3000}
+      rate-cache-ttl: ${BOOKINGS_ZWG_RATE_CACHE_TTL:PT30S}
     hold-ttl-minutes: ${BOOKING_HOLD_TTL_MINUTES:5}
     expiration-poll-interval-ms: ${BOOKING_EXPIRATION_POLL_MS:30000}
     # Flat per-booking ticket ceiling (the inventory-abuse guard on POST

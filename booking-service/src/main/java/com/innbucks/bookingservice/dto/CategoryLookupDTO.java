@@ -43,6 +43,12 @@ public class CategoryLookupDTO {
     private List<AddOn> addOns;
     /** The fares the category offers besides the standard one (seat-service V13, TIC-75); null or empty when none. */
     private List<Fare> fares;
+    /**
+     * The ticket type's own ZWG full price (seat-service V14, TIC-180), 2
+     * decimals; null = no own ZWG price. {@code price} stays the USD full price.
+     * Read only on an event that sells at its own ZWG prices.
+     */
+    private BigDecimal zwgPrice;
 
     /**
      * One fare's terms. CHILD / CONCESSION / DISABILITY: {@code priceMode}

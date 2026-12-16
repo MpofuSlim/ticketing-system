@@ -164,6 +164,41 @@ public class BookingService {
     @org.springframework.beans.factory.annotation.Value("${innbucks.internal-api-token:}")
     private String eventInternalToken;
 
+    // The cell's currency (USD on the ZW cell): every booking that does not
+    // ask for ZWG is in it, and a row made before V50 (no currency stored) is
+    // read as it.
+    @org.springframework.beans.factory.annotation.Value("${innbucks.currency:USD}")
+    private String cellCurrency = "USD";
+
+    // Selling in ZWG (TIC-180); absent in hand-built tests, where ZWG is not
+    // offered (a ZWG booking is 409 CURRENCY_NOT_OFFERED).
+    private volatile com.innbucks.bookingservice.zwg.ZwgCheckout zwgCheckout;
+
+    /** Selling in ZWG (TIC-180). Absent in hand-built tests: ZWG is then never offered. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setZwgCheckout(com.innbucks.bookingservice.zwg.ZwgCheckout zwgCheckout) {
+        this.zwgCheckout = zwgCheckout;
+    }
+
+    /** The cell's currency, upper case. */
+    String cellCurrency() {
+        return cellCurrency == null || cellCurrency.isBlank() ? "USD"
+                : cellCurrency.trim().toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * The currency a request asks for: blank = the cell's; anything else is
+     * what bean validation let through (USD or ZWG, any case). USD is the
+     * cell's currency.
+     */
+    private String requestedCurrency(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return cellCurrency();
+        }
+        String code = raw.trim().toUpperCase(Locale.ROOT);
+        return com.innbucks.bookingservice.zwg.ZwgPrices.ZWG.equals(code) ? code : cellCurrency();
+    }
+
     /** Promo codes (V27); see {@link #setPromoCodeRepository}. */
     private PromoCodeRepository promoCodeRepository;
 
@@ -256,6 +291,18 @@ public class BookingService {
                     "You may book at most " + maxSeatsPerBooking + " seats per booking.");
         }
 
+        // ZWG (TIC-180): with the switch off (or no ZWG wiring) a ZWG booking
+        // is refused before anything is read or held. USD goes on exactly as
+        // before.
+        String currency = requestedCurrency(request.getCurrency());
+        boolean zwg = com.innbucks.bookingservice.zwg.ZwgPrices.ZWG.equals(currency)
+                && !com.innbucks.bookingservice.zwg.ZwgPrices.ZWG.equals(cellCurrency());
+        com.innbucks.bookingservice.zwg.ZwgCheckout zwgSale = zwgCheckout;
+        if (zwg && (zwgSale == null || !zwgSale.enabled())) {
+            log.info("Booking refused, ZWG is not offered eventId={}", request.getEventId());
+            throw com.innbucks.bookingservice.zwg.ZwgCheckout.usdOnly();
+        }
+
         if (askUnpaidLimit) {
             requireUnpaidRoomFor(phoneNumber);
         }
@@ -295,6 +342,12 @@ public class BookingService {
             log.warn("Agent sale refused, the agent's organizer is not the event's eventId={} agentId={}",
                     request.getEventId(), seller.agentId());
             throw notASalesAgent();
+        }
+        // A ZWG booking needs an event that sells in ZWG (event-service V36):
+        // refused here, before the queue pass is read or anything is held.
+        if (zwg && salesWindow.getZwgPricing() == null) {
+            log.info("Booking refused, the event sells in USD only eventId={}", request.getEventId());
+            throw com.innbucks.bookingservice.zwg.ZwgCheckout.usdOnly();
         }
         // An event with an on-sale queue (TIC-52) sells online only to a buyer
         // the queue let through: the pass must be for this event and this
@@ -352,6 +405,13 @@ public class BookingService {
             }
             categoryById.put(categoryId, category);
         }
+
+        // How a ZWG booking is priced (TIC-180), decided with no transaction
+        // open: at own prices every ticket type must have one; at the official
+        // rate InnRewards is asked for it (the one remote call). The ZWG
+        // amounts themselves are worked out in the claim, from the USD prices.
+        com.innbucks.bookingservice.zwg.ZwgPrices zwgPrices = zwg
+                ? zwgSale.resolve(salesWindow, categoryById) : null;
 
         // Each ticket's add-ons (V33) must be its own category's, each at most
         // once; refused before anything is held. Their limits are counted later,
@@ -413,7 +473,8 @@ public class BookingService {
         ClaimInputs inputs = new ClaimInputs(userEmail, customerName, phoneNumber, request.getEventId(),
                 tenantUserUuid, qtyByCategory, categoryById, ticketSpecs,
                 PromoCodes.normalize(request.getPromoCode()), checked.acceptedTermsVersion(), answersPurgeAfter,
-                seller, salePlan, buyerLimit);
+                seller, salePlan, buyerLimit, zwg ? com.innbucks.bookingservice.zwg.ZwgPrices.ZWG : cellCurrency(),
+                zwgPrices);
 
         // === Write phase — the ONLY place a DB connection is held. ===
         return claimWithRetries(inputs);
@@ -431,7 +492,8 @@ public class BookingService {
                                String promoCode, Integer termsVersion, LocalDateTime answersPurgeAfter,
                                BoxOfficeSeller seller,
                                com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan,
-                               Integer buyerLimit) {
+                               Integer buyerLimit, String currency,
+                               com.innbucks.bookingservice.zwg.ZwgPrices zwg) {
     }
 
     /**
@@ -539,10 +601,17 @@ public class BookingService {
                 .termsVersion(inputs.termsVersion())
                 .termsAcceptedAt(inputs.termsVersion() == null ? null : LocalDateTime.now(ZoneOffset.UTC))
                 .answersPurgeAfter(inputs.answersPurgeAfter())
+                // The currency and, for ZWG, how it was priced (V50, TIC-180),
+                // fixed now: a later change to the event or the rate never
+                // reprices this booking.
+                .currency(inputs.currency())
+                .zwgPricing(inputs.zwg() == null ? null : inputs.zwg().mode())
+                .fxRate(inputs.zwg() == null ? null : inputs.zwg().ratePerUsd())
+                .fxRateId(inputs.zwg() == null ? null : inputs.zwg().rateId())
                 .build();
         return txTemplate.execute(status -> persistBooking(booking, inputs.qtyByCategory(),
                 inputs.categoryById(), inputs.ticketSpecs(), inputs.userEmail(), inputs.promoCode(), seller,
-                inputs.salePlan(), inputs.buyerLimit()));
+                inputs.salePlan(), inputs.buyerLimit(), inputs.zwg()));
     }
 
     /** The SQLState that makes {@code ex} worth one retry (40P01 / 40001), else null. */
@@ -717,7 +786,8 @@ public class BookingService {
                                               String promoCode,
                                               BoxOfficeSeller seller,
                                               com.innbucks.bookingservice.seating.SeatingSale.SalePlan salePlan,
-                                              Integer buyerLimit) {
+                                              Integer buyerLimit,
+                                              com.innbucks.bookingservice.zwg.ZwgPrices zwg) {
         // The event's seating lock, shared (TIC-36). It holds until this
         // booking commits, so a plan saved at the same moment waits for it and
         // then sees it; and the plan this booking was priced against must be
@@ -863,6 +933,25 @@ public class BookingService {
         }
         booking.setTotalAmount(total);
 
+        // A ZWG booking (TIC-180): every USD rule above has run (tiers under
+        // the stock lock, fares, the promo code, add-on limits); each amount is
+        // now carried into ZWG by its ticket type's ratio (own prices) or the
+        // official rate, rounded to whole ZiG. What is stored is in ZWG.
+        com.innbucks.bookingservice.zwg.ZwgPrices.Converted inZwg = null;
+        if (zwg != null) {
+            List<com.innbucks.bookingservice.zwg.ZwgPrices.Line> lines = new ArrayList<>(ticketSpecs.size());
+            for (int i = 0; i < ticketSpecs.size(); i++) {
+                lines.add(new com.innbucks.bookingservice.zwg.ZwgPrices.Line(ticketSpecs.get(i).categoryId(),
+                        ticketPrices.get(i).price(), discounts.get(i), ticketSpecs.get(i).addOns()));
+            }
+            inZwg = zwg.convert(lines, categoryById);
+            booking.setTotalAmount(inZwg.total());
+            if (code != null) {
+                booking.setDiscountAmount(inZwg.discountTotal());
+            }
+            booking.setAddOnsAmount(inZwg.addOnsTotal());
+        }
+
         bookingRepository.save(booking);
 
         // One booking_item per ticket — each carries its own unique ticket
@@ -882,6 +971,13 @@ public class BookingService {
             CategoryLookupDTO category = categoryById.get(spec.categoryId());
             PriceTierAllocator.TicketPrice price = ticketPrices.get(i);
             BigDecimal discount = discounts.get(i);
+            BigDecimal paid = discount == null ? price.price() : price.price().subtract(discount);
+            List<com.innbucks.bookingservice.dto.BookingAddOnDTO> addOns = spec.addOns();
+            if (inZwg != null) {
+                paid = inZwg.paid().get(i);
+                discount = inZwg.discounts().get(i);
+                addOns = inZwg.addOns().get(i);
+            }
             // The seats are one per ticket that takes a place, in request order.
             com.innbucks.bookingservice.seating.SeatingSale.Seat seat =
                     seats == null || !spec.takesPlace() ? null : seats.get(placeIndex);
@@ -900,7 +996,7 @@ public class BookingService {
                     .seatingGates(seat == null || seat.gates() == null ? List.of() : seat.gates())
                     .seatNumber(ticketIndex++)
                     .categoryName(category.getName())
-                    .priceAtBooking(discount == null ? price.price() : price.price().subtract(discount))
+                    .priceAtBooking(paid)
                     .discountAmount(discount)
                     .priceTierId(price.tierId())
                     .priceTierName(price.tierName())
@@ -909,7 +1005,7 @@ public class BookingService {
                     .attendeeEmail(spec.attendeeEmail())
                     .attendeePhone(spec.attendeePhone())
                     .answersCiphertext(sealAnswers(spec.answers()))
-                    .addOns(spec.addOns())
+                    .addOns(addOns)
                     .fareType(spec.fare() == null ? null : spec.fare().type())
                     .fareName(spec.fare() == null ? null : spec.fare().name())
                     .placeTaken(spec.takesPlace())
@@ -925,9 +1021,9 @@ public class BookingService {
         List<UUID> ticketIds = items.stream().map(BookingItem::getSeatId).toList();
         eventPublisher.publishEvent(BookingDomainEvent.BookingCreated.of(booking, ticketIds));
 
-        log.info("Booking created bookingId={} confirmation={} userEmail={} eventId={} total={} items={}",
+        log.info("Booking created bookingId={} confirmation={} userEmail={} eventId={} total={} currency={} items={}",
                 booking.getId(), booking.getConfirmationNumber(), userEmail, booking.getEventId(),
-                booking.getTotalAmount(), items.size());
+                booking.getTotalAmount(), booking.getCurrency(), items.size());
         return seller == null ? toBuyerDTO(booking) : toSellerDTO(booking);
     }
 
@@ -1431,6 +1527,7 @@ public class BookingService {
                 .eventId(b.getEventId())
                 .status(b.getStatus())
                 .confirmationNumber(b.getConfirmationNumber())
+                .currency(b.currencyOr(cellCurrency()))
                 .seatId(item.getSeatId())
                 .categoryId(item.getCategoryId())
                 .categoryName(item.getCategoryName())
@@ -1579,6 +1676,7 @@ public class BookingService {
                     .window(window)
                     .live(window == TicketWindow.LIVE)
                     .totalAmount(booking.getTotalAmount())
+                    .currency(booking.currencyOr(cellCurrency()))
                     // PUBLIC surface: attendee NAME only, never their contact.
                     .items(toItemDTOs(booking, false))
                     .createdAt(booking.getCreatedAt())
@@ -1885,6 +1983,7 @@ public class BookingService {
                 .confirmationNumber(booking.getConfirmationNumber())
                 .status(booking.getStatus())
                 .totalAmount(booking.getTotalAmount())
+                .currency(booking.currencyOr(cellCurrency()))
                 .items(itemDTOs)
                 .createdAt(booking.getCreatedAt())
                 .expiresAt(booking.getExpiresAt())
@@ -3309,6 +3408,7 @@ public class BookingService {
                 .confirmationNumber(booking.getConfirmationNumber())
                 .status(booking.getStatus())
                 .totalAmount(booking.getTotalAmount())
+                .currency(booking.currencyOr(cellCurrency()))
                 .pointsUsed(booking.getPointsUsed())
                 .cashAmount(booking.getCashAmount())
                 .promoCode(booking.getPromoCode())

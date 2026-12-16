@@ -107,6 +107,9 @@ public class SecurityConfig {
                         // longer anonymously enumerable. Do NOT re-add a public
                         // permitAll for /bookings/active-counts here.
                         .requestMatchers(HttpMethod.POST, "/bookings").permitAll()
+                        // The public currency quote (TIC-180): what an event costs in
+                        // USD and ZWG, display only. Exact shape only.
+                        .requestMatchers(HttpMethod.GET, "/bookings/currencies/*").permitAll()
                         // The on-sale queue (TIC-52): guests join and poll with no
                         // session; the queue token is the credential. Exact shape only.
                         .requestMatchers(HttpMethod.POST, "/bookings/queue/*").permitAll()

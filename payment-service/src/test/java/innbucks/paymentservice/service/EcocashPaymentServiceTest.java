@@ -528,6 +528,25 @@ class EcocashPaymentServiceTest {
     }
 
     @Test
+    @DisplayName("a ZWG booking (TIC-180) is charged in ZWG: the ledger row and the wire carry ZWG")
+    void startCharge_zwgBooking_chargesInZwg() {
+        properties.setNotifyUrl("https://x.example/foundry/payments/ecocash/notify");
+        when(client.canStartCharge()).thenReturn(true);
+        when(client.isConfigured()).thenReturn(true);
+        gatewayPricedIn("zwg");
+        Payment opened = openEcocashRow(null);
+        when(records.openPending(any(Payment.class))).thenReturn(opened);
+        when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "ZWG"));
+
+        service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString());
+
+        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+                d -> "ZWG".equals(d.getCurrency())));
+        verify(client).charge(anyString(), anyString(), anyLong(), eq("ZWG"), anyString(), anyString());
+    }
+
+    @Test
     @DisplayName("boot guard: an EcoCash-incompatible cell currency is surfaced at startup, not at the first customer attempt")
     void bootGuard_logsUnsupportedCellCurrency() {
         ReflectionTestUtils.setField(service, "cellCurrency", "840");

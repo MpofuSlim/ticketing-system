@@ -55,7 +55,10 @@ public record AgentSalesReportDTO(
             BigDecimal commissionPercent,
             @Schema(description = "Your commission on this sale; null unless CONFIRMED", nullable = true,
                     example = "15.00")
-            BigDecimal commission) {
+            BigDecimal commission,
+            @Schema(description = "The currency of this sale's amount and commission: USD or ZWG (TIC-180). "
+                    + "The totals below are not yet split by currency.", example = "USD")
+            String currency) {
     }
 
     @Schema(name = "AgentSalesTotals")
