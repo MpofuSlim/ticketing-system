@@ -2058,6 +2058,13 @@ refund), subscribe them to reminders, and act on gate invites sent to them.
   `phoneNumber()`. `POST /bookings` still stamps the raw session phone: the
   payer is the one typing it, and a guest can type any phone anyway.
 - event-service: `JwtFilter` stashes the phone only for a phone-proof session.
+- payment-service (TIC-186, 2026-12-16): `POST /payments/shop-checkout` spends
+  points only for a phone-proof session (`security/PhoneProof`, set as the
+  authentication's details by `JwtFilter`); anything else is 403 "Points can
+  only be spent from the InnBucks app. Please sign in there.", counted
+  `payment.shop_checkout{outcome=phone_not_proved}`, before loyalty is asked.
+  A Foundry session used to spend the points of whatever phone its account had
+  typed at registration. `PaymentSecurityIT.shopCheckout_withAPasswordSessionsPhone_isRefused403`.
 - A Foundry password session gets the "no phone" answer on those endpoints; an
   organizer reads their own tickets in the Super app.
 - **Deploy order:** user-service with FC-90 live first, or the Super app loses

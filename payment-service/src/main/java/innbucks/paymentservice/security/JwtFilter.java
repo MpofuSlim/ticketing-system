@@ -162,6 +162,10 @@ public class JwtFilter extends OncePerRequestFilter {
                 return;
             }
             var auth = new UsernamePasswordAuthenticationToken(phoneNumber, null, List.of());
+            if (PhoneProof.in(claims)) {
+                // TIC-186: only a phone-proof session may spend what its phone holds.
+                auth.setDetails(PhoneProof.PROVEN);
+            }
             SecurityContextHolder.getContext().setAuthentication(auth);
         } catch (Exception e) {
             // Defensive: any claim-extraction failure is treated as an invalid

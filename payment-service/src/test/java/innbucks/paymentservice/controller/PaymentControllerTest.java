@@ -53,8 +53,14 @@ class PaymentControllerTest {
     // shopCheckout derives the customer's MSISDN from the authenticated
     // principal; tests stub a token whose `getName()` returns the customer's
     // phone. JwtFilter does the same in prod (extractPhoneNumber claim).
-    private static final Authentication AUTH_0712345678 =
-            new UsernamePasswordAuthenticationToken("0712345678", null, java.util.List.of());
+    private static final Authentication AUTH_0712345678 = provenPhone("0712345678");
+
+    /** A Super app session: JwtFilter marks a phoneProof token's phone as PROVEN (TIC-186). */
+    private static Authentication provenPhone(String phone) {
+        UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(phone, null, java.util.List.of());
+        auth.setDetails(innbucks.paymentservice.security.PhoneProof.PROVEN);
+        return auth;
+    }
 
     private PaymentRequest paymentFor(UUID bookingId) {
         PaymentRequest r = new PaymentRequest();
@@ -1248,6 +1254,21 @@ class PaymentControllerTest {
         // / POS receipt can display it.
         assertNotNull(data.getReference());
         assertTrue(data.getReference().startsWith("SHOP-"));
+    }
+
+    @Test
+    void shopCheckout_aSessionWithoutPhoneProof_isRefused_andNeverReachesLoyalty() {
+        LoyaltyServiceClient loyalty = mock(LoyaltyServiceClient.class);
+        Authentication unproven = new UsernamePasswordAuthenticationToken("0712345678", null, java.util.List.of());
+
+        var response = new PaymentController(
+                loyalty, newMetrics(), mock(InnbucksPaymentService.class), mock(innbucks.paymentservice.service.ZimswitchCardPaymentService.class), new innbucks.paymentservice.client.ZimswitchProperties(), mock(innbucks.paymentservice.service.EcocashPaymentService.class), mock(PaymentRecordService.class), mock(PaymentRepository.class))
+                .shopCheckout(pointsOnly(UUID.randomUUID()), unproven);
+
+        // TIC-186: a session whose phone was not proved (a Foundry password session) spends nothing.
+        assertEquals(403, response.getStatusCode().value());
+        assertEquals(PaymentController.PHONE_SESSION_REQUIRED_MESSAGE, response.getBody().getMessage());
+        verifyNoInteractions(loyalty);
     }
 
     @Test

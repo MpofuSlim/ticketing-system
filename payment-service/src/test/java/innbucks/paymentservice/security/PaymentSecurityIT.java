@@ -225,7 +225,7 @@ class PaymentSecurityIT extends PostgresIntegrationTestBase {
 
         SecretKey key = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
         String token = Jwts.builder()
-                .claims(Map.of("phoneNumber", "0712345678"))
+                .claims(Map.of("phoneNumber", "0712345678", "phoneProof", true))
                 .issuer("innbucks-ticketing")
                 .audience().add("innbucks-app").and()
                 .issuedAt(new Date())
@@ -247,5 +247,32 @@ class PaymentSecurityIT extends PostgresIntegrationTestBase {
                         throw new AssertionError("Expected auth to pass (any non-401 status), got 401");
                     }
                 });
+    }
+
+    @Test
+    void shopCheckout_withAPasswordSessionsPhone_isRefused403() throws Exception {
+        // TIC-186: a Foundry password session carries users.phone_number, which
+        // business registration stores without proving it. No phoneProof, no spend.
+        ShopCheckoutRequest body = new ShopCheckoutRequest();
+        body.setShopId(UUID.randomUUID());
+        body.setPaymentMethod(PaymentMethod.POINTS);
+        body.setPointsAmount(new BigDecimal("200"));
+
+        SecretKey key = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
+        String token = Jwts.builder()
+                .claims(Map.of("phoneNumber", "0712345678", "roles", java.util.List.of("MERCHANT_ADMIN")))
+                .issuer("innbucks-ticketing")
+                .audience().add("innbucks-app").and()
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + 60_000))
+                .signWith(key)
+                .compact();
+
+        mockMvc.perform(post("/payments/shop-checkout")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("403 FORBIDDEN"));
     }
 }

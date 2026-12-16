@@ -75,6 +75,10 @@ import java.util.UUID;
         + "InnBucks Bank API; shop checkout spends real loyalty points.")
 public class PaymentController {
 
+    /** TIC-186: the 403 a shop checkout gets from a session whose phone was not proved. */
+    public static final String PHONE_SESSION_REQUIRED_MESSAGE =
+            "Points can only be spent from the InnBucks app. Please sign in there.";
+
     private final LoyaltyServiceClient loyaltyServiceClient;
     private final PaymentMetrics metrics;
     /** Attempts that ended without taking money: what a return to a closed checkout is answered with. */
@@ -1839,6 +1843,18 @@ public class PaymentController {
                                       "data": null
                                     }
                                     """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
+                    description = "The session's phone was not proved by a phone (TIC-186): only the InnBucks "
+                            + "app's own sign-in (`/auth/exchange`) spends points. A Foundry password session "
+                            + "carries the phone typed at business registration, which nobody proved.",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(name = "Phone not proved", value = """
+                                    {
+                                      "code": "403 FORBIDDEN",
+                                      "message": "Points can only be spent from the InnBucks app. Please sign in there.",
+                                      "data": null
+                                    }
+                                    """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "503",
                     description = "loyalty-service unreachable",
                     content = @Content(mediaType = "application/json",
@@ -1866,6 +1882,20 @@ public class PaymentController {
                     ApiResult.<ShopCheckoutResponse>builder()
                             .code("401 UNAUTHORIZED")
                             .message("Authenticated customer MSISDN not available")
+                            .data(null)
+                            .build());
+        }
+        // TIC-186 (TIC-174's rule): only a session whose phone was PROVED spends
+        // that phone's points. A Foundry password session carries the phone
+        // typed at business registration, which nobody proved.
+        if (!innbucks.paymentservice.security.PhoneProof.of(authentication)) {
+            log.warn("Refused /payments/shop-checkout: the session's phone was not proved msisdn={}",
+                    innbucks.paymentservice.util.MsisdnMasking.mask(msisdn));
+            metrics.incShopCheckout("phone_not_proved", paymentModeTag(request.getPaymentMethod()));
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
+                    ApiResult.<ShopCheckoutResponse>builder()
+                            .code("403 FORBIDDEN")
+                            .message(PHONE_SESSION_REQUIRED_MESSAGE)
                             .data(null)
                             .build());
         }
