@@ -184,8 +184,41 @@ public class RefreshTokenService {
         RefreshToken row = refreshTokenRepository.findByTokenHash(hash)
                 .orElseThrow(() -> new RuntimeException("Refresh token not recognised"));
 
+        // Take the account row before deciding anything (2026-12-16; see
+        // RefreshTokenRepository's class doc). A presentation that will revoke a
+        // family (a replay, a device mismatch) takes it FOR NO KEY UPDATE, like
+        // every other revoker, so it waits for the rotations in flight and its
+        // revocation reaches their successors. An ordinary rotation takes it FOR
+        // SHARE: it waits for any revocation in flight, and still runs side by
+        // side with other rotations. The row read above chose the mode; its
+        // device hash, family, expiry and scope never change, so only its
+        // revocation is read again under the lock.
+        boolean deviceMismatch = row.getDeviceIdHash() != null
+                && !row.getDeviceIdHash().equals(hashOrNull(deviceId));
+        boolean revokesAFamily = row.getRevokedAt() != null || deviceMismatch;
+        if (revokesAFamily) {
+            refreshTokenRepository.lockAccountForRevocation(row.getUserId());
+        } else {
+            refreshTokenRepository.lockAccountForRotation(row.getUserId());
+        }
+        // Revocation only ever moves one way, so the row is revoked if either
+        // read says so. The live value matters: a revocation that committed while
+        // this rotation waited for the lock left the copy above stale.
+        boolean revoked = row.getRevokedAt() != null
+                || refreshTokenRepository.findRevokedAtById(row.getId()).isPresent();
+
+        // Loaded after the lock, so a deactivation that committed while this
+        // rotation waited is seen.
         User user = userRepository.findById(row.getUserId())
                 .orElseThrow(() -> new RuntimeException("User not found"));
+
+        // From here on this rotation holds the account lock it chose above, so it
+        // revokes through the Unlocked variants: asking for the revocation lock
+        // on top of a shared one is an upgrade, and two upgrades deadlock. Under
+        // the shared lock that is safe for the two paths that can reach it: a
+        // deactivation or pending invite refuses every rotation of the account
+        // anyway, and a row found revoked only after the wait was revoked by a
+        // revoker that has already committed.
 
         // A deactivated account never continues a session — checked FIRST, ahead
         // of replay detection. Deactivation revokes every family, so a check
@@ -195,7 +228,7 @@ public class RefreshTokenService {
         // client needs a 401. Revokes whatever the account still holds (a
         // pre-1a deactivation left families live) and commits despite the throw.
         if (!user.isActive()) {
-            int killed = refreshTokenRepository.revokeAllForUser(user.getId(), Instant.now());
+            int killed = refreshTokenRepository.revokeAllForUserUnlocked(user.getId(), Instant.now());
             log.warn("Refresh refused — account deactivated userId={} familyId={} rowsRevoked={}",
                     user.getId(), row.getFamilyId(), killed);
             throw new AccountInactiveException();
@@ -206,15 +239,15 @@ public class RefreshTokenService {
         // (400) instead of being told to redeem the invite (401).
         if (staffProfiles != null && staffProfiles.findById(user.getId())
                 .map(StaffProfile::isInvitePending).orElse(false)) {
-            int killed = refreshTokenRepository.revokeAllForUser(user.getId(), Instant.now());
+            int killed = refreshTokenRepository.revokeAllForUserUnlocked(user.getId(), Instant.now());
             log.warn("Refresh refused — staff invite pending userId={} familyId={} rowsRevoked={}",
                     user.getId(), row.getFamilyId(), killed);
             throw new StaffInvitePendingException();
         }
 
-        if (row.getRevokedAt() != null) {
-            // Replay of an already-rotated token — treat as theft.
-            int killed = refreshTokenRepository.revokeFamily(row.getFamilyId(), Instant.now());
+        if (revoked) {
+            // Replay of an already-rotated (or revoked) token — treat as theft.
+            int killed = refreshTokenRepository.revokeFamilyUnlocked(row.getFamilyId(), Instant.now());
             log.warn("Refresh-token reuse detected familyId={} rowsRevoked={}", row.getFamilyId(), killed);
             throw new ReuseDetectedException("Refresh token reuse detected; family revoked");
         }
@@ -222,17 +255,11 @@ public class RefreshTokenService {
         // before the rollout (NULL stored hash). Once a row carries a
         // hash, the request MUST present a matching X-Device-Id — same
         // family-revoke side effect as replay detection above.
-        if (row.getDeviceIdHash() != null) {
-            String requestHash = hashOrNull(deviceId);
-            // getDeviceIdHash() is non-null here (guarded above) and
-            // String.equals(null) is false, so a null requestHash already
-            // fails this check — no explicit null guard needed.
-            if (!row.getDeviceIdHash().equals(requestHash)) {
-                int killed = refreshTokenRepository.revokeFamily(row.getFamilyId(), Instant.now());
-                log.warn("Refresh-token device mismatch familyId={} rowsRevoked={} hasHeader={}",
-                        row.getFamilyId(), killed, requestHash != null);
-                throw new ReuseDetectedException("Refresh token reuse detected; family revoked");
-            }
+        if (deviceMismatch) {
+            int killed = refreshTokenRepository.revokeFamilyUnlocked(row.getFamilyId(), Instant.now());
+            log.warn("Refresh-token device mismatch familyId={} rowsRevoked={} hasHeader={}",
+                    row.getFamilyId(), killed, deviceId != null && !deviceId.isBlank());
+            throw new ReuseDetectedException("Refresh token reuse detected; family revoked");
         }
         if (row.getExpiresAt().isBefore(Instant.now())) {
             throw new RuntimeException("Refresh token expired");
@@ -255,12 +282,11 @@ public class RefreshTokenService {
         String newToken = mint(user, row.getFamilyId(), row.getId(),
                 row.getDeviceIdHash(), row.isPhoneProof(), organizationId, row.isGateOnly());
 
-        // Mark the consumed token as revoked and chained to its replacement.
+        // Mark the consumed token as revoked and chained to its replacement:
+        // two columns, never a save of the row read before the lock.
         RefreshToken successor = refreshTokenRepository.findByTokenHash(sha256(newToken))
                 .orElseThrow(() -> new IllegalStateException("Successor row not found"));
-        row.setRevokedAt(Instant.now());
-        row.setReplacedById(successor.getId());
-        refreshTokenRepository.save(row);
+        refreshTokenRepository.markRotated(row.getId(), Instant.now(), successor.getId());
 
         return new Rotation(user, newToken, row.isPhoneProof(), organizationId, row.isGateOnly());
     }

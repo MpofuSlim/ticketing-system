@@ -42,26 +42,8 @@ class RefreshTokenServiceTest {
         repo = mock(RefreshTokenRepository.class);
         userRepo = mock(UserRepository.class);
         store = new HashMap<>();
-        // Capture saves into the in-memory store keyed by token_hash.
-        when(repo.save(any(RefreshToken.class))).thenAnswer(inv -> {
-            RefreshToken row = inv.getArgument(0);
-            store.put(row.getTokenHash(), row);
-            return row;
-        });
-        when(repo.findByTokenHash(any())).thenAnswer(inv ->
-                Optional.ofNullable(store.get((String) inv.getArgument(0))));
-        when(repo.revokeFamily(any(UUID.class), any(Instant.class))).thenAnswer(inv -> {
-            UUID familyId = inv.getArgument(0);
-            Instant now = inv.getArgument(1);
-            int n = 0;
-            for (RefreshToken row : store.values()) {
-                if (familyId.equals(row.getFamilyId()) && row.getRevokedAt() == null) {
-                    row.setRevokedAt(now);
-                    n++;
-                }
-            }
-            return n;
-        });
+        // An in-memory refresh_tokens table with the real statements' semantics.
+        com.innbucks.userservice.testsupport.InMemoryRefreshTokens.backWith(repo, store);
 
         service = new RefreshTokenService(repo, userRepo, jwtUtil);
     }
@@ -243,18 +225,7 @@ class RefreshTokenServiceTest {
     // ---- deactivated accounts (1a) -----------------------------------------
 
     private void stubRevokeAllForUser() {
-        when(repo.revokeAllForUser(any(Long.class), any(Instant.class))).thenAnswer(inv -> {
-            Long userId = inv.getArgument(0);
-            Instant now = inv.getArgument(1);
-            int n = 0;
-            for (RefreshToken row : store.values()) {
-                if (userId.equals(row.getUserId()) && row.getRevokedAt() == null) {
-                    row.setRevokedAt(now);
-                    n++;
-                }
-            }
-            return n;
-        });
+        // Already backed by InMemoryRefreshTokens (both the locked and the Unlocked variant).
     }
 
     @Test
@@ -294,6 +265,7 @@ class RefreshTokenServiceTest {
         assertThrows(com.innbucks.userservice.exception.AccountInactiveException.class,
                 () -> service.rotate(first, null));
         verify(repo, never()).revokeFamily(any(UUID.class), any(Instant.class));
+        verify(repo, never()).revokeFamilyUnlocked(any(UUID.class), any(Instant.class));
     }
 
     @Test
@@ -346,6 +318,7 @@ class RefreshTokenServiceTest {
         assertThrows(com.innbucks.userservice.exception.StaffInvitePendingException.class,
                 () -> service.rotateInto(first, null, UUID.randomUUID()));
         verify(repo, never()).revokeFamily(any(UUID.class), any(Instant.class));
+        verify(repo, never()).revokeFamilyUnlocked(any(UUID.class), any(Instant.class));
 
         // Once the invite is accepted the account refreshes like any other.
         when(profiles.findById(43L)).thenReturn(java.util.Optional.of(

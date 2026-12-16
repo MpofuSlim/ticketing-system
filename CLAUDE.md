@@ -2041,6 +2041,61 @@ none, so it worked there as a signed-in session for days, after sign-out too.
 - Pinned by each service's `JwtFilterParseOnceTest.aRefreshToken_*` and
   `AuthServiceTest.changePassword_refusesARefreshTokenAsItsBearer`.
 
+## A sign-out can't be outrun by a refresh in flight (user-service, 2026-12-16)
+
+**Every refresh-token revocation takes the account's `users` row `FOR NO KEY
+UPDATE` before its UPDATE, and every rotation takes it `FOR SHARE` before it
+reads the row it rotates** (`RefreshTokenRepository`'s class doc). Found in the
+bot-abuse review (2026-12-16), no ticket (owner decision: implement without
+tickets): a rotation read its row, minted a successor and saved the row; a
+revocation (sign-out, password change or reset, deactivation, a login's "last
+login wins", reuse detection) is one `UPDATE … WHERE revoked_at IS NULL`, and one
+that started before the rotation committed never saw the successor (its
+snapshot predates the INSERT). The successor stayed live, so the session
+outlived the sign-out, and a client refreshing in a loop sits in that window
+most of the time: exactly what a bot holding a stolen token does.
+
+- **The revokers are unchanged.** `revokeAllForUser` and `revokeFamily` are now
+  default methods that take the lock, then run the same bulk UPDATE
+  (`…Unlocked`). Every revoker in the service calls one of the two, so none of
+  them changed. **A new revoker calls one of them too**, never a hand-written
+  UPDATE of `refresh_tokens`.
+- **The two locks conflict; `FOR SHARE` does not conflict with itself.** A
+  revocation waits for the rotations in flight and its UPDATE (a new statement)
+  then sees their successors; a rotation that starts during a revocation waits,
+  reads its row revoked and is refused as before (reuse detected). Overlapping
+  rotations of one account still run side by side. Neither lock blocks the
+  `FOR KEY SHARE` every `refresh_tokens` INSERT takes through its foreign key.
+- **Lock order is users, then refresh_tokens**, everywhere: both locks are taken
+  before any refresh row is touched.
+- **A presentation that will revoke a family** (a replayed token, a device
+  mismatch) takes the revoker's lock from the start, decided from a plain read of
+  the row (its device hash never changes), so a replay racing the thief's next
+  refresh revokes that refresh's successor too. **Inside a rotation, revoke only
+  through the `…Unlocked` variants**: asking for `FOR NO KEY UPDATE` on top of a
+  `FOR SHARE` another rotation also holds is an upgrade, and two deadlock.
+- **The rotated row is marked by `markRotated`** (two columns), never a `save()`
+  of the row read before the lock; its revocation is re-read under the lock
+  (`findRevokedAtById`), the user after it.
+- **What clients see: nothing new.** Every answer is the same; a double-submitted
+  refresh still gets two working answers. A refresh that lands during a sign-out
+  now gets the answer a refresh after the sign-out always got.
+- **Residuals, stated:** overlapping refreshes of one token still fork the
+  family into two live chains (kept, because making them a replay signs out any
+  app that does not single-flight `/auth/refresh`; the owner's call, with an app
+  change first). A row found revoked only after waiting for the shared lock is
+  revoked under that shared lock, so another rotation of the same family
+  overlapping it to the millisecond can survive. An access token already issued
+  lives out its 15 minutes unless the revoker also bumps `token_version` (the
+  password, deactivation and sign-out paths do).
+- **Deploy:** user-service alone, no migration. Rollback is a clean `set image`
+  (and reopens the race).
+- Pinned by `RefreshRevocationRacePostgresIT` (real Postgres; each interleaving
+  forced with a holder connection and `pg_stat_activity`: a sign-out during a
+  rotation, a rotation during a revocation, a replay during the thief's rotation,
+  and two overlapping rotations; the first three fail on the old code) and the
+  rotation unit tests over `testsupport/InMemoryRefreshTokens`.
+
 ## The session's phone counts only when a phone proved it (TIC-174)
 
 **booking-service and event-service treat a token's `phoneNumber` as the

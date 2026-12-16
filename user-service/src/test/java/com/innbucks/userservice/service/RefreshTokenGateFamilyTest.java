@@ -46,13 +46,7 @@ class RefreshTokenGateFamilyTest {
         RefreshTokenRepository repo = mock(RefreshTokenRepository.class);
         userRepo = mock(UserRepository.class);
         organizations = mock(OrganizationService.class);
-        when(repo.save(any(RefreshToken.class))).thenAnswer(inv -> {
-            RefreshToken row = inv.getArgument(0);
-            store.put(row.getTokenHash(), row);
-            return row;
-        });
-        when(repo.findByTokenHash(any())).thenAnswer(inv -> Optional.ofNullable(store.get((String) inv.getArgument(0))));
-        when(repo.revokeFamily(any(UUID.class), any(Instant.class))).thenReturn(0);
+        com.innbucks.userservice.testsupport.InMemoryRefreshTokens.backWith(repo, store);
 
         service = new RefreshTokenService(repo, userRepo, jwtUtil);
         ReflectionTestUtils.setField(service, "organizationService", organizations);
