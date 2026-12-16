@@ -87,6 +87,14 @@ public class GateSignInService {
     /** See {@link TransactionPhases}; with none set (plain unit tests) a phase runs inline. */
     private TransactionTemplate tx;
 
+    /** TIC-186; with none set (plain unit tests) a squatted number is refused as before. */
+    private SquattedPhoneRelease squattedPhones;
+
+    @Autowired(required = false)
+    void setSquattedPhoneRelease(SquattedPhoneRelease squattedPhones) {
+        this.squattedPhones = squattedPhones;
+    }
+
     public GateSignInService(
             @Value("${auth.gate-sign-in.enabled:true}") boolean enabled,
             EventServiceClient eventService,
@@ -194,6 +202,13 @@ public class GateSignInService {
 
     private AuthResponseDTO signInOnce(String phone, String deviceId, AuditContext auditContext) {
         Optional<User> existing = userRepository.findByPhoneNumber(phone);
+        // Proof wins (TIC-186): a registration never approved does not keep a
+        // number its owner has just proved with a code. See SquattedPhoneRelease.
+        if (existing.isPresent() && squattedPhones != null
+                && squattedPhones.releaseIfSquatted(existing.get(), phone,
+                        SquattedPhoneRelease.VIA_GATE, auditContext)) {
+            existing = Optional.empty();
+        }
         boolean created = existing.isEmpty();
         User user;
         if (existing.isPresent()) {

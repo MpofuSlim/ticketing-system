@@ -77,6 +77,13 @@ public class UserResponseDTO {
                     + "flag this account and offer a Resend Credentials action (POST /admin/users/{id}/reset-temp-password).")
     private LocalDateTime credentialDeliveredAt;
 
+    @Schema(example = "2026-12-16T14:05:00", nullable = true,
+            description = "Set only on a registration that was never approved: when its phone was taken back by the "
+                    + "number's proven owner (a Super app or gate sign-in on that number, TIC-186). The registration "
+                    + "has no phone from then on. Review it before approving: it may have been made on someone "
+                    + "else's number. Absent on every other account.")
+    private LocalDateTime phoneReleasedAt;
+
     @Schema(example = "b4c0d2e3-2345-6789-abcd-ef0123456789", nullable = true,
             description = "Loyalty merchant the user is scoped to. Populated for SHOP_ADMIN and SHOP_USER.")
     private UUID loyaltyMerchantId;
@@ -149,6 +156,7 @@ public class UserResponseDTO {
                 .active(user.isActive())
                 .createdAt(user.getCreatedAt())
                 .credentialDeliveredAt(user.getCredentialDeliveredAt())
+                .phoneReleasedAt(user.getPhoneReleasedAt())
                 .loyaltyMerchantId(user.getLoyaltyMerchantId())
                 .loyaltyShopId(user.getLoyaltyShopId())
                 .business(user.isBusiness())

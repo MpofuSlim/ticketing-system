@@ -2124,6 +2124,56 @@ refund), subscribe them to reminders, and act on gate invites sent to them.
 - Pinned by `TicketCheckAndMyTicketsPostgresIT`, `OrganizerBookingScopePostgresIT`
   and `ScannerEndpointsSecurityTest` (`gate_aPasswordSessionsPhone_*`).
 
+## A proven phone takes its number back from an unapproved registration (user-service V60, TIC-186)
+
+**A Super app sign-in (`/auth/exchange`) or a gate sign-in (`/auth/gate/sign-in`)
+that proves a number takes it back from a business registration that was never
+approved; registrations nobody approved within 30 days are deleted.** Owner
+decision, 2026-12-16 ("proof wins + expiry"), bot-attack review batch 5.
+Registration stores the phone it is given without proving it, so anyone could
+register a business on a stranger's number, and that number's owner was then
+refused in the Super app (`not_a_customer`) and at the gate (`account_inactive`)
+for as long as nobody reviewed it.
+
+- **`SquattedPhoneRelease`, in both sign-ins, before the customer account is
+  found or made.** One guarded UPDATE
+  (`UserRepository.releasePhoneOfUnapprovedRegistration`: `phone_number = NULL`,
+  `phone_released_at = now`, WHERE the row still holds that phone AND
+  `approved = false`), then the number is treated as having no account. An
+  approval that commits first wins (0 rows) and the sign-in is refused exactly
+  as before, never granted. **An approved account is never touched.**
+- **The registration stays**, without a phone, stamped `users.phone_released_at`
+  (V60), shown as `phoneReleasedAt` on the System Users list (absent on every
+  other account): the reviewer sees it may have been made on someone else's
+  number. Audited `REGISTRATION_PHONE_RELEASED` (best-effort), counted on
+  `user.registration.phone_released`.
+- **Residual, stated:** an honest applicant who signs in to the Super app on
+  their own number before approval loses the number from the registration
+  too. The way back is to have it rejected and register again: on a number
+  whose account is a plain customer, registration asks for the phone code and
+  adds the business to that account ("One account for the app and the
+  business").
+- **The 30-day expiry** (`RegistrationExpiryJob`, daily 02:23 UTC,
+  `auth.registration-expiry.*`: `enabled` true, `after` P30D (at least 7 days,
+  else the service refuses to start), `batch-size` 100) rejects each
+  registration whose `COALESCE(created_at, updated_at)` is older than that,
+  through `RegistrationRejectionService.reject` as actor
+  `system:registration-expiry`, with the reason "It was not approved within 30
+  days.": the same checks, required audit and notice as a reviewer's
+  rejection. A refused one (another member, a loyalty merchant, InnRewards not
+  answering) is left for a person (`user.registration.expired{outcome=kept}`).
+  No lock: each rejection locks and re-checks the row, so a second replica's
+  attempt is refused and only the committed one sends a notice.
+- **Deploy:** user-service alone, after V59 (TIC-186's lockout PR). On the
+  first night every pending registration older than 30 days is deleted and its
+  applicant told; count them first:
+  `SELECT count(*) FROM users WHERE NOT approved AND COALESCE(created_at, updated_at) < now() - interval '30 days';`.
+  Rollback: the previous image ignores the column; released registrations keep
+  no phone.
+- Pinned by `FederatedLoginServiceTest` and `GateSignInServiceTest` (the
+  TIC-186 cases), `RegistrationExpiryJobTest` and
+  `SquattedPhoneAndExpiryPostgresIT`.
+
 ## Staff accounts are INVITED, never registered (user-service V44)
 
 **An InnBucks staff account is created by `POST /admin/staff` (`staff:create`,
