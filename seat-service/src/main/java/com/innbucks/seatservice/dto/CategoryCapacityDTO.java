@@ -40,4 +40,6 @@ public class CategoryCapacityDTO {
     private List<FareDTO> fares;
     private Integer totalSeats;
     private Integer availableSeats;
+    /** The own ZWG price (TIC-180), read live: booking-service prices a ZWG booking from it. */
+    private BigDecimal zwgPrice;
 }

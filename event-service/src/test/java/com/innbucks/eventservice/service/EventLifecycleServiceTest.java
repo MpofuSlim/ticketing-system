@@ -572,6 +572,70 @@ class EventLifecycleServiceTest {
         assertFalse(EventLifecycleService.tightens(null, null));
     }
 
+    // ------------------------------------------------------- ZWG pricing (TIC-180)
+
+    @Test
+    void zwgPricing_theOrganizerSetsItAnyTimeBeforeTheEnd_shownOnTheEvent_andNoneClearsIt() {
+        signedInAs(ORGANIZER, "ROLE_EVENT_ORGANIZER");
+        Event event = liveEvent(5);
+
+        EventResponseDTO dto = service.setZwgPricing(event.getEventId(),
+                new com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO("own_prices"));
+        assertEquals(com.innbucks.eventservice.entity.ZwgPricing.OWN_PRICES, event.getZwgPricing());
+        assertEquals("OWN_PRICES", dto.getZwgPricing());
+
+        dto = service.setZwgPricing(event.getEventId(),
+                new com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO("OFFICIAL_RATE"));
+        assertEquals("OFFICIAL_RATE", dto.getZwgPricing(), "changed while on sale");
+
+        dto = service.setZwgPricing(event.getEventId(),
+                new com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO("NONE"));
+        assertNull(event.getZwgPricing());
+        assertNull(dto.getZwgPricing());
+        assertNull(service.setZwgPricing(event.getEventId(), null).getZwgPricing());
+    }
+
+    @Test
+    void zwgPricing_anotherOrganizer_unknownValue_cancelledAndEnded_areRefused() {
+        signedInAs(UUID.randomUUID(), "ROLE_EVENT_ORGANIZER");
+        Event event = liveEvent(5);
+        assertThrows(com.innbucks.eventservice.exception.ForbiddenException.class,
+                () -> service.setZwgPricing(event.getEventId(),
+                        new com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO("OWN_PRICES")));
+        assertNull(event.getZwgPricing());
+
+        signedInAs(UUID.randomUUID(), "ROLE_PRODUCT_MANAGER");
+        com.innbucks.eventservice.exception.FieldErrorsException bad = assertThrows(
+                com.innbucks.eventservice.exception.FieldErrorsException.class,
+                () -> service.setZwgPricing(event.getEventId(),
+                        new com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO("ZAR")));
+        assertEquals("Use NONE, OFFICIAL_RATE or OWN_PRICES.", bad.getErrors().get("zwgPricing"));
+
+        Event cancelled = liveEvent(5);
+        cancelled.setActive(false);
+        cancelled.setCancelledAt(LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
+        assertEquals(EventLifecycleService.EVENT_CANCELLED, assertThrows(ApiProblemException.class,
+                () -> service.setZwgPricing(cancelled.getEventId(),
+                        new com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO("OWN_PRICES")))
+                .getErrorCode());
+
+        Event ended = liveEvent(-1);
+        assertEquals(EventLifecycleService.EVENT_ENDED, assertThrows(ApiProblemException.class,
+                () -> service.setZwgPricing(ended.getEventId(),
+                        new com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO("OWN_PRICES")))
+                .getErrorCode());
+    }
+
+    @Test
+    void zwgPricing_unchanged_writesNothing() {
+        signedInAs(UUID.randomUUID(), "ROLE_SUPER_ADMIN");
+        Event event = liveEvent(5);
+        event.setZwgPricing(com.innbucks.eventservice.entity.ZwgPricing.OFFICIAL_RATE);
+        service.setZwgPricing(event.getEventId(),
+                new com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO("OFFICIAL_RATE"));
+        verify(repo, never()).save(any());
+    }
+
     // ------------------------------------------------------- on-sale queue (TIC-52)
 
     @Test

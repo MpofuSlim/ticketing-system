@@ -223,6 +223,7 @@ public class SeatCategoryService {
             throw new BadRequestException("Price must be greater than 0.");
         }
         List<TierInput> tierInputs = validateTiers(request.getPriceTiers(), request.getPrice(), Map.of());
+        BigDecimal zwgPrice = cleanZwgPrice(request.getZwgPrice());
 
         // Sum in long to dodge int overflow when validation has already
         // passed but section counts approach Integer.MAX_VALUE collectively.
@@ -255,6 +256,7 @@ public class SeatCategoryService {
                 .name(HtmlSanitizer.stripAll(request.getName()))
                 .description(HtmlSanitizer.stripAll(request.getDescription()))
                 .price(request.getPrice())
+                .zwgPrice(zwgPrice)
                 .totalSeats(totalSeats)
                 .availableSeats(totalSeats)
                 .deleted(false)
@@ -264,6 +266,10 @@ public class SeatCategoryService {
         List<SeatCategoryPriceTier> tiers = replaceTiers(category.getId(), tierInputs, List.of());
         recordChange(category, SeatCategoryPriceChange.ChangeType.CREATED, null, category.getPrice(),
                 null, PriceHistory.snapshot(tiers));
+        if (zwgPrice != null) {
+            recordChange(category, SeatCategoryPriceChange.ChangeType.ZWG_PRICE_CHANGED, null, zwgPrice,
+                    null, null);
+        }
 
         // Auto-generate seats with per-section capacity, e.g. A1-A5, B1-B7, C1-C8
         List<Seat> seats = new ArrayList<>();
@@ -333,6 +339,8 @@ public class SeatCategoryService {
                 .eventId(category.getEventId())
                 .name(category.getName())
                 .price(category.getPrice())
+                // Read live like the price: booking-service prices a ZWG booking from it (TIC-180).
+                .zwgPrice(category.getZwgPrice())
                 .priceTiers(CategoryPricing.terms(tierTermsOf(tiersOf(categoryId))))
                 // Terms only, read live: booking-service checks a ticket's
                 // add-ons against these and counts the limit under its lock.
@@ -596,6 +604,53 @@ public class SeatCategoryService {
                 recordChange(category, SeatCategoryPriceChange.ChangeType.FARES_CHANGED, null, null, before, after);
             }
         });
+    }
+
+    /**
+     * Sets or removes the ticket type's own ZWG price (V14, TIC-180). Same
+     * owner rule and phases as {@link #setFares}. A change goes on the price
+     * history as ZWG_PRICE_CHANGED (old and new ZWG amounts); the same amount
+     * again records nothing. Sold tickets keep what they were sold at.
+     */
+    public CreateCategoryResponseDTO setZwgPrice(UUID categoryId,
+                                                 com.innbucks.seatservice.dto.ZwgPriceRequestDTO request,
+                                                 UUID callerOrganizerUuid,
+                                                 String requesterEmail,
+                                                 boolean isAdmin,
+                                                 String authHeader) {
+        BigDecimal wanted = cleanZwgPrice(request == null ? null : request.getZwgPrice());
+        return editCategory(categoryId, callerOrganizerUuid, requesterEmail, isAdmin, authHeader, category -> {
+            BigDecimal before = category.getZwgPrice();
+            boolean same = before == null ? wanted == null : wanted != null && before.compareTo(wanted) == 0;
+            if (!same) {
+                category.setZwgPrice(wanted);
+                recordChange(category, SeatCategoryPriceChange.ChangeType.ZWG_PRICE_CHANGED, before, wanted,
+                        null, null);
+            }
+        });
+    }
+
+    /** The largest own ZWG price the column holds (NUMERIC(10,2)). */
+    static final BigDecimal MAX_ZWG_PRICE = new BigDecimal("99999999.99");
+
+    /**
+     * An own ZWG price as stored: null stays null (none); otherwise above 0, at
+     * most 2 decimals and within the column, scaled to 2. Refused with 400.
+     */
+    static BigDecimal cleanZwgPrice(BigDecimal zwgPrice) {
+        if (zwgPrice == null) {
+            return null;
+        }
+        if (zwgPrice.signum() <= 0) {
+            throw new BadRequestException("The ZWG price must be greater than 0.");
+        }
+        if (zwgPrice.stripTrailingZeros().scale() > 2) {
+            throw new BadRequestException("The ZWG price can have at most 2 decimals.");
+        }
+        if (zwgPrice.compareTo(MAX_ZWG_PRICE) > 0) {
+            throw new BadRequestException("The ZWG price is too large.");
+        }
+        return zwgPrice.setScale(2, java.math.RoundingMode.UNNECESSARY);
     }
 
     /**
@@ -1224,14 +1279,19 @@ public class SeatCategoryService {
                             sections.getOrDefault(c.getId(), List.of()).stream()
                                     .map(sec -> new SectionLayout(sec.getSection(), sec.getSeatCount(),
                                             sec.getImageUrl()))
-                                    .toList()))
+                                    .toList(), c.getZwgPrice()))
                     .toList());
         }
     }
 
     record CategoryLayout(UUID id, UUID eventId, String name, String description,
                           BigDecimal price, List<CategoryPricing.Tier> tiers,
-                          Integer totalSeats, List<SectionLayout> sections) {
+                          Integer totalSeats, List<SectionLayout> sections, BigDecimal zwgPrice) {
+
+        CategoryLayout(UUID id, UUID eventId, String name, String description, BigDecimal price,
+                       List<CategoryPricing.Tier> tiers, Integer totalSeats, List<SectionLayout> sections) {
+            this(id, eventId, name, description, price, tiers, totalSeats, sections, null);
+        }
 
         /** A fresh response DTO, in exactly {@code toCreateResponseDTO}'s shape. */
         CreateCategoryResponseDTO toDto(Integer availableSeats, Map<UUID, CategoryPricing.Sold> soldByTier,
@@ -1252,6 +1312,7 @@ public class SeatCategoryService {
                     .name(name)
                     .description(description)
                     .price(price)
+                    .zwgPrice(zwgPrice)
                     .currentPrice(priced.currentPrice())
                     .currentTierName(priced.currentTierName())
                     .priceTiers(priced.tiers())
@@ -1526,6 +1587,7 @@ public class SeatCategoryService {
                 .name(category.getName())
                 .description(category.getDescription())
                 .price(category.getPrice())
+                .zwgPrice(category.getZwgPrice())
                 .currentPrice(priced.currentPrice())
                 .currentTierName(priced.currentTierName())
                 .priceTiers(priced.tiers())

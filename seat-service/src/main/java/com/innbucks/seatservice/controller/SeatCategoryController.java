@@ -790,6 +790,77 @@ public class SeatCategoryController {
         return ResponseEntity.ok(ApiResult.ok("Fares set", updated));
     }
 
+    @PutMapping("/{id}/zwg-price")
+    @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN')")
+    @Operation(summary = "Set the own ZWG price",
+            description = "Sets (or, with `zwgPrice: null`, removes) the ticket type's own ZWG price (TIC-180). It "
+                    + "is used only when the event sells in ZWG at the organizer's own prices (`zwgPricing: "
+                    + "OWN_PRICES` on the event, event-service). A ZWG booking then pays this price for a ticket at "
+                    + "the full price; price tiers, fixed fares, add-ons and fixed promo discounts follow the same "
+                    + "ratio to the USD price, rounded to whole ZiG (booking-service). Above 0, at most 2 decimals. "
+                    + "A change goes on the price history as ZWG_PRICE_CHANGED; sold tickets keep what they were "
+                    + "sold at. Not on `PUT /seat-categories/{id}`, so an older console never removes it on a "
+                    + "rename. The event's organizer or a SUPER_ADMIN.")
+    @ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "ZWG price set",
+                    content = @Content(mediaType = "application/json",
+                            schema = @Schema(implementation = CreateCategoryResponseDTO.class),
+                            examples = @ExampleObject(name = "ZWG price set", value = """
+                                    {
+                                      "code": "200 OK",
+                                      "message": "ZWG price set",
+                                      "data": {
+                                        "seatCategoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11",
+                                        "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                        "name": "General",
+                                        "description": "Standing, general admission",
+                                        "price": 10.00,
+                                        "currentPrice": 10.00,
+                                        "currentTierName": null,
+                                        "priceTiers": [],
+                                        "addOns": [],
+                                        "fares": [],
+                                        "availableSeats": 500,
+                                        "sections": [ { "section": "GA", "seatCount": 500 } ],
+                                        "zwgPrice": 300.00
+                                      }
+                                    }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = "Not a usable ZWG price",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "Zero or less", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "The ZWG price must be greater than 0.", "data": null }
+                                    """),
+                            @ExampleObject(name = "More than 2 decimals", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "The ZWG price can have at most 2 decimals.", "data": null }
+                                    """)
+                    })),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
+                    description = "Not this event's organizer or a SUPER_ADMIN",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+                            { "code": "403 FORBIDDEN", "message": "Forbidden - insufficient role", "data": null }
+                            """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "No such category",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+                            { "code": "404 NOT_FOUND", "message": "Seat category not found", "data": null }
+                            """)))
+    })
+    public ResponseEntity<ApiResult<CreateCategoryResponseDTO>> setZwgPrice(
+            @Parameter(description = "Seat category UUID") @PathVariable UUID id,
+            @RequestBody(required = false) com.innbucks.seatservice.dto.ZwgPriceRequestDTO request,
+            Authentication authentication,
+            HttpServletRequest httpRequest
+    ) {
+        String requesterEmail = authentication.getName();
+        boolean isAdmin = hasRole(authentication, "ROLE_SUPER_ADMIN");
+        log.info("PUT /seat-categories/{}/zwg-price set={} requesterEmail={} isAdmin={}", id,
+                request != null && request.getZwgPrice() != null, requesterEmail, isAdmin);
+        CreateCategoryResponseDTO updated = categoryService.setZwgPrice(id, request, organizerUuid(authentication),
+                requesterEmail, isAdmin, httpRequest.getHeader("Authorization"));
+        return ResponseEntity.ok(ApiResult.ok("ZWG price set", updated));
+    }
+
     /**
      * S2S only: booking-service's hourly tier-ending reminder job. Off the
      * internet (gateway {@code seat-internal-deny}); the GET is permitAll in

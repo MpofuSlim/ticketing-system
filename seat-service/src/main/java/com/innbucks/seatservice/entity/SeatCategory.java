@@ -39,6 +39,13 @@ public class SeatCategory {
     @Column(nullable = false, precision = 10, scale = 2)
     private BigDecimal price;
 
+    /**
+     * The ticket type's own ZWG price (V14, TIC-180), used only when the event
+     * sells in ZWG at the organizer's own prices. NULL = none.
+     */
+    @Column(name = "zwg_price", precision = 10, scale = 2)
+    private BigDecimal zwgPrice;
+
     @Column(nullable = false)
     private Integer totalSeats;
 

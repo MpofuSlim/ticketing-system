@@ -52,4 +52,10 @@ public class CreateCategoryRequestDTO {
     @NotEmpty(message = "At least one section is required")
     @Size(max = MAX_SECTIONS_PER_CATEGORY, message = "At most 100 sections per category")
     private List<@Valid SectionSeatConfigDTO> sections;
+
+    @Schema(nullable = true, example = "3000.00",
+            description = "Optional. The ticket type's own ZWG price (TIC-180), used only when the event sells in "
+                    + "ZWG at the organizer's own prices (`zwgPricing: OWN_PRICES` on the event). Above 0, at most "
+                    + "2 decimals. Omit for none; change it later with PUT /seat-categories/{id}/zwg-price.")
+    private BigDecimal zwgPrice;
 }
