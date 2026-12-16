@@ -41,7 +41,7 @@ public class InvoiceMetrics {
                 .register(registry);
         this.billedAmount = Counter.builder("booking.invoicing.billed_amount")
                 .description("Sum of invoiced totals (commission + tax), per currency")
-                .tag("currency", cellCurrency)
+                .tag("currency", this.cellCurrency)
                 .register(registry);
         this.generationSkipped = Counter.builder("booking.invoicing.generation_skipped")
                 .description("Invoice generations skipped (zero billable revenue or already generated)")
