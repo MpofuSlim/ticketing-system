@@ -37,7 +37,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *       IPv6 client by its /64; FC-92), never {@code X-Forwarded-For}.</li>
  * </ul>
  *
- * Both counters live in Redis under {@code auth:rl:<kind>:<dimension>:<value>}
+ * Both counters live in Redis under {@code auth:rl:<kind>:<dimension>:<value>},
+ * the identifier's value being its SHA-256 ({@link #identifierRef}), never the
+ * identifier itself, and the address bucket is checked first (TIC-183),
  * with the configured TTL (fixed-window), set in the SAME script as the
  * increment ({@link #INCREMENT_IN_WINDOW_LUA}). When either bucket exceeds its
  * cap the call is rejected with a {@link RateLimitedException} carrying
@@ -168,19 +170,10 @@ public class LoginRateLimiter {
 
     private void enforce(String kind, String identifier, String ip,
                          int perIdentifierMax, int perIpMax, Duration window) {
-        // Per-identifier bucket. Skipped when identifier is missing.
-        if (identifier != null && !identifier.isBlank()) {
-            long count = increment(key(kind, "id", normalise(identifier)), window);
-            if (count > perIdentifierMax) {
-                log.warn("Auth rate limit hit kind={} dimension=identifier identifier={} count={} max={}",
-                        kind, mask(identifier), count, perIdentifierMax);
-                if (securityMetrics != null) securityMetrics.rateLimited(kind);
-                throw new RateLimitedException(
-                        "Too many " + kind + " attempts on this account; try again shortly",
-                        (int) window.toSeconds());
-            }
-        }
-        // Per-IP bucket. Always counted (a known IP signal is always present).
+        // Per-IP bucket FIRST (TIC-183). A caller over its address cap is
+        // refused before anything about the identifier is written, so a
+        // stream of made-up identifiers from one host writes one key, not one
+        // key per identifier. Always counted (a known IP signal is always present).
         if (ip != null && !ip.isBlank()) {
             long count = increment(key(kind, "ip", ip), window);
             if (count > perIpMax) {
@@ -189,6 +182,20 @@ public class LoginRateLimiter {
                 if (securityMetrics != null) securityMetrics.rateLimited(kind);
                 throw new RateLimitedException(
                         "Too many " + kind + " attempts from this address; try again shortly",
+                        (int) window.toSeconds());
+            }
+        }
+        // Per-identifier bucket. Skipped when identifier is missing. Keyed by a
+        // hash, never the identifier itself: a key name the caller writes must
+        // have a fixed size (TIC-183).
+        if (identifier != null && !identifier.isBlank()) {
+            long count = increment(key(kind, "id", identifierRef(identifier)), window);
+            if (count > perIdentifierMax) {
+                log.warn("Auth rate limit hit kind={} dimension=identifier identifier={} count={} max={}",
+                        kind, mask(identifier), count, perIdentifierMax);
+                if (securityMetrics != null) securityMetrics.rateLimited(kind);
+                throw new RateLimitedException(
+                        "Too many " + kind + " attempts on this account; try again shortly",
                         (int) window.toSeconds());
             }
         }
@@ -251,6 +258,24 @@ public class LoginRateLimiter {
 
     private static String normalise(String identifier) {
         return identifier.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * The per-identifier bucket's name: the SHA-256 of the normalised
+     * identifier, 64 hex characters whatever the caller sent (TIC-183). The
+     * identifier used to BE the key name, and the login body is bounded only
+     * by the gateway's 2 MiB, so ~100 requests of 2 MB in a minute filled the
+     * cell's 256 MB Redis ({@code noeviction}: every write in the cell then
+     * fails). It also keeps emails and phone numbers out of Redis key names.
+     */
+    static String identifierRef(String identifier) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(normalise(identifier).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is always available", e);
+        }
     }
 
     /**

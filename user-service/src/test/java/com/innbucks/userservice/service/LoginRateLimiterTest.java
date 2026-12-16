@@ -88,7 +88,7 @@ class LoginRateLimiterTest {
 
         String windowMs = Long.toString(WINDOW_SECONDS * 1000L);
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
-                eq(List.of("auth:rl:login:id:alice@example.com")), eq(windowMs));
+                eq(List.of("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com"))), eq(windowMs));
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
                 eq(List.of("auth:rl:login:ip:1.2.3.4")), eq(windowMs));
         verify(redis, never()).expire(anyString(), any(java.time.Duration.class));
@@ -133,7 +133,7 @@ class LoginRateLimiterTest {
         limiter.checkLogin("alice@example.com", "1.2.3.4");
 
         // Both calls must increment the SAME identifier-bucket key.
-        verify(redis, times(2)).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:alice@example.com"), any());
+        verify(redis, times(2)).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com")), any());
     }
 
     @Test
@@ -207,8 +207,8 @@ class LoginRateLimiterTest {
         limiter.checkLogin("alice@example.com", "1.2.3.4");
         limiter.checkRefresh("alice@example.com", "1.2.3.4");
 
-        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:alice@example.com"), any());
-        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:refresh:id:alice@example.com"), any());
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com")), any());
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:refresh:id:" + LoginRateLimiter.identifierRef("alice@example.com")), any());
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:ip:1.2.3.4"), any());
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:refresh:ip:1.2.3.4"), any());
     }
@@ -224,6 +224,40 @@ class LoginRateLimiterTest {
                 LoginRateLimiter.RateLimitedException.class,
                 () -> limiter.checkRefresh(null, "1.2.3.4"));
         assertTrue(ex.getMessage().toLowerCase().contains("address"));
+        verify(redis, never()).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyedContaining(":id:"), any());
+    }
+
+    // TIC-183: the identifier never becomes a Redis key name. A 2 MB
+    // identifier used to be stored whole for 60 s, and ~100 of them filled
+    // the cell's Redis. Its key is now 64 hex characters, whatever was sent.
+    @Test
+    void aHugeIdentifier_isKeyedByAFixedSizeHash() {
+        when(incrementOf(k -> true)).thenReturn(1L);
+        String huge = "a@" + "x".repeat(2_000_000);
+
+        limiter.checkLogin(huge, "1.2.3.4");
+
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
+                keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef(huge)), any());
+        assertEquals(64, LoginRateLimiter.identifierRef(huge).length());
+        verify(redis, never()).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyedContaining("xxxx"), any());
+    }
+
+    @Test
+    void theIdentifierHash_isTheSameForEveryCaseAndSpace() {
+        assertEquals(LoginRateLimiter.identifierRef("alice@example.com"),
+                LoginRateLimiter.identifierRef("  Alice@Example.COM "));
+    }
+
+    // TIC-183: a caller over its address cap writes nothing about the
+    // identifier, so made-up identifiers from one host add no keys.
+    @Test
+    void aCallerOverItsAddressCap_writesNoIdentifierKey() {
+        when(incrementOf(k -> k.contains(":ip:"))).thenReturn(21L);
+
+        assertThrows(LoginRateLimiter.RateLimitedException.class,
+                () -> limiter.checkLogin("victim-N@example.com", "1.2.3.4"));
+
         verify(redis, never()).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyedContaining(":id:"), any());
     }
 
