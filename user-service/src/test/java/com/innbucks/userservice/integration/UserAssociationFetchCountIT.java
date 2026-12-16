@@ -278,7 +278,11 @@ class UserAssociationFetchCountIT extends SupportItSupport {
         assertThat(count(password, USER_ENTITY)).as(describe(password)).isEqualTo(1);
         assertThat(count(password, ROLES)).as(describe(password)).isEqualTo(1);
         assertThat(count(password, SERVICES)).as(describe(password)).isEqualTo(1);
-        assertThat(password).as(describe(password)).hasSizeLessThanOrEqualTo(10);
+        // 11 since 2026-12-16: "last login wins" revokes the account's refresh
+        // families, and every revocation now first takes the account row
+        // FOR NO KEY UPDATE, so a refresh in flight cannot outlive it
+        // (RefreshTokenRepository; RefreshRevocationRacePostgresIT).
+        assertThat(password).as(describe(password)).hasSizeLessThanOrEqualTo(11);
 
         // The MFA step loads the account by id (collections joined) and mints in buildResponse.
         String[] refresh = new String[1];
@@ -302,7 +306,8 @@ class UserAssociationFetchCountIT extends SupportItSupport {
         assertThat(count(customerLogin, ROLES)).as(describe(customerLogin)).isEqualTo(1);
         assertThat(count(customerLogin, SERVICES)).as(describe(customerLogin)).isEqualTo(1);
         assertThat(count(customerLogin, CUSTOMER_PROFILES)).as(describe(customerLogin)).isEqualTo(1);
-        assertThat(customerLogin).as(describe(customerLogin)).hasSizeLessThanOrEqualTo(21);
+        // 22 since 2026-12-16: the revocation's row lock, as for the password step.
+        assertThat(customerLogin).as(describe(customerLogin)).hasSizeLessThanOrEqualTo(22);
 
         // Refresh re-mints from the LIVE account through the same buildResponse.
         List<String> customerRotation = record(() -> mockMvc.perform(post("/auth/refresh")
@@ -312,7 +317,9 @@ class UserAssociationFetchCountIT extends SupportItSupport {
         assertThat(count(customerRotation, USER_ENTITY)).as(describe(customerRotation)).isEqualTo(1);
         assertThat(count(customerRotation, CUSTOMER_PROFILES)).as(describe(customerRotation)).isEqualTo(1);
         assertNoAccountReloadAfterProfile(customerRotation);
-        assertThat(customerRotation).as(describe(customerRotation)).hasSizeLessThanOrEqualTo(18);
+        // 20 since 2026-12-16: a rotation takes the account row FOR SHARE before
+        // it rotates, and re-reads its row's revocation under that lock.
+        assertThat(customerRotation).as(describe(customerRotation)).hasSizeLessThanOrEqualTo(20);
 
         List<String> staffRotation = record(() -> mockMvc.perform(post("/auth/refresh")
                         .header("Authorization", "Bearer " + refresh[0]).header("X-Device-Id", DEVICE))
@@ -320,7 +327,8 @@ class UserAssociationFetchCountIT extends SupportItSupport {
                 .andExpect(jsonPath("$.data.permissions").isArray()));
         assertThat(count(staffRotation, USER_ENTITY)).as(describe(staffRotation)).isEqualTo(1);
         assertThat(count(staffRotation, CUSTOMER_PROFILES)).as(describe(staffRotation)).isZero();
-        assertThat(staffRotation).as(describe(staffRotation)).hasSizeLessThanOrEqualTo(16);
+        // 18 since 2026-12-16: the rotation's lock and re-read, as above.
+        assertThat(staffRotation).as(describe(staffRotation)).hasSizeLessThanOrEqualTo(18);
     }
 
     @Test
