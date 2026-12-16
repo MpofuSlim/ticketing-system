@@ -998,6 +998,32 @@ check let anyone write 24-hour Redis entries. Same shape as TIC-169 below.
   callers into a shared fallback scope: run them uncached instead.
 - Pinned by `IdempotencyFilterTest`.
 
+## A guest's booking replay is short-lived and budgeted (TIC-183)
+
+**A guest's (`ip:` scope) completed `POST /bookings` answer is kept for
+`app.idempotency.guest-ttl-seconds` (`BOOKING_IDEMPOTENCY_GUEST_TTL_SECONDS`,
+900), not 24 hours, and all guests together may store at most
+`app.idempotency.guest-budget-bytes` (`BOOKING_IDEMPOTENCY_GUEST_BUDGET_BYTES`,
+32 MiB) per window of that length.** Found in the bot-attack review
+(2026-12-16): the create answer carries a QR image per ticket even for an
+unpaid booking, so one address at the gateway's one booking a second filled
+the cell's 256 MB Redis (`noeviction`: every write in the cell then fails) in
+about two hours, and many addresses in minutes. A signed-in caller's entry is
+unchanged (24 hours, no budget).
+
+- **The charge is the stored size** (body × 4/3 for base64, plus 512),
+  claimed BEFORE the write by one Lua script on `idem:guest-bytes:<window>`:
+  `INCRBY`, `PEXPIRE` (two windows) when the key has no TTL, and `DECRBY` back
+  when over the cap. A window's counter outlives the window, so what guests
+  hold at once is at most twice the budget (64 MiB).
+- **Over the budget, or the budget unreadable, the booking still runs and
+  answers normally**; only its replay is not kept (the reservation is
+  released, so a retry with that key runs again and meets the per-phone rules).
+  Counted on `booking.idempotency.guest_not_cached{reason=budget}`.
+- Settings below 60 s or 1 MiB refuse to start the service.
+- Pinned by `IdempotencyFilterTest` (the guest cases), `InMemoryIdempotencyStoreTest`
+  and `RedisIdempotencyStoreTest`.
+
 ## payment-service's Idempotency-Key cache is bounded (TIC-169)
 
 **`IdempotencyFilter` caches a response only for a SIGNED-IN caller on one of

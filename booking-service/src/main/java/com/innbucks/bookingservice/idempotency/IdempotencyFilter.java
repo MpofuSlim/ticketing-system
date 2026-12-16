@@ -20,6 +20,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 
 /**
  * Intercepts mutating requests that carry an {@code Idempotency-Key} header.
@@ -54,6 +58,45 @@ public class IdempotencyFilter extends OncePerRequestFilter {
     // request could see anything other than the original response.
     static final long COMPLETED_TTL_SECONDS = 24 * 60 * 60;
     static final long RESERVATION_TTL_SECONDS = 30;
+
+    /**
+     * TIC-183: a GUEST's entry lives 15 minutes, not 24 hours, and all guests
+     * together may store at most {@link #guestBudgetBytes} per window. A guest
+     * booking's answer carries a QR image per ticket (tens of KB for 20
+     * tickets), and with a 24-hour life one address at the allowed one booking
+     * a second filled the cell's Redis ({@code noeviction}) in about two
+     * hours; many addresses, in minutes. A guest retries within the minutes
+     * of a dropped connection, never a day later. Over the budget, the
+     * request still runs and answers normally; only its replay is not kept.
+     */
+    static final long DEFAULT_GUEST_TTL_SECONDS = 15 * 60;
+    static final long DEFAULT_GUEST_BUDGET_BYTES = 32L * 1024 * 1024;
+
+    private long guestTtlSeconds = DEFAULT_GUEST_TTL_SECONDS;
+    private long guestBudgetBytes = DEFAULT_GUEST_BUDGET_BYTES;
+    private Counter guestNotCached;
+
+    @Autowired
+    void setGuestLimits(
+            @Value("${app.idempotency.guest-ttl-seconds:900}") long ttlSeconds,
+            @Value("${app.idempotency.guest-budget-bytes:33554432}") long budgetBytes) {
+        if (ttlSeconds < 60) {
+            throw new IllegalArgumentException("app.idempotency.guest-ttl-seconds must be at least 60, got " + ttlSeconds);
+        }
+        if (budgetBytes < 1024 * 1024) {
+            throw new IllegalArgumentException("app.idempotency.guest-budget-bytes must be at least 1 MiB, got " + budgetBytes);
+        }
+        this.guestTtlSeconds = ttlSeconds;
+        this.guestBudgetBytes = budgetBytes;
+    }
+
+    @Autowired(required = false)
+    void setMeterRegistry(MeterRegistry registry) {
+        this.guestNotCached = Counter.builder("booking.idempotency.guest_not_cached")
+                .description("Guest answers not kept for replay because the guest budget was full")
+                .tag("reason", "budget")
+                .register(registry);
+    }
     private static final String ANONYMOUS_PRINCIPAL = "anonymousUser";
 
     private final IdempotencyStore store;
@@ -140,7 +183,9 @@ public class IdempotencyFilter extends OncePerRequestFilter {
                         wrapper.getContentType(),
                         wrapper.getContentAsByteArray()
                 );
-                stored = storeCompleted(cacheKey, snapshot, key, scope);
+                stored = scope.startsWith("ip:")
+                        ? storeGuestCompleted(cacheKey, snapshot, key, scope)
+                        : storeCompleted(cacheKey, snapshot, key, scope, COMPLETED_TTL_SECONDS);
             }
         } finally {
             if (!stored) {
@@ -165,9 +210,10 @@ public class IdempotencyFilter extends OncePerRequestFilter {
      *
      * @return whether the completed entry was stored
      */
-    private boolean storeCompleted(String cacheKey, StoredResponse snapshot, String key, String scope) {
+    private boolean storeCompleted(String cacheKey, StoredResponse snapshot, String key, String scope,
+                                   long ttlSeconds) {
         try {
-            store.put(cacheKey, snapshot, COMPLETED_TTL_SECONDS);
+            store.put(cacheKey, snapshot, ttlSeconds);
             log.debug("Idempotency cache store key={} scope={} status={}", key, scope, snapshot.status());
             return true;
         } catch (RuntimeException e) {
@@ -175,6 +221,30 @@ public class IdempotencyFilter extends OncePerRequestFilter {
                     + "but a retry with this key will run again", key, scope, snapshot.status(), e);
             return false;
         }
+    }
+
+    /**
+     * A guest's answer, kept for {@link #guestTtlSeconds} only, and only while
+     * the cell-wide guest budget has room (TIC-183). The charge is the stored
+     * size: the body is base64 in the stored JSON (4/3), plus the envelope.
+     */
+    private boolean storeGuestCompleted(String cacheKey, StoredResponse snapshot, String key, String scope) {
+        long bytes = (snapshot.body() == null ? 0 : (long) snapshot.body().length) * 4 / 3 + 512;
+        boolean fits;
+        try {
+            fits = store.claimGuestBudget(bytes, guestBudgetBytes, guestTtlSeconds);
+        } catch (RuntimeException e) {
+            log.warn("Idempotency guest budget unreadable key={} scope={}; the response is delivered uncached",
+                    key, scope, e);
+            return false;
+        }
+        if (!fits) {
+            if (guestNotCached != null) guestNotCached.increment();
+            log.warn("Idempotency guest budget full key={} scope={} bytes={}; the response is delivered uncached",
+                    key, scope, bytes);
+            return false;
+        }
+        return storeCompleted(cacheKey, snapshot, key, scope, guestTtlSeconds);
     }
 
     private void replay(StoredResponse prior, HttpServletResponse response) throws IOException {

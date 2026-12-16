@@ -345,6 +345,7 @@ class IdempotencyFilterTest {
         IdempotencyStore store = mock(IdempotencyStore.class);
         when(store.get(any())).thenReturn(Optional.empty());
         when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong())).thenReturn(true);
         doThrow(new org.springframework.dao.InvalidDataAccessApiUsageException(
                 "OOM command not allowed when used memory > 'maxmemory'."))
                 .when(store).put(any(), any(), anyLong());
@@ -413,5 +414,112 @@ class IdempotencyFilterTest {
         AtomicInteger again = new AtomicInteger();
         filter.doFilterInternal(retry, new MockHttpServletResponse(), (req, res) -> again.incrementAndGet());
         assertEquals(0, again.get());
+    }
+
+    // ---- TIC-183: guest entries are short-lived and share one byte budget ----
+
+    private static MockHttpServletRequest guestBooking(String key) {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings");
+        req.addHeader("Idempotency-Key", key);
+        req.addHeader("X-Real-IP", "198.51.100.20");
+        return req;
+    }
+
+    private static FilterChain created(String body) {
+        return (rq, rs) -> {
+            HttpServletResponse http = (HttpServletResponse) rs;
+            http.setStatus(201);
+            http.setContentType("application/json");
+            http.getWriter().write(body);
+        };
+    }
+
+    @Test
+    void aGuestsAnswer_isKeptForFifteenMinutes_andChargedToTheBudget() throws Exception {
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        when(store.get(any())).thenReturn(Optional.empty());
+        when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong())).thenReturn(true);
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+
+        String body = "{\"confirmation\":\"INN-1\"}";
+        filter.doFilterInternal(guestBooking("g-1"), new MockHttpServletResponse(), created(body));
+
+        long expected = body.length() * 4L / 3 + 512;
+        verify(store).claimGuestBudget(expected, IdempotencyFilter.DEFAULT_GUEST_BUDGET_BYTES,
+                IdempotencyFilter.DEFAULT_GUEST_TTL_SECONDS);
+        verify(store).put(contains("g-1"), any(), eq(IdempotencyFilter.DEFAULT_GUEST_TTL_SECONDS));
+        verify(store, never()).release(any());
+    }
+
+    @Test
+    void aSignedInCallersAnswer_isKeptADay_andNeverTouchesTheGuestBudget() throws Exception {
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        when(store.get(any())).thenReturn(Optional.empty());
+        when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+        authenticate("alice@example.com");
+
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings");
+        req.addHeader("Idempotency-Key", "u-1");
+        filter.doFilterInternal(req, new MockHttpServletResponse(), created("{}"));
+
+        verify(store).put(contains("u-1"), any(), eq(IdempotencyFilter.COMPLETED_TTL_SECONDS));
+        verify(store, never()).claimGuestBudget(anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void whenTheGuestBudgetIsFull_theAnswerIsDelivered_butNotKept() throws Exception {
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        when(store.get(any())).thenReturn(Optional.empty());
+        when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong())).thenReturn(false);
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        filter.setMeterRegistry(meters);
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        filter.doFilterInternal(guestBooking("g-full"), res, created("{\"confirmation\":\"INN-2\"}"));
+
+        assertEquals(201, res.getStatus());
+        assertEquals("{\"confirmation\":\"INN-2\"}", res.getContentAsString());
+        verify(store, never()).put(any(), any(), anyLong());
+        verify(store).release(contains("g-full"));
+        assertEquals(1.0, meters.get("booking.idempotency.guest_not_cached").counter().count());
+    }
+
+    @Test
+    void whenTheGuestBudgetCannotBeRead_theAnswerIsDelivered_uncached() throws Exception {
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        when(store.get(any())).thenReturn(Optional.empty());
+        when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong()))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("redis down"));
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        assertDoesNotThrow(() -> filter.doFilterInternal(guestBooking("g-down"), res, created("{}")));
+
+        assertEquals(201, res.getStatus());
+        verify(store, never()).put(any(), any(), anyLong());
+        verify(store).release(contains("g-down"));
+    }
+
+    @Test
+    void theGuestLimits_takeTheirConfiguredValues_andRefuseNonsense() throws Exception {
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        when(store.get(any())).thenReturn(Optional.empty());
+        when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong())).thenReturn(true);
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+        filter.setGuestLimits(300, 8L * 1024 * 1024);
+
+        filter.doFilterInternal(guestBooking("g-cfg"), new MockHttpServletResponse(), created("{}"));
+
+        verify(store).claimGuestBudget(anyLong(), eq(8L * 1024 * 1024), eq(300L));
+        verify(store).put(any(), any(), eq(300L));
+        assertThrows(IllegalArgumentException.class, () -> filter.setGuestLimits(59, 8L * 1024 * 1024));
+        assertThrows(IllegalArgumentException.class, () -> filter.setGuestLimits(300, 1024));
     }
 }

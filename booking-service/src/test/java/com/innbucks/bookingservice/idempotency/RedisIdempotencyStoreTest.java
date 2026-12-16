@@ -12,6 +12,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -128,5 +129,42 @@ class RedisIdempotencyStoreTest {
         new RedisIdempotencyStore(redis, mapper).release("idem:abc");
 
         verify(redis).delete("idem:abc");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void claimGuestBudget_runsOneScript_withTheWindowKey_aTtlOfTwoWindows_andTheCap() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(org.springframework.data.redis.core.script.RedisScript.class), anyList(),
+                any(Object[].class))).thenReturn(1L);
+
+        boolean fits = new RedisIdempotencyStore(redis, mapper).claimGuestBudget(2048, 4096, 900);
+
+        assertTrue(fits);
+        ArgumentCaptor<java.util.List<String>> keys = ArgumentCaptor.forClass(java.util.List.class);
+        verify(redis).execute(eq(RedisIdempotencyStore.CLAIM_GUEST_BUDGET), keys.capture(),
+                eq("2048"), eq("1800000"), eq("4096"));
+        assertEquals(1, keys.getValue().size());
+        assertTrue(keys.getValue().get(0).startsWith(RedisIdempotencyStore.GUEST_BUDGET_PREFIX));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void claimGuestBudget_isRefused_whenTheScriptSaysItDoesNotFit_orAnswersNothing() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(org.springframework.data.redis.core.script.RedisScript.class), anyList(),
+                any(Object[].class))).thenReturn(0L, (Long) null);
+        RedisIdempotencyStore store = new RedisIdempotencyStore(redis, mapper);
+
+        assertFalse(store.claimGuestBudget(10, 4096, 900));
+        assertFalse(store.claimGuestBudget(10, 4096, 900));
+    }
+
+    @Test
+    void theBudgetScript_setsItsTtlInTheSameCall_andTakesBackAChargeThatDoesNotFit() {
+        String lua = RedisIdempotencyStore.CLAIM_GUEST_BUDGET_LUA;
+        assertTrue(lua.contains("INCRBY"));
+        assertTrue(lua.contains("PEXPIRE"));
+        assertTrue(lua.contains("DECRBY"));
     }
 }

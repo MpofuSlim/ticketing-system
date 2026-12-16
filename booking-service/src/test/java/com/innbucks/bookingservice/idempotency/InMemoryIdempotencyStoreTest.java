@@ -87,4 +87,16 @@ class InMemoryIdempotencyStoreTest {
 
         assertTrue(store.tryReserve("key", 60));
     }
+
+    @Test
+    void claimGuestBudget_fitsUpToTheCap_andRefusesWithoutKeepingTheCharge() {
+        InMemoryIdempotencyStore store = new InMemoryIdempotencyStore();
+        long window = 3600;
+
+        assertTrue(store.claimGuestBudget(600, 1000, window));
+        assertFalse(store.claimGuestBudget(500, 1000, window));
+        // The refused 500 was taken back, so 400 still fits.
+        assertTrue(store.claimGuestBudget(400, 1000, window));
+        assertFalse(store.claimGuestBudget(1, 1000, window));
+    }
 }

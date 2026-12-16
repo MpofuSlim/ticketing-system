@@ -11,6 +11,10 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.Optional;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import java.time.Instant;
+import java.util.List;
 
 @Component
 @Primary
@@ -80,6 +84,37 @@ public class RedisIdempotencyStore implements IdempotencyStore {
     @Override
     public void release(String key) {
         redis.delete(key);
+    }
+
+    /** Key prefix of the guest budget's per-window byte counters. */
+    static final String GUEST_BUDGET_PREFIX = "idem:guest-bytes:";
+
+    /**
+     * Adds the bytes and gives the counter its TTL in ONE step (the
+     * noeviction rule: a key never exists without a TTL); takes them back
+     * when the window is over budget. 1 = fits, 0 = does not.
+     */
+    static final String CLAIM_GUEST_BUDGET_LUA = """
+            local n = redis.call('INCRBY', KEYS[1], ARGV[1])
+            if redis.call('PTTL', KEYS[1]) < 0 then
+              redis.call('PEXPIRE', KEYS[1], ARGV[2])
+            end
+            if n > tonumber(ARGV[3]) then
+              redis.call('DECRBY', KEYS[1], ARGV[1])
+              return 0
+            end
+            return 1
+            """;
+
+    static final RedisScript<Long> CLAIM_GUEST_BUDGET =
+            new DefaultRedisScript<>(CLAIM_GUEST_BUDGET_LUA, Long.class);
+
+    @Override
+    public boolean claimGuestBudget(long bytes, long maxBytes, long windowSeconds) {
+        long window = Instant.now().getEpochSecond() / windowSeconds;
+        Long fits = redis.execute(CLAIM_GUEST_BUDGET, List.of(GUEST_BUDGET_PREFIX + window),
+                Long.toString(bytes), Long.toString(windowSeconds * 2 * 1000), Long.toString(maxBytes));
+        return fits != null && fits == 1L;
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

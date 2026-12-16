@@ -27,4 +27,13 @@ public interface IdempotencyStore {
 
     /** Removes the entry at {@code key}; safe to call when nothing is stored. */
     void release(String key);
+
+    /**
+     * Charges {@code bytes} to the cell-wide budget for guest entries in the
+     * current window (TIC-183) and answers whether they fit under
+     * {@code maxBytes}. A charge that does not fit is not kept. The window's
+     * counter lives two windows, so what guests hold at once is at most twice
+     * the budget.
+     */
+    boolean claimGuestBudget(long bytes, long maxBytes, long windowSeconds);
 }
