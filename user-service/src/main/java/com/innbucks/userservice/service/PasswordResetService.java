@@ -60,6 +60,23 @@ import java.util.Optional;
 @Slf4j
 public class PasswordResetService {
 
+    /**
+     * Per-(account, address) sign-in strikes (TIC-186, V59). A reset here clears
+     * every address. Optional so a plain unit test can build this class with {@code new}.
+     */
+    private LoginLockoutStore loginLockoutStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setLoginLockoutStore(LoginLockoutStore loginLockoutStore) {
+        this.loginLockoutStore = loginLockoutStore;
+    }
+
+    private void clearLoginLockouts(Long userId) {
+        if (loginLockoutStore != null && userId != null) {
+            loginLockoutStore.clearAll(userId);
+        }
+    }
+
     private final OtpService otpService;
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -262,6 +279,7 @@ public class PasswordResetService {
         // can sign in immediately.
         user.setFailedLoginAttempts(0);
         user.setLockedUntil(null);
+        clearLoginLockouts(user.getId());
         userRepository.save(user);
         // Fleet-wide kill switch for any JWT the account may still hold: an
         // atomic bump, mirrored into the shared Redis after commit so downstream

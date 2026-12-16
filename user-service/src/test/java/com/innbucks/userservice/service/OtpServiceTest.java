@@ -250,30 +250,34 @@ class OtpServiceTest {
 
     @Test
     void verifyOtp_onWrongCode_incrementsFailedAttempts() {
+        // TIC-186: counted in ONE statement, never a read of the count and a
+        // save of it (concurrent wrong guesses all read the same number).
         OtpRepository otpRepo = mock(OtpRepository.class);
         when(otpRepo.consume(anyString(), anyString(), any())).thenReturn(0);
-        Otp otp = Otp.builder().phoneNumber("+263771234567").code("000000").failedAttempts(0).build();
-        when(otpRepo.findByPhoneNumber("+263771234567")).thenReturn(Optional.of(otp));
+        when(otpRepo.countFailedAttempt("+263771234567")).thenReturn(1);
+        when(otpRepo.deleteIfFailedAtLeast("+263771234567", 3)).thenReturn(0);
 
         boolean ok = newService(otpRepo, mock(OtpRetryAttemptRepository.class), mock(UserRepository.class), mock(CustomerProfileRepository.class), mock(PendingRegistrationRepository.class))
                 .verifyOtp("+263771234567", "999999");
 
         assertFalse(ok);
-        assertEquals(1, otp.getFailedAttempts());
-        verify(otpRepo).save(otp);
+        verify(otpRepo).countFailedAttempt("+263771234567");
+        verify(otpRepo).deleteIfFailedAtLeast("+263771234567", 3);
+        verify(otpRepo, never()).save(any());
+        verify(otpRepo, never()).findByPhoneNumber(anyString());
     }
 
     @Test
     void verifyOtp_afterThreeFailures_invalidatesOtp() {
         OtpRepository otpRepo = mock(OtpRepository.class);
         when(otpRepo.consume(anyString(), anyString(), any())).thenReturn(0);
-        Otp otp = Otp.builder().phoneNumber("+263771234567").code("000000").failedAttempts(2).build();
-        when(otpRepo.findByPhoneNumber("+263771234567")).thenReturn(Optional.of(otp));
+        when(otpRepo.countFailedAttempt("+263771234567")).thenReturn(1);
+        when(otpRepo.deleteIfFailedAtLeast("+263771234567", 3)).thenReturn(1);
 
         newService(otpRepo, mock(OtpRetryAttemptRepository.class), mock(UserRepository.class), mock(CustomerProfileRepository.class), mock(PendingRegistrationRepository.class))
                 .verifyOtp("+263771234567", "999999");
 
-        verify(otpRepo).delete(otp);
+        verify(otpRepo).deleteIfFailedAtLeast("+263771234567", 3);
         verify(otpRepo, never()).save(any());
     }
 
@@ -404,17 +408,15 @@ class OtpServiceTest {
         OtpRepository otpRepo = mock(OtpRepository.class);
         OtpRetryAttemptRepository retryRepo = mock(OtpRetryAttemptRepository.class);
         when(otpRepo.consume(anyString(), anyString(), any())).thenReturn(0);
-        Otp live = Otp.builder().phoneNumber("+263771234567").code("999999").failedAttempts(0).build();
-        when(otpRepo.findByPhoneNumber("+263771234567")).thenReturn(Optional.of(live));
+        when(otpRepo.countFailedAttempt("+263771234567")).thenReturn(1);
 
         boolean ok = newService(otpRepo, retryRepo, mock(UserRepository.class),
                 mock(CustomerProfileRepository.class), mock(PendingRegistrationRepository.class))
                 .verifyPasswordResetOtp("+263771234567", "000000");
 
         assertFalse(ok);
-        ArgumentCaptor<Otp> saved = ArgumentCaptor.forClass(Otp.class);
-        verify(otpRepo).save(saved.capture());
-        assertEquals(1, saved.getValue().getFailedAttempts());
+        verify(otpRepo).countFailedAttempt("+263771234567");
+        verify(otpRepo, never()).save(any());
     }
 
     // --- the business registration code (BusinessRegistrationService) --------
