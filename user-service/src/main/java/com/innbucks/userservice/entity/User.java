@@ -214,6 +214,16 @@ public class User {
     @Column(name = "last_sign_in_at")
     private LocalDateTime lastSignInAt;
 
+    /**
+     * When this account's phone was taken back by its proven owner (V60,
+     * TIC-186): a Super app or gate sign-in proved the number while it sat on
+     * this registration, which was never approved. Written only by
+     * {@code UserRepository.releasePhoneOfUnapprovedRegistration}; read by the
+     * reviewer, who sees why the registration has no phone.
+     */
+    @Column(name = "phone_released_at", insertable = false, updatable = false)
+    private LocalDateTime phoneReleasedAt;
+
     // Loyalty scope for shop staff. SHOP_ADMIN and SHOP_USER tokens carry these
     // as JWT claims so loyalty-service can scope shop-level operations without
     // a per-request lookup. Null for non-shop users.

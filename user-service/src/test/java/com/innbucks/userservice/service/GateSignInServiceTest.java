@@ -218,6 +218,34 @@ class GateSignInServiceTest {
     }
 
     @Test
+    @DisplayName("TIC-186: a registration never approved loses the number its holder just proved at the gate")
+    void signIn_squattedNumber_isTakenBack_andACustomerAccountIsMade() {
+        User pending = User.builder().id(6L).userUuid(java.util.UUID.randomUUID()).phoneNumber(PHONE)
+                .roles(User.roleNames(User.Role.MERCHANT_ADMIN)).active(false).approved(false).build();
+        when(otpService.verifyGateSignInCode(PHONE, "482913")).thenReturn(true);
+        when(userRepository.findByPhoneNumber(PHONE)).thenReturn(Optional.of(pending));
+        when(userRepository.releasePhoneOfUnapprovedRegistration(eq(6L), eq(PHONE), any())).thenReturn(1);
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+            User u = inv.getArgument(0);
+            u.setId(9L);
+            return u;
+        });
+        when(authService.issueGateScannerToken(any(User.class), eq("device-1")))
+                .thenReturn(AuthResponseDTO.builder().token("t").build());
+        service.setSquattedPhoneRelease(new SquattedPhoneRelease(userRepository, auditService, meters));
+
+        service.signIn(PHONE, "482913", "device-1", AuditContext.none());
+
+        ArgumentCaptor<User> minted = ArgumentCaptor.forClass(User.class);
+        verify(authService).issueGateScannerToken(minted.capture(), eq("device-1"));
+        assertThat(minted.getValue().getId()).isEqualTo(9L);
+        assertThat(minted.getValue().getRoles()).containsExactly("CUSTOMER");
+        verify(auditService).recordSuccess(eq(AuditEventType.REGISTRATION_PHONE_RELEASED), anyString(), anyString(),
+                eq(String.valueOf(pending.getUserUuid())), anyString(), any(), any());
+        assertThat(meters.counter("user.registration.phone_released").count()).isEqualTo(1.0);
+    }
+
+    @Test
     @DisplayName("a number with no account gets a tier-1 customer account, the one the InnBucks app finds later")
     void signIn_newNumber_createsACustomerAccount() {
         when(otpService.verifyGateSignInCode(PHONE, "482913")).thenReturn(true);

@@ -91,6 +91,16 @@ public class PaymentController {
     static final String CARD_DECLINED_MESSAGE =
             "Your card was declined and you weren't charged. Try another card or pay another way.";
 
+    /**
+     * Shop checkout's 403 {@code PHONE_NOT_PROVEN} message: the session named a
+     * phone it never proved, so it may not spend that phone's points. Also in
+     * the Swagger example.
+     */
+    static final String POINTS_NEED_A_PROVEN_PHONE = "Sign in to the InnBucks app to pay with points.";
+
+    /** Shop checkout's {@code endpoint} tag on {@code payment.phone_proof.refused}. */
+    static final String SHOP_CHECKOUT_ENDPOINT = "shop-checkout";
+
     /** This deployment's currency (cell config) — defensive fallback only; the
      *  service always stamps the outcome's currency. Per-cell, never hardcoded USD. */
     @org.springframework.beans.factory.annotation.Value("${innbucks.currency:USD}")
@@ -1743,6 +1753,19 @@ public class PaymentController {
     // stable receipt id.
 
     /**
+     * 403 {@code data: {"errorCode": "PHONE_NOT_PROVEN"}}: the session did not
+     * prove the phone it names (bot-abuse review, 2026-12-16). Like
+     * {@link #currencyNotAccepted}, the data is a small map, and the cast is
+     * only to the method's declared envelope type.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static <T> ResponseEntity<ApiResult<T>> phoneNotProven(String message) {
+        ApiResult<java.util.Map<String, Object>> body = ApiResult.of(HttpStatus.FORBIDDEN, message,
+                java.util.Map.of("errorCode", innbucks.paymentservice.security.PhoneProof.ERROR_CODE));
+        return (ResponseEntity) ResponseEntity.status(HttpStatus.FORBIDDEN).body(body);
+    }
+
+    /**
      * 400 {@code data: {"errorCode": "CURRENCY_NOT_ACCEPTED", "currency": "ZWG"}}
      * (TIC-181). The data is a small map, not a {@link PaymentResponse}, so
      * nothing claims a payment exists; the cast is only to the method's
@@ -1775,7 +1798,12 @@ public class PaymentController {
                     "shop-checkout. Send `paymentMethod=POINTS` with `pointsAmount` > 0 and no `cashAmount`. " +
                     "`CASH` and `CASH_AND_POINTS` are refused with 400: this endpoint collects no money, so " +
                     "it cannot award points for cash. Points for a cash purchase are earned at the till or " +
-                    "by scanning the shop's QR code."
+                    "by scanning the shop's QR code.\n\n" +
+                    "**The wallet is the session's phone, and only a session that PROVED its phone may " +
+                    "spend from it:** the InnBucks app's sign-in (`/auth/exchange`) or an InnRewards " +
+                    "phone session. Any other session (a Foundry password sign-in, shop " +
+                    "staff, a business account) names a phone that was only typed, and is refused 403 " +
+                    "`data.errorCode` `PHONE_NOT_PROVEN` before anything is spent."
     )
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -1829,6 +1857,19 @@ public class PaymentController {
                                             }
                                             """)
                             })),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
+                    description = "The session did not prove the phone it names. Only the InnBucks app's " +
+                            "sign-in (`/auth/exchange`) or an InnRewards phone session spends points; a " +
+                            "Foundry password sign-in, shop staff or a business account is refused. " +
+                            "Nothing is spent.",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(name = "Phone not proven", value = """
+                                    {
+                                      "code": "403 FORBIDDEN",
+                                      "message": "Sign in to the InnBucks app to pay with points.",
+                                      "data": { "errorCode": "PHONE_NOT_PROVEN" }
+                                    }
+                                    """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404",
                     description = "Shop not found in loyalty-service",
                     content = @Content(mediaType = "application/json",
@@ -1868,6 +1909,18 @@ public class PaymentController {
                             .message("Authenticated customer MSISDN not available")
                             .data(null)
                             .build());
+        }
+        // Bot-abuse review, 2026-12-16: the token's phone spends ITS points only
+        // when the session proved it. user-service puts a typed, never-proven
+        // phone on many tokens (shop staff, a Foundry registration, an account
+        // an admin set to CUSTOMER, a password sign-in), and with one anyone
+        // could spend the real phone holder's points. Refused before the
+        // request is checked, logged or sent to loyalty.
+        if (innbucks.paymentservice.security.PhoneProof.provenPhone(authentication) == null) {
+            metrics.incPhoneProofRefused(SHOP_CHECKOUT_ENDPOINT);
+            log.info("POST /payments/shop-checkout refused: the session did not prove its phone msisdn={}",
+                    innbucks.paymentservice.util.MsisdnMasking.mask(msisdn));
+            return phoneNotProven(POINTS_NEED_A_PROVEN_PHONE);
         }
         if (request.getMsisdn() != null && !request.getMsisdn().isBlank()
                 && !request.getMsisdn().equals(msisdn)) {

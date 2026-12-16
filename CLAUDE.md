@@ -2041,6 +2041,61 @@ none, so it worked there as a signed-in session for days, after sign-out too.
 - Pinned by each service's `JwtFilterParseOnceTest.aRefreshToken_*` and
   `AuthServiceTest.changePassword_refusesARefreshTokenAsItsBearer`.
 
+## A sign-out can't be outrun by a refresh in flight (user-service, 2026-12-16)
+
+**Every refresh-token revocation takes the account's `users` row `FOR NO KEY
+UPDATE` before its UPDATE, and every rotation takes it `FOR SHARE` before it
+reads the row it rotates** (`RefreshTokenRepository`'s class doc). Found in the
+bot-abuse review (2026-12-16), no ticket (owner decision: implement without
+tickets): a rotation read its row, minted a successor and saved the row; a
+revocation (sign-out, password change or reset, deactivation, a login's "last
+login wins", reuse detection) is one `UPDATE … WHERE revoked_at IS NULL`, and one
+that started before the rotation committed never saw the successor (its
+snapshot predates the INSERT). The successor stayed live, so the session
+outlived the sign-out, and a client refreshing in a loop sits in that window
+most of the time: exactly what a bot holding a stolen token does.
+
+- **The revokers are unchanged.** `revokeAllForUser` and `revokeFamily` are now
+  default methods that take the lock, then run the same bulk UPDATE
+  (`…Unlocked`). Every revoker in the service calls one of the two, so none of
+  them changed. **A new revoker calls one of them too**, never a hand-written
+  UPDATE of `refresh_tokens`.
+- **The two locks conflict; `FOR SHARE` does not conflict with itself.** A
+  revocation waits for the rotations in flight and its UPDATE (a new statement)
+  then sees their successors; a rotation that starts during a revocation waits,
+  reads its row revoked and is refused as before (reuse detected). Overlapping
+  rotations of one account still run side by side. Neither lock blocks the
+  `FOR KEY SHARE` every `refresh_tokens` INSERT takes through its foreign key.
+- **Lock order is users, then refresh_tokens**, everywhere: both locks are taken
+  before any refresh row is touched.
+- **A presentation that will revoke a family** (a replayed token, a device
+  mismatch) takes the revoker's lock from the start, decided from a plain read of
+  the row (its device hash never changes), so a replay racing the thief's next
+  refresh revokes that refresh's successor too. **Inside a rotation, revoke only
+  through the `…Unlocked` variants**: asking for `FOR NO KEY UPDATE` on top of a
+  `FOR SHARE` another rotation also holds is an upgrade, and two deadlock.
+- **The rotated row is marked by `markRotated`** (two columns), never a `save()`
+  of the row read before the lock; its revocation is re-read under the lock
+  (`findRevokedAtById`), the user after it.
+- **What clients see: nothing new.** Every answer is the same; a double-submitted
+  refresh still gets two working answers. A refresh that lands during a sign-out
+  now gets the answer a refresh after the sign-out always got.
+- **Residuals, stated:** overlapping refreshes of one token still fork the
+  family into two live chains (kept, because making them a replay signs out any
+  app that does not single-flight `/auth/refresh`; the owner's call, with an app
+  change first). A row found revoked only after waiting for the shared lock is
+  revoked under that shared lock, so another rotation of the same family
+  overlapping it to the millisecond can survive. An access token already issued
+  lives out its 15 minutes unless the revoker also bumps `token_version` (the
+  password, deactivation and sign-out paths do).
+- **Deploy:** user-service alone, no migration. Rollback is a clean `set image`
+  (and reopens the race).
+- Pinned by `RefreshRevocationRacePostgresIT` (real Postgres; each interleaving
+  forced with a holder connection and `pg_stat_activity`: a sign-out during a
+  rotation, a rotation during a revocation, a replay during the thief's rotation,
+  and two overlapping rotations; the first three fail on the old code) and the
+  rotation unit tests over `testsupport/InMemoryRefreshTokens`.
+
 ## The session's phone counts only when a phone proved it (TIC-174)
 
 **booking-service and event-service treat a token's `phoneNumber` as the
@@ -2068,6 +2123,56 @@ refund), subscribe them to reminders, and act on gate invites sent to them.
   business").
 - Pinned by `TicketCheckAndMyTicketsPostgresIT`, `OrganizerBookingScopePostgresIT`
   and `ScannerEndpointsSecurityTest` (`gate_aPasswordSessionsPhone_*`).
+
+## A proven phone takes its number back from an unapproved registration (user-service V60, TIC-186)
+
+**A Super app sign-in (`/auth/exchange`) or a gate sign-in (`/auth/gate/sign-in`)
+that proves a number takes it back from a business registration that was never
+approved; registrations nobody approved within 30 days are deleted.** Owner
+decision, 2026-12-16 ("proof wins + expiry"), bot-attack review batch 5.
+Registration stores the phone it is given without proving it, so anyone could
+register a business on a stranger's number, and that number's owner was then
+refused in the Super app (`not_a_customer`) and at the gate (`account_inactive`)
+for as long as nobody reviewed it.
+
+- **`SquattedPhoneRelease`, in both sign-ins, before the customer account is
+  found or made.** One guarded UPDATE
+  (`UserRepository.releasePhoneOfUnapprovedRegistration`: `phone_number = NULL`,
+  `phone_released_at = now`, WHERE the row still holds that phone AND
+  `approved = false`), then the number is treated as having no account. An
+  approval that commits first wins (0 rows) and the sign-in is refused exactly
+  as before, never granted. **An approved account is never touched.**
+- **The registration stays**, without a phone, stamped `users.phone_released_at`
+  (V60), shown as `phoneReleasedAt` on the System Users list (absent on every
+  other account): the reviewer sees it may have been made on someone else's
+  number. Audited `REGISTRATION_PHONE_RELEASED` (best-effort), counted on
+  `user.registration.phone_released`.
+- **Residual, stated:** an honest applicant who signs in to the Super app on
+  their own number before approval loses the number from the registration
+  too. The way back is to have it rejected and register again: on a number
+  whose account is a plain customer, registration asks for the phone code and
+  adds the business to that account ("One account for the app and the
+  business").
+- **The 30-day expiry** (`RegistrationExpiryJob`, daily 02:23 UTC,
+  `auth.registration-expiry.*`: `enabled` true, `after` P30D (at least 7 days,
+  else the service refuses to start), `batch-size` 100) rejects each
+  registration whose `COALESCE(created_at, updated_at)` is older than that,
+  through `RegistrationRejectionService.reject` as actor
+  `system:registration-expiry`, with the reason "It was not approved within 30
+  days.": the same checks, required audit and notice as a reviewer's
+  rejection. A refused one (another member, a loyalty merchant, InnRewards not
+  answering) is left for a person (`user.registration.expired{outcome=kept}`).
+  No lock: each rejection locks and re-checks the row, so a second replica's
+  attempt is refused and only the committed one sends a notice.
+- **Deploy:** user-service alone, after V59 (TIC-186's lockout PR). On the
+  first night every pending registration older than 30 days is deleted and its
+  applicant told; count them first:
+  `SELECT count(*) FROM users WHERE NOT approved AND COALESCE(created_at, updated_at) < now() - interval '30 days';`.
+  Rollback: the previous image ignores the column; released registrations keep
+  no phone.
+- Pinned by `FederatedLoginServiceTest` and `GateSignInServiceTest` (the
+  TIC-186 cases), `RegistrationExpiryJobTest` and
+  `SquattedPhoneAndExpiryPostgresIT`.
 
 ## Staff accounts are INVITED, never registered (user-service V44)
 
@@ -4165,6 +4270,23 @@ client and no sibling service calls it (booking-service sells seats from its
 own plan stock, TIC-40). Open to any session, it let anyone mark legacy seats
 BOOKED. Pinned by `LazyAssociationsPostgresIT` (a CUSTOMER is refused).
 
+## Event search and banners are bounded (event-service, TIC-186)
+
+**`GET /events/search` refuses a keyword over 100 characters (400 "Search
+keyword 'q' must be at most 100 characters") and a `page` over 50 (400, the
+`@Max` answer); `GET /events/{id}/banner` serves its bytes from memory and
+answers `If-None-Match` with 304.** Bot-attack review, 2026-12-16: a search is
+a substring scan over three text columns and every distinct keyword is a
+public-page cache entry, and a banner (up to 10 MB) was read from Postgres on
+every request.
+
+- **The banner's ETag is its event and version** (`"b-<eventId>-<millis>"`,
+  the same version the `bannerUrl`'s `?v=` carries), so a 304 reads no bytes.
+  Visibility (published, or the owner and staff) is read live on every request
+  before the cache is asked; only the bytes are cached (`cache/BannerCache`,
+  in the table below).
+- Pinned by `EventBannerCacheTest`.
+
 ## Caching: what is cached, what never is, and why
 
 **Local (per-pod) Caffeine caches sit on the hottest public reads; nothing
@@ -4182,6 +4304,7 @@ sibling services per request.
 | public counts (seat, its own Caffeine in `SeatCategoryService`) | eventId + its category ids | 5s / 5000 (`seats.cache.public-counts.ttl`, 0 = off; off with `SEATS_CACHE_ENABLED=false`) | nothing | the ANONYMOUS `GET /seat-categories?eventId=` (no session) shows seats left and tier counts ≤5s old; a failed answer is never kept (TIC-186) |
 | `event-lookups` (booking) | eventId | 60s / 5000 | nothing (event-service owns it) | ticket list title/venue/dates, and its UPCOMING/LIVE/PAST label, ≤60s old |
 | `seating-maps` (booking) | layout version id | 24h / 50 | nothing (an approved version never changes) | nothing: the TTL only bounds memory (TIC-6) |
+| `BannerCache` (event, its own Caffeine, not in the read-cache manager) | eventId + banner version (the `?v=` of `bannerUrl`) | 1h idle / 64 MiB of bytes (`events.banner-cache.max-bytes`, 0 = off; a banner over a quarter of it is not kept) | nothing: a replaced banner moves the version | nothing: who may see the banner is read live first (TIC-186) |
 
 - **What is cached is immutable snapshots, never entities or JSON.** Records
   rebuilt into a fresh DTO on every read, so one caller decorating or mutating
@@ -8050,6 +8173,59 @@ credited points for money nobody saw (InnRewards audit finding F01).
   the clear 400 rather than an unreadable-body error; `payment.shop_checkout`
   still counts them as `outcome=validation_failed`, `mode=cash|mixed`.
 - Pinned by the `shopCheckout_*` cases in `PaymentControllerTest`.
+- **Only a session that PROVED its phone spends points (the 2026-12-16
+  bot-abuse review).** `JwtFilter` makes the principal the `phoneNumber` of
+  any valid fleet token, and user-service puts phones nobody proved on many
+  of them: a SHOP_ADMIN or MERCHANT_ADMIN types one when creating shop staff,
+  `/auth/register` takes it as typed, an admin can set an account's roles to
+  `[CUSTOMER]`, and a customer can sign in with a password set through an email
+  reset. Whoever held such a token could spend the real phone holder's points
+  here. Now `JwtFilter` records `PhoneProof` as the authentication's details,
+  proven only for roles exactly `{CUSTOMER}` with `phoneProof: true` (the Super
+  app's `/auth/exchange`, FC-90, kept on refresh) or for roles empty with the
+  `loyalty-otp` / `loyalty-session` marker (the phone-scoped tokens, loyalty's
+  own rule). Everything else is unproven: a gate sign-in (`[GATE_SCANNER]`,
+  though it carries `phoneProof`), a mixed role set, a role nobody named.
+  `shopCheckout` reads `PhoneProof.provenPhone`, never `getName()`, and refuses
+  an unproven session **403** `data.errorCode` `PHONE_NOT_PROVEN`, "Sign in to
+  the InnBucks app to pay with points.", before the amounts are checked or
+  loyalty is called; counted on `payment.phone_proof.refused{endpoint}`
+  (registered at 0).
+  - **What callers see:** the Super app and InnRewards phone sessions, nothing
+    new, except that an InnRewards session loyalty has signed out gets the 403
+    here as loyalty already refuses it. Any other session, including a
+    customer's password sign-in, gets the 403 where it used to spend points. No
+    partner calls this endpoint (a POS key's token carries no phone and was
+    already a 401).
+  - **A new endpoint that spends or lists the caller's own money or points**
+    reads `PhoneProof.provenPhone` and adds its `endpoint` to
+    `PaymentMetrics.PHONE_PROOF_ENDPOINTS`. `POST /payments/innbucks` is left
+    alone on purpose: it records the session's phone as the payer of a 2D code,
+    but the code is paid from whichever InnBucks app approves it, so no money of
+    that phone moves.
+  - **Deploy:** payment-service alone, no migration, after user-service carries
+    FC-90 (#921), or every Super app shop checkout is refused. **Rollback:** a
+    clean `set image` to the previous pin, which reopens the hole.
+  - **A loyalty phone session loyalty signed out is not proven either**
+    (`LoyaltySessionRevocations`, the read side of InnRewards'
+    `PhoneSessionRevocations`, its "Security hardening batch (2026-12-09)" item
+    2; keep the two in lock-step). Those 12-hour tokens carry no `userUuid`, so
+    the fleet's token version never reaches them; loyalty's logout and support
+    sign-out write `loyalty:session:revoked-before:<sha256 of the trimmed phone>`
+    = the sign-out's epoch second + 1. A token whose `iat` is before it, or that
+    has no `iat` under it, is refused like any unproven session. **Read only,
+    never written** (loyalty owns the key and its TTL), and only when an endpoint
+    asks `provenPhone` about a loyalty-marker token: `JwtFilter` records the
+    `iat` and does no I/O. **Fails OPEN**, as loyalty's own read does: Redis
+    unable to answer (or an unreadable value) = allowed, the token's TTL is the
+    bound. `payment.loyalty_session_revocation{outcome=revoked|unavailable}`
+    (registered at 0); a sustained `unavailable` means signed-out sessions still
+    spend.
+  - Pinned by `ShopCheckoutPhoneProofTest` (the real filter chain and
+    controller, tokens minted as their issuers mint them, loyalty's sign-out in
+    a faked Redis), `PhoneProofTest`, `LoyaltySessionRevocationsTest` (the key
+    byte for byte, the same-second and no-`iat` rules, Redis down, never a
+    write) and `PaymentSecurityIT`.
 
 ## Core banking — none (Oradian removed)
 

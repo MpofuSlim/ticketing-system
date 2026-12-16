@@ -124,6 +124,16 @@ public enum AuditEventType {
      */
     USER_REGISTRATION_REJECTED,
     /**
+     * A phone proved in the Super app ({@code /auth/exchange}) or at the gate
+     * ({@code /auth/gate/sign-in}) was taken back from a business registration
+     * that was never approved (TIC-186, owner decision 2026-12-16: proof wins).
+     * The registration stays, without the phone, stamped
+     * {@code phone_released_at} for its reviewer. Actor = the phone (masked in
+     * metadata), target = the registration's {@code userUuid}; metadata
+     * {@code via} (exchange | gate) and the registration's numeric id.
+     */
+    REGISTRATION_PHONE_RELEASED,
+    /**
      * A business registration was added to the InnBucks app account that
      * already holds its phone ({@code POST /auth/register} with {@code phoneCode};
      * {@code BusinessRegistrationService}), after the phone was proven with a
