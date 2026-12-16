@@ -1114,3 +1114,35 @@ working until they expire (at most 12 hours).
 stolen phone) is run again from the support console: it writes the cutoff even
 when the phone has no session left. The cutoff keys carry their own TTL, so
 nothing needs cleaning up.
+
+### `OtpCellCeilingRefusing`
+
+**Trigger:** user-service has sent `otp.cell-ceiling.per-hour` verification
+codes to phones this clock hour (every number together) and is refusing every
+further code until the hour ends (`user_otp_cell_ceiling_total{outcome="refused"}`).
+Customers cannot sign in to the Super app by code, register, reset a password by
+phone or sign in at the gate until then. It pages because it stops sign-ins.
+
+**Action:** almost always SMS pumping: a bot asking for codes to many numbers.
+1. See how many numbers asked this hour:
+   `SELECT count(*) FROM otp_retry_attempts WHERE window_starts_at > now() - interval '1 hour';`
+   (user_service). Hundreds of numbers no customer would use, or numbers outside
+   the usual prefixes, is the bot.
+2. Find the addresses in nginx's access log (`/auth/otp/request`,
+   `/auth/gate/code`, `/auth/register/phone-code`, `/auth/password/forgot`) and
+   block them at Cloudflare (`prometheus/slo.md#floods`).
+3. Only if real traffic needs it: raise `OTP_CELL_CEILING_PER_HOUR` in the
+   host's local cell file and `kubectl -n ticketing set env deployment/user-service
+   OTP_CELL_CEILING_PER_HOUR=<n>` (one restart). Never set the mode to `watch`
+   during an attack: that pays for every code the bot asks for.
+
+### `OtpCellCeilingCrossed`
+
+**Trigger:** in the last hour user-service sent codes past its hourly ceiling
+because the host runs the ceiling in `watch` mode (`over_ceiling`), or sent
+codes without asking it because Redis did not answer (`unavailable`).
+
+**Action:** `unavailable`: check Redis first (`RedisDown`, `RedisRefusingWrites`).
+`over_ceiling`: read the hour's volume as above and decide whether the ceiling
+is too low for real traffic (raise it) or the host should enforce it
+(`OTP_CELL_CEILING_MODE=enforce`).

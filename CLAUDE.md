@@ -2558,6 +2558,51 @@ customer OTP, password reset by phone or email, `business-registration:`,
   busy key, the cap, the EXPLAIN). Each case fails on the code before its fix
   (for the purge, the job and V62 did not exist).
 
+## A cell-wide ceiling on SMS codes (user-service, 2026-12-16)
+
+**At most `otp.cell-ceiling.per-hour` (`OTP_CELL_CEILING_PER_HOUR`, 1000)
+verification codes go to phones in each clock hour, every number together
+(`OtpCellCeiling`).** Bot-abuse review batch 2, no ticket (owner: these batches
+run without tickets). The per-number quota and the daily cap (previous section)
+bound one number; a bot rotating through many numbers (SMS pumping) met neither,
+and every code it asked for was an SMS we paid for.
+
+- **Counted in Redis**, one key per clock hour (`otp:cell:<epoch hour>`), TTL two
+  hours set in the same Lua script as the count (the noeviction rule). The script
+  counts only a send it lets through, so refused requests never use the hour up.
+- **Asked only for a code the number's own quota has counted**
+  (`OtpService.issueAndDeliver`, after the issue phase commits): a number
+  hammered past its quota never spends the cell's hour. A refusal puts the
+  number's code and count back exactly as a failed delivery does
+  (`revert`), so it costs the number nothing.
+- **Every code to a phone counts**: the customer OTP, the business-registration
+  and sales-agent invite codes, the gate sign-in code and a reset by phone. An
+  email reset does not (no SMS). The gate's not-on-team count sends nothing and
+  does not count.
+- **Refused** = the quota's own 429, "Too many OTP requests. Try again in N
+  minute(s).", N = the minutes left in the hour. No client change: every caller
+  already handles that answer.
+- **`otp.cell-ceiling.mode`** (`OTP_CELL_CEILING_MODE`): `enforce` (default) or
+  `watch` (send, count `over_ceiling`); anything else fails the start. A
+  ceiling of 0 or less is off (boot WARN). Redis not answering sends anyway
+  (`unavailable`): a Redis outage must not stop every sign-in code.
+- **The trade-off, stated:** an attacker with enough numbers can use the hour
+  up and lock real customers out of codes until it ends. That is deliberate:
+  the cost is bounded, and `OtpCellCeilingRefusing` pages at once. Never answer
+  an attack by switching to `watch` (that pays for every code); block the
+  source at Cloudflare and raise the ceiling only for real traffic.
+- **Metric** `user.otp.cell_ceiling{outcome=allowed|refused|over_ceiling|unavailable|off}`,
+  every outcome registered at 0. Alerts (`abuse-controls` group):
+  `OtpCellCeilingRefusing` (page) and `OtpCellCeilingCrossed` (ticket);
+  runbooks in `prometheus/slo.md`.
+- **The default is a first setting, not a measurement.** Read a week of
+  `allowed` on production and set the host's value in its local cell file.
+- **Deploy:** user-service alone, no migration; then `apply-monitoring.sh` for
+  the alerts. Rollback: the previous image (no ceiling).
+- Pinned by `OtpCellCeilingTest`, `OtpServiceCellCeilingTest`,
+  `OtpCellCeilingRedisIT` (the script on a real Redis) and the ceiling cases in
+  `prometheus/alerts.test.yaml`.
+
 ## The sign-in limiter's keys have a fixed size (user-service, TIC-183)
 
 **`LoginRateLimiter` keys its per-identifier bucket on the SHA-256 of the
