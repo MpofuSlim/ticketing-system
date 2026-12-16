@@ -326,6 +326,64 @@ public class EventLifecycleController {
         return ResponseEntity.ok(ApiResult.ok("Ticket limit saved", lifecycle.setTicketLimit(id, request)));
     }
 
+    @PutMapping("/{id}/zwg-pricing")
+    @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_MANAGER')")
+    @Operation(summary = "Choose whether the event also sells in ZWG",
+            description = """
+                    TIC-180. `zwgPricing`:
+                    - `NONE` (or null, or left out): USD only. Every event starts here.
+                    - `OFFICIAL_RATE`: buyers may also pay in ZWG, at the USD prices converted at InnBucks' official
+                      rate, fixed when the tickets are held and rounded to whole ZiG.
+                    - `OWN_PRICES`: buyers may also pay in ZWG, at the ZWG price set on each ticket type
+                      (`PUT /seat-categories/{id}/zwg-price`). Price tiers, fixed fares, add-ons and fixed promo
+                      discounts follow that ticket type's ratio to its USD price, rounded to whole ZiG. A ticket
+                      type with no ZWG price is sold in USD only.
+
+                    The event shows it as `zwgPricing` (absent: USD only). It may change at any time before the
+                    event ends; a booking already made keeps its currency and price. On a series template it is
+                    copied to the dates made afterwards.
+
+                    Who: the event's organizer, SUPER_ADMIN and PRODUCT_MANAGER.
+                    """)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Saved", content = @Content(examples =
+            @ExampleObject(name = "Own ZWG prices", value = """
+                    {"code":"200 OK","message":"Currencies saved","data":{
+                      "eventId":"0b9a8f3e-7c1d-4e2f-9a3b-5c6d7e8f9a0b","title":"Dynamos v Highlanders",
+                      "startDateTime":"2026-12-20T15:00:00+02:00","endDateTime":"2026-12-20T17:00:00+02:00",
+                      "salesStatus":"ON_SALE","active":true,"zwgPricing":"OWN_PRICES"}}
+                    """))),
+            @ApiResponse(responseCode = "400", description = "Not a known setting", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"400 BAD_REQUEST","message":"Validation failed",
+                     "data":{"zwgPricing":"Use NONE, OFFICIAL_RATE or OWN_PRICES."}}
+                    """))),
+            @ApiResponse(responseCode = "403", description = "Not this event's organizer or InnBucks staff",
+                    content = @Content(examples = @ExampleObject(value = """
+                    {"code":"403 FORBIDDEN","message":"You are not authorized to change the currencies of this event","data":null}
+                    """))),
+            @ApiResponse(responseCode = "404", description = "No such event", content = @Content(examples =
+            @ExampleObject(value = """
+                    {"code":"404 NOT_FOUND","message":"Event not found","data":null}
+                    """))),
+            @ApiResponse(responseCode = "409", description = "Cancelled or ended",
+                    content = @Content(examples = {
+                            @ExampleObject(name = "Cancelled", value = """
+                                    {"code":"409 CONFLICT","message":"This event has been cancelled. It can't be changed.",
+                                     "data":{"errorCode":"EVENT_CANCELLED"}}
+                                    """),
+                            @ExampleObject(name = "Ended", value = """
+                                    {"code":"409 CONFLICT","message":"This event has already ended. Its currencies can't be changed.",
+                                     "data":{"errorCode":"EVENT_ENDED"}}
+                                    """)}))
+    })
+    public ResponseEntity<ApiResult<EventResponseDTO>> setZwgPricing(
+            @Parameter(description = "Event UUID") @PathVariable UUID id,
+            @RequestBody(required = false) com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO request) {
+        log.info("PUT /events/{}/zwg-pricing", id);
+        return ResponseEntity.ok(ApiResult.ok("Currencies saved", lifecycle.setZwgPricing(id, request)));
+    }
+
     @PutMapping("/{id}/queue")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN','PRODUCT_MANAGER')")
     @Operation(summary = "Switch a high-demand event's on-sale queue on or off, or change its rate",

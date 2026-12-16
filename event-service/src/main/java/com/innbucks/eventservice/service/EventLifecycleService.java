@@ -414,6 +414,61 @@ public class EventLifecycleService {
         return eventMapper.toDTO(written.event());
     }
 
+    // ------------------------------------------------------- ZWG pricing (TIC-180)
+
+    static final String ENDED_ZWG_MESSAGE = "This event has already ended. Its currencies can't be changed.";
+    static final String ZWG_PRICING_INVALID = "Use NONE, OFFICIAL_RATE or OWN_PRICES.";
+
+    /**
+     * Sets whether the event also sells in ZWG and how its ZWG prices are set
+     * (TIC-180): the event's organizer, SUPER_ADMIN or PRODUCT_MANAGER. NONE /
+     * null = USD only. It may change at any time before the event ends: a
+     * booking already made keeps the currency and price fixed on it. A series
+     * template's setting is copied to the dates made afterwards. Unchanged =
+     * no write.
+     */
+    public com.innbucks.eventservice.dto.EventResponseDTO setZwgPricing(
+            UUID eventId, com.innbucks.eventservice.dto.lifecycle.ZwgPricingRequestDTO request) {
+        com.innbucks.eventservice.entity.ZwgPricing wanted = parseZwgPricing(
+                request == null ? null : request.getZwgPricing());
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        Written written = inWritePhase(() -> {
+            Event event = lockedEvent(eventId);
+            requireMayChange(event, "change the currencies of");
+            if (event.isCancelled()) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_CANCELLED, CANCELLED_MESSAGE);
+            }
+            if (!now.isBefore(event.getEndDateTime())) {
+                throw new ApiProblemException(HttpStatus.CONFLICT, EVENT_ENDED, ENDED_ZWG_MESSAGE);
+            }
+            com.innbucks.eventservice.entity.ZwgPricing current = event.getZwgPricing();
+            if (current == wanted) {
+                return new Written(event, false);
+            }
+            event.setZwgPricing(wanted);
+            Event saved = eventRepository.save(event);
+            publicEventCatalog.invalidateAll();
+            log.info("Event ZWG pricing changed eventId={} from={} to={} by={}", eventId, current, wanted,
+                    actorName());
+            return new Written(saved, true);
+        });
+        return eventMapper.toDTO(written.event());
+    }
+
+    /** NONE, blank or null = USD only; any letter case; anything else is a 400 on {@code zwgPricing}. */
+    static com.innbucks.eventservice.entity.ZwgPricing parseZwgPricing(String value) {
+        if (value == null || value.isBlank() || "NONE".equalsIgnoreCase(value.trim())) {
+            return null;
+        }
+        try {
+            return com.innbucks.eventservice.entity.ZwgPricing.valueOf(
+                    value.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new com.innbucks.eventservice.exception.FieldErrorsException(
+                    java.util.Map.of("zwgPricing", ZWG_PRICING_INVALID));
+        }
+    }
+
     // ------------------------------------------------------- on-sale queue (TIC-52)
 
     /**

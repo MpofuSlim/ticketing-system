@@ -6881,6 +6881,41 @@ then promo code.
   `GatewayRouteTableTest`, `TicketFaresTest`, `BookingFaresPostgresIT` and the
   fares CSV case in `OrganizerReportServiceTest` (booking-service).
 
+## Selling tickets in ZWG (seat-service V14, event-service V36, TIC-180)
+
+**An event sells in USD only, or also in ZWG: at InnBucks' official rate, or
+at the organizer's own ZWG price per ticket type.** Owner decisions
+(2026-12-16): Zimbabwean organizers price ZWG apart from the official rate
+("USD 10 or ZiG 300"); no ZWG-only events in v1; own prices are one ZWG price
+per ticket type, and everything else follows that ticket type's ratio, rounded
+to whole ZiG; commission on ZWG sales is billed in ZWG; one official rate,
+InnRewards' platform rate (InnRewards PR #305,
+`GET /loyalty/internal/exchange-rates/{currency}`), never a tenant override.
+
+- **The event's setting** (`events.zwg_pricing`, V36): null = USD only (every
+  existing event), `OFFICIAL_RATE` or `OWN_PRICES`.
+  `PUT /events/{id}/zwg-pricing` (`EventLifecycleService.setZwgPricing`), the
+  organizer, SUPER_ADMIN or PRODUCT_MANAGER, any time before the event ends
+  (409 cancelled or ended). A booking already made keeps its currency and
+  price. Shown as `zwgPricing` (NON_NULL, so a USD-only event's JSON is
+  unchanged), carried by the page cache (`EventSnapshot`) and the sales window
+  booking-service reads live; a series template's setting is copied to dates
+  made afterwards.
+- **A ticket type's own ZWG price** (`seat_categories.zwg_price`, V14, > 0, at
+  most 2 decimals): optional on create, else
+  `PUT /seat-categories/{id}/zwg-price` (`null` removes it). Not on
+  `PUT /seat-categories/{id}`, so an older console never removes it on a
+  rename. Every change is on the price record as `ZWG_PRICE_CHANGED`
+  (`old_price` / `new_price` hold ZWG amounts for that type). Shown as
+  `zwgPrice` on the listing and booking-service's capacity read; copied onto
+  series dates. The USD `price` never moves with it.
+- **Charging in ZWG** is booking-service's (next section). **Not yet built:**
+  per-currency reports, cash-up, agents' totals and invoices.
+- **Deploy:** seat-service and event-service, either order. Both migrations
+  are one nullable column and a CHECK; rollback is clean.
+- Pinned by `ZwgPricePostgresIT`, `ZwgPriceRulesTest` (seat-service) and the
+  `zwgPricing_*` cases in `EventLifecycleServiceTest`.
+
 ## Selling tickets in ZWG: booking-service (booking-service V50, TIC-180)
 
 **A buyer pays for an event that sells in ZWG in ZWG (`currency` on

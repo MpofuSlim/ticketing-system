@@ -71,6 +71,10 @@ public class SalesWindowDTO {
             + "by phone and, when given, email. Null: no limit.")
     private Integer maxTicketsPerPhone;
 
+    @Schema(nullable = true, description = "How the event's ZWG prices are set (V36, TIC-180): OFFICIAL_RATE or "
+            + "OWN_PRICES. Null: USD only.")
+    private String zwgPricing;
+
     @Schema(nullable = true, description = "The on-sale queue's admission rate a minute (V35, TIC-52); a "
             + "booking needs an admission pass when set. Null: no queue.")
     private Integer queueAdmitPerMinute;

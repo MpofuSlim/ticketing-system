@@ -179,6 +179,14 @@ public class EventResponseDTO {
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Integer maxTicketsPerPhone;
 
+    @Schema(example = "OWN_PRICES", nullable = true,
+            description = "Whether the event also sells in ZWG (TIC-180): OFFICIAL_RATE (the USD prices at "
+                    + "InnBucks' official rate, fixed when the tickets are held) or OWN_PRICES (the organizer's own "
+                    + "ZWG price per ticket type, `zwgPrice` on the seat category). Absent: USD only.",
+            allowableValues = {"OFFICIAL_RATE", "OWN_PRICES"})
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String zwgPricing;
+
     @Schema(nullable = true, description = "The event's on-sale queue (TIC-52): join it at POST "
             + "/bookings/queue/{eventId} before booking. Absent when the event has no queue.")
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)

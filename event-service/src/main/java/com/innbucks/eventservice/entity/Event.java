@@ -251,6 +251,15 @@ public class Event {
     private Integer maxTicketsPerPhone;
 
     /**
+     * Whether the event also sells in ZWG, and how its ZWG prices are set (V36,
+     * TIC-180); null = USD only. Set by the organizer or InnBucks staff;
+     * booking-service reads it live on every sale.
+     */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "zwg_pricing", length = 20)
+    private ZwgPricing zwgPricing;
+
+    /**
      * The event's on-sale queue (V35, TIC-52): how many buyers booking-service
      * lets through a minute; null = no queue. The queue opens when ticket
      * sales open ({@link #salesStartAt}). Set by InnBucks staff.
