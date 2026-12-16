@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -31,6 +32,12 @@ public class AgentHandoverRequestDTO {
             description = "When the cash changed hands, as the organiser's local time (no zone), or an exact "
                     + "instant with Z or an offset. Leave it out for now. Not in the future.")
     private String receivedAt;
+
+    @Schema(nullable = true, example = "USD", allowableValues = {"USD", "ZWG"},
+            description = "Optional. The currency of the cash received (TIC-180): USD (the default) or ZWG, any "
+                    + "case. A handover only reduces the cash owed in its own currency.")
+    @Pattern(regexp = "(?i)\\s*(USD|ZWG)\\s*", message = "Must be USD or ZWG.")
+    private String currency;
 
     @Schema(nullable = true, example = "Friday cash", description = "Optional, at most 500 characters.")
     @Size(max = 500, message = "The note can be at most 500 characters.")

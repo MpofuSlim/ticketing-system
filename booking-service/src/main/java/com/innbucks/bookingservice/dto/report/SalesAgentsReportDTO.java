@@ -11,6 +11,11 @@ import java.util.UUID;
  * {@code GET /event-organizer/reports/sales-agents}): per agent, what they
  * sold, voided and sold online in the window, the commission the organizer
  * owes them, the cash they handed over and the cash they still hold.
+ *
+ * <p><b>Per currency (TIC-180).</b> Every figure on an agent's row and in the
+ * totals is the cell currency's (USD); {@code currencies} carries the same
+ * figures once per currency the agent sold or handed over in, the cell's
+ * first. Cash owed is owed in its own currency: USD and ZWG are never added.
  */
 @Schema(name = "SalesAgentsReport", description = "Sales agents' sales, commission and cash")
 public record SalesAgentsReportDTO(
@@ -37,7 +42,12 @@ public record SalesAgentsReportDTO(
             BigDecimal handedOver,
             @Schema(description = "cashTaken - cashVoided - handedOver: cash the agent still holds",
                     example = "250.00")
-            BigDecimal cashOwed) {
+            BigDecimal cashOwed,
+            @Schema(description = "The currency of every figure above: the cell's (USD)", example = "USD")
+            String currency,
+            @Schema(description = "The same figures once per currency the agent sold or handed over in, the "
+                    + "cell's (USD) first (TIC-180)")
+            List<CurrencyFigures> currencies) {
     }
 
     @Schema(name = "SalesAgentsTotals")
@@ -49,6 +59,21 @@ public record SalesAgentsReportDTO(
             @Schema(example = "52.50") BigDecimal commissionOwed,
             @Schema(example = "500.00") BigDecimal handedOver,
             @Schema(example = "250.00") BigDecimal cashOwed,
-            @Schema(example = "USD") String currency) {
+            @Schema(description = "The currency of every figure above: the cell's (USD)", example = "USD")
+            String currency,
+            @Schema(description = "The totals once per currency with activity, the cell's (USD) first (TIC-180)")
+            List<CurrencyFigures> currencies) {
+    }
+
+    @Schema(name = "SalesAgentsCurrencyFigures", description = "An agent's (or the total's) figures in one currency")
+    public record CurrencyFigures(
+            @Schema(example = "ZWG") String currency,
+            @Schema(example = "2") int ticketsSold,
+            @Schema(example = "6080.00") BigDecimal cashTaken,
+            @Schema(example = "0.00") BigDecimal cashVoided,
+            @Schema(example = "0.00") BigDecimal onlineSales,
+            @Schema(example = "304.00") BigDecimal commissionOwed,
+            @Schema(example = "3000.00") BigDecimal handedOver,
+            @Schema(example = "3080.00") BigDecimal cashOwed) {
     }
 }

@@ -6,6 +6,7 @@ import com.innbucks.bookingservice.entity.EventInvoiceLineItem;
 import com.innbucks.bookingservice.entity.OrganizerBillingConfig;
 import com.innbucks.bookingservice.repository.EventInvoiceRepository;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +34,13 @@ import java.util.UUID;
  * via the cheap exists-check; the unique{@code (organizer, period)} constraint
  * is the backstop for a concurrent racer (surfaces as
  * {@code DataIntegrityViolationException}, handled by the caller).
+ *
+ * <p><b>One invoice per currency (TIC-180).</b> Commission on ZWG sales is
+ * billed in ZWG (owner decision, 2026-12-16), so an invoice bills the sales of
+ * ONE currency and carries it in {@code currency}; the unique key is
+ * {@code (organizer, period, currency)} (V51). The organizer's billing-config
+ * {@code currency} no longer labels invoices: it was a label on USD amounts.
+ * USD invoices compute exactly as before.
  */
 @Service
 @Slf4j
@@ -42,6 +50,10 @@ public class InvoiceGenerator {
     private final BillingConfigService billingConfig;
     private final InvoiceProperties properties;
 
+    /** The cell's currency: the lines of bookings made before V50 (no currency of their own) are in it. */
+    @Value("${innbucks.currency:USD}")
+    private String cellCurrency = "USD";
+
     public InvoiceGenerator(EventInvoiceRepository invoices,
                             BillingConfigService billingConfig,
                             InvoiceProperties properties) {
@@ -50,11 +62,33 @@ public class InvoiceGenerator {
         this.properties = properties;
     }
 
+    /** An invoice in the cell's currency (kept for callers built before invoices had one per currency). */
     @Transactional
     public Optional<EventInvoice> generate(UUID organizerUuid, LocalDate periodStart, LocalDate periodEnd,
                                            List<EventRevenueLine> lines) {
-        if (invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEnd(organizerUuid, periodStart, periodEnd)) {
-            log.debug("Invoice already exists organizer={} {}..{} — skipping", organizerUuid, periodStart, periodEnd);
+        return generate(organizerUuid, periodStart, periodEnd, ReportCurrencies.cell(cellCurrency), lines);
+    }
+
+    /**
+     * The organizer's invoice for one period and ONE currency. Every line must
+     * be in {@code currency} (a line with none is the cell's); a line in
+     * another currency is refused rather than added to this one.
+     */
+    @Transactional
+    public Optional<EventInvoice> generate(UUID organizerUuid, LocalDate periodStart, LocalDate periodEnd,
+                                           String currency, List<EventRevenueLine> lines) {
+        String cell = ReportCurrencies.cell(cellCurrency);
+        String invoiceCurrency = ReportCurrencies.normalize(currency, cell);
+        for (EventRevenueLine line : lines) {
+            if (!ReportCurrencies.normalize(line.currency(), cell).equals(invoiceCurrency)) {
+                throw new IllegalArgumentException("A " + line.currency() + " line on a " + invoiceCurrency
+                        + " invoice: currencies are never added together");
+            }
+        }
+        if (invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEndAndCurrency(organizerUuid, periodStart,
+                periodEnd, invoiceCurrency)) {
+            log.debug("Invoice already exists organizer={} {}..{} {} — skipping", organizerUuid, periodStart,
+                    periodEnd, invoiceCurrency);
             return Optional.empty();
         }
 
@@ -88,7 +122,8 @@ public class InvoiceGenerator {
 
         // Nothing billable (no revenue, or a 0% rate) — don't issue a $0 invoice.
         if (totalCommission.signum() <= 0) {
-            log.debug("No billable commission organizer={} {}..{} — skipping", organizerUuid, periodStart, periodEnd);
+            log.debug("No billable commission organizer={} {}..{} {} — skipping", organizerUuid, periodStart,
+                    periodEnd, invoiceCurrency);
             return Optional.empty();
         }
 
@@ -102,7 +137,7 @@ public class InvoiceGenerator {
                 .periodStart(periodStart)
                 .periodEnd(periodEnd)
                 .status(EventInvoice.InvoiceStatus.ISSUED)
-                .currency(terms.getCurrency())
+                .currency(invoiceCurrency)
                 .confirmedBookings(totalBookings)
                 .ticketsSold(totalTickets)
                 .grossSales(InvoiceCalculations.scale2(totalGross))
@@ -130,7 +165,15 @@ public class InvoiceGenerator {
         return String.format("INV-%d-%06d", periodEnd.getYear(), seq);
     }
 
-    /** One (organizer, event) confirmed-revenue line feeding invoice generation. */
-    public record EventRevenueLine(UUID eventId, long confirmedBookings, long ticketsSold, BigDecimal grossSales) {
+    /**
+     * One (organizer, event, currency) confirmed-revenue line feeding invoice
+     * generation. {@code currency} null = the cell's.
+     */
+    public record EventRevenueLine(UUID eventId, long confirmedBookings, long ticketsSold, BigDecimal grossSales,
+                                   String currency) {
+        /** A line in the cell's currency (kept for callers built before lines had one). */
+        public EventRevenueLine(UUID eventId, long confirmedBookings, long ticketsSold, BigDecimal grossSales) {
+            this(eventId, confirmedBookings, ticketsSold, grossSales, null);
+        }
     }
 }

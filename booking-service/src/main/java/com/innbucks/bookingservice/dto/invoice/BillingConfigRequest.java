@@ -23,7 +23,9 @@ public record BillingConfigRequest(
                 example = "MONTHLY", nullable = true)
         BillingCycle billingCycle,
 
-        @Schema(description = "ISO currency for this organizer's invoices. Defaults to the cell currency.",
+        @Schema(description = "Kept for older clients; no longer used. Since TIC-180 an invoice is in the "
+                + "currency of the sales it bills: one invoice per currency the organizer sold in (USD, ZWG). "
+                + "Defaults to the cell currency.",
                 example = "USD", nullable = true)
         String currency
 ) {

@@ -16,9 +16,11 @@ import java.util.UUID;
 
 public interface EventInvoiceRepository extends JpaRepository<EventInvoice, UUID> {
 
-    boolean existsByOrganizerUuidAndPeriodStartAndPeriodEnd(UUID organizerUuid,
-                                                            LocalDate periodStart,
-                                                            LocalDate periodEnd);
+    /** The idempotency check: one invoice per organizer, period and currency (V51, TIC-180). */
+    boolean existsByOrganizerUuidAndPeriodStartAndPeriodEndAndCurrency(UUID organizerUuid,
+                                                                       LocalDate periodStart,
+                                                                       LocalDate periodEnd,
+                                                                       String currency);
 
     /**
      * The last day already on one of this organizer's invoices among those that
@@ -30,16 +32,21 @@ public interface EventInvoiceRepository extends JpaRepository<EventInvoice, UUID
      * covering the same days. A CANCELLED invoice counts as covering its days,
      * as it does for the unique key, so the scheduler never re-issues what an
      * admin cancelled.
+     *
+     * <p>Per currency (TIC-180): an organizer's ZWG sales are billed on ZWG
+     * invoices, so only invoices in {@code currency} cover its days.
      */
     @Query("""
         SELECT MAX(i.periodEnd) FROM EventInvoice i
         WHERE i.organizerUuid = :organizerUuid
+          AND i.currency = :currency
           AND i.periodStart <= :periodEnd
           AND i.periodEnd >= :periodStart
     """)
     Optional<LocalDate> findLatestOverlappingPeriodEnd(@Param("organizerUuid") UUID organizerUuid,
                                                        @Param("periodStart") LocalDate periodStart,
-                                                       @Param("periodEnd") LocalDate periodEnd);
+                                                       @Param("periodEnd") LocalDate periodEnd,
+                                                       @Param("currency") String currency);
 
     /** Scoped fetch for the organizer-facing GET — an organizer can only read their own. */
     Optional<EventInvoice> findByIdAndOrganizerUuid(UUID id, UUID organizerUuid);
@@ -80,11 +87,12 @@ public interface EventInvoiceRepository extends JpaRepository<EventInvoice, UUID
     List<EventInvoice> findIssuedDueSoonUnnotified(@Param("now") LocalDateTime now,
                                                    @Param("until") LocalDateTime until);
 
-    /** Count + total-billed per status for the admin dashboard summary. */
+    /** Count + total-billed per status AND currency (TIC-180) for the admin dashboard summary. */
     @Query("""
-        SELECT i.status AS status, COUNT(i) AS count, COALESCE(SUM(i.totalAmount), 0) AS total
+        SELECT i.status AS status, i.currency AS currency, COUNT(i) AS count,
+               COALESCE(SUM(i.totalAmount), 0) AS total
         FROM EventInvoice i
-        GROUP BY i.status
+        GROUP BY i.status, i.currency
     """)
     List<InvoiceStatusAggregate> summariseByStatus();
 

@@ -15,4 +15,11 @@ public interface OrganizerEventRevenueRow {
     long getConfirmedBookings();
 
     BigDecimal getGrossSales();
+
+    /**
+     * The bookings' currency (TIC-180): a ZWG booking's total is in ZWG and is
+     * never summed with a USD one. NULL for bookings made before V50, which are
+     * the cell's: the caller folds them into the cell currency.
+     */
+    String getCurrency();
 }

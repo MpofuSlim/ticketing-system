@@ -63,6 +63,13 @@ import java.util.UUID;
  * organizer reports (last 30 days by default) this one reconciles cash, and
  * cash taken 31 days ago and never handed over must not drop out of "owed".
  * Days are UTC days, like every organizer report.
+ *
+ * <p><b>Each currency apart (TIC-180).</b> A sale's amount and commission are
+ * in the booking's currency, a handover's in its own. Every figure is kept per
+ * currency: the totals' (and an agent row's) own fields are the cell
+ * currency's (USD), and {@code currencies} lists every currency with activity,
+ * the cell's first. Cash owed is owed in its own currency; ZWG is never added
+ * to USD, and a ZWG handover never reduces USD owed.
  */
 @Slf4j
 @Service
@@ -99,7 +106,7 @@ public class SalesAgentReportService {
         this.reports = reports;
         this.handovers = handovers;
         this.marketTimeZone = marketTimeZone;
-        this.currency = currency == null || currency.isBlank() ? "USD" : currency.strip();
+        this.currency = ReportCurrencies.cell(currency);
     }
 
     // ---- the agent's own sales ------------------------------------------------
@@ -115,10 +122,10 @@ public class SalesAgentReportService {
                 ? List.of()
                 : handovers.findLiveForAgents(agentIds, eventId, w.start(), w.end());
 
-        Figures f = new Figures();
+        Map<String, Figures> byCurrency = new java.util.TreeMap<>(ReportCurrencies.order(currency));
         List<AgentSalesReportDTO.Entry> entries = new ArrayList<>(sales.size());
         for (Booking b : sales) {
-            f.add(b, w);
+            figures(byCurrency, ReportCurrencies.of(b, currency)).add(b, w);
             // The booking id only while an online sale awaits payment
             // (POST /payments takes it): an id opens the tickets' page while
             // the cell's id links are open, and the agent is not the buyer.
@@ -128,19 +135,27 @@ public class SalesAgentReportService {
                     scale2(b.getTotalAmount()), PaymentMethods.code(b.getPaymentRail()),
                     PaymentMethods.label(b.getPaymentRail()), status(b), b.getAgentCommissionPercent(),
                     b.getStatus() == Booking.BookingStatus.CONFIRMED ? b.getAgentCommissionAmount() : null,
-                    b.currencyOr(currency)));
+                    ReportCurrencies.of(b, currency)));
         }
         entries.sort(Comparator.comparing(AgentSalesReportDTO.Entry::createdAt,
                 Comparator.nullsLast(Comparator.reverseOrder())));
         List<AgentHandoverDTO> handoverRows = new ArrayList<>(received.size());
         for (AgentCashHandover h : received) {
+            Figures f = figures(byCurrency, ReportCurrencies.normalize(h.getCurrency(), currency));
             f.handedOver = f.handedOver.add(h.getAmount());
             // The agent's view: who recorded it is the organizer's business.
             handoverRows.add(toDto(h, false));
         }
+        List<AgentSalesReportDTO.CurrencyTotals> currencies = new ArrayList<>(byCurrency.size());
+        byCurrency.forEach((cur, f) -> currencies.add(new AgentSalesReportDTO.CurrencyTotals(cur, f.tickets,
+                scale2(f.cashTaken), scale2(f.cashVoided), scale2(f.online), scale2(f.commission),
+                scale2(f.handedOver), scale2(f.owed()))));
+        // The totals' own fields are the cell currency's alone.
+        Figures f = byCurrency.getOrDefault(currency, new Figures());
         return new AgentSalesReportDTO(from, to, eventId, entries,
                 new AgentSalesReportDTO.Totals(f.tickets, scale2(f.cashTaken), scale2(f.cashVoided),
-                        scale2(f.online), scale2(f.commission), scale2(f.handedOver), scale2(f.owed()), currency),
+                        scale2(f.online), scale2(f.commission), scale2(f.handedOver), scale2(f.owed()), currency,
+                        currencies),
                 handoverRows);
     }
 
@@ -151,17 +166,20 @@ public class SalesAgentReportService {
     public SalesAgentsReportDTO salesAgents(@Nullable UUID organizerUuid, @Nullable UUID eventId,
                                             @Nullable LocalDate from, @Nullable LocalDate to) {
         Window w = window(from, to);
-        Map<UUID, Figures> byAgent = new LinkedHashMap<>();
+        // Per agent, per currency: ZWG is never added to USD.
+        Map<UUID, Map<String, Figures>> byAgent = new LinkedHashMap<>();
         Map<UUID, String> names = new HashMap<>();
         // Oldest first, so the last name seen for an agent is the latest.
         for (Booking b : reports.findAgentSalesWithItems(organizerUuid, null, eventId, w.start(), w.end())) {
-            byAgent.computeIfAbsent(b.getSoldByAgentId(), k -> new Figures()).add(b, w);
+            figures(byAgent.computeIfAbsent(b.getSoldByAgentId(), k -> newCurrencyMap()),
+                    ReportCurrencies.of(b, currency)).add(b, w);
             if (b.getSoldByName() != null) {
                 names.put(b.getSoldByAgentId(), b.getSoldByName());
             }
         }
         for (AgentCashHandover h : handovers.findLive(organizerUuid, eventId, w.start(), w.end())) {
-            Figures f = byAgent.computeIfAbsent(h.getAgentId(), k -> new Figures());
+            Figures f = figures(byAgent.computeIfAbsent(h.getAgentId(), k -> newCurrencyMap()),
+                    ReportCurrencies.normalize(h.getCurrency(), currency));
             f.handedOver = f.handedOver.add(h.getAmount());
         }
         List<UUID> unnamed = byAgent.keySet().stream().filter(id -> !names.containsKey(id)).toList();
@@ -174,20 +192,21 @@ public class SalesAgentReportService {
         }
 
         List<SalesAgentsReportDTO.Agent> rows = new ArrayList<>(byAgent.size());
-        Figures total = new Figures();
-        for (Map.Entry<UUID, Figures> e : byAgent.entrySet()) {
-            Figures f = e.getValue();
+        Map<String, Figures> total = newCurrencyMap();
+        for (Map.Entry<UUID, Map<String, Figures>> e : byAgent.entrySet()) {
+            Figures f = e.getValue().getOrDefault(currency, new Figures());
             rows.add(new SalesAgentsReportDTO.Agent(e.getKey(),
                     names.getOrDefault(e.getKey(), BoxOfficeSeller.UNNAMED_AGENT), f.tickets,
                     scale2(f.cashTaken), scale2(f.cashVoided), scale2(f.online), scale2(f.commission),
-                    scale2(f.handedOver), scale2(f.owed())));
-            total.merge(f);
+                    scale2(f.handedOver), scale2(f.owed()), currency, currencyFigures(e.getValue())));
+            e.getValue().forEach((cur, figures) -> figures(total, cur).merge(figures));
         }
         rows.sort(Comparator.comparing(SalesAgentsReportDTO.Agent::displayName, String.CASE_INSENSITIVE_ORDER)
                 .thenComparing(SalesAgentsReportDTO.Agent::agentId));
-        return new SalesAgentsReportDTO(rows, new SalesAgentsReportDTO.Totals(total.tickets,
-                scale2(total.cashTaken), scale2(total.cashVoided), scale2(total.online), scale2(total.commission),
-                scale2(total.handedOver), scale2(total.owed()), currency));
+        Figures cell = total.getOrDefault(currency, new Figures());
+        return new SalesAgentsReportDTO(rows, new SalesAgentsReportDTO.Totals(cell.tickets,
+                scale2(cell.cashTaken), scale2(cell.cashVoided), scale2(cell.online), scale2(cell.commission),
+                scale2(cell.handedOver), scale2(cell.owed()), currency, currencyFigures(total)));
     }
 
     // ---- handovers ------------------------------------------------------------
@@ -215,7 +234,7 @@ public class SalesAgentReportService {
                 .agentId(agentId)
                 .eventId(request.getEventId())
                 .amount(request.getAmount().setScale(2, RoundingMode.HALF_UP))
-                .currency(currency)
+                .currency(ReportCurrencies.normalize(request.getCurrency(), currency))
                 .receivedAt(receivedAt)
                 .recordedByUserUuid(byUserUuid)
                 .recordedBy(clip(byName, 254))
@@ -254,6 +273,22 @@ public class SalesAgentReportService {
     }
 
     // ---- helpers ----------------------------------------------------------------
+
+    private Map<String, Figures> newCurrencyMap() {
+        return new java.util.TreeMap<>(ReportCurrencies.order(currency));
+    }
+
+    private static Figures figures(Map<String, Figures> byCurrency, String cur) {
+        return byCurrency.computeIfAbsent(cur, k -> new Figures());
+    }
+
+    private static List<SalesAgentsReportDTO.CurrencyFigures> currencyFigures(Map<String, Figures> byCurrency) {
+        List<SalesAgentsReportDTO.CurrencyFigures> out = new ArrayList<>(byCurrency.size());
+        byCurrency.forEach((cur, f) -> out.add(new SalesAgentsReportDTO.CurrencyFigures(cur, f.tickets,
+                scale2(f.cashTaken), scale2(f.cashVoided), scale2(f.online), scale2(f.commission),
+                scale2(f.handedOver), scale2(f.owed()))));
+        return out;
+    }
 
     /** The figures of one agent (or of a total), accumulated from sales and handovers. */
     private static final class Figures {

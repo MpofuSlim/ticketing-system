@@ -75,7 +75,7 @@ class PriceTierReminderPostgresIT extends BookingStockPostgresTestBase {
         reminders.remind();
         reminders.remind();
 
-        verify(whatsApp, times(1)).sendCustomNotification(eq(PHONE), contains("Early bird tickets for VIP (100.00)"));
+        verify(whatsApp, times(1)).sendCustomNotification(eq(PHONE), contains("Early bird tickets for VIP ($100.00)"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM price_tier_reminders_sent s "
                 + "JOIN event_reminder_subscriptions e ON e.id = s.subscription_id WHERE e.event_id = ?",
                 Long.class, eventId)).isEqualTo(1);

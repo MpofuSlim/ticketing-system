@@ -11,4 +11,7 @@ public interface InvoiceStatusAggregate {
     long getCount();
 
     BigDecimal getTotal();
+
+    /** The invoices' currency (TIC-180): totals in different currencies are never added together. */
+    String getCurrency();
 }

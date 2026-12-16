@@ -73,7 +73,7 @@ class InvoiceSchedulerTest {
         // Both organizers have an event that ended in every period asked about.
         when(invoiceService.aggregateLinesForEndedEvents(isNull(), any(), any()))
                 .thenAnswer(inv -> Optional.of(linesOfBoth()));
-        when(invoiceService.generateScheduled(any(), any(), any())).thenReturn(Optional.of(new EventInvoice()));
+        when(invoiceService.generateScheduled(any(), any(), any())).thenReturn(List.of(new EventInvoice()));
     }
 
     @Test
@@ -169,7 +169,7 @@ class InvoiceSchedulerTest {
         when(invoiceService.generateScheduled(eq(monthlyOrganizer), any(), any())).thenAnswer(inv -> {
             firstTried.putIfAbsent(inv.getArgument(1), today);
             monthsPerRun.merge(today, 1, Integer::sum);
-            return Optional.of(new EventInvoice());
+            return List.of(new EventInvoice());
         });
 
         for (LocalDate day = LocalDate.of(2026, 6, 1); !day.isAfter(LocalDate.of(2026, 9, 30)); day = day.plusDays(1)) {
@@ -231,7 +231,7 @@ class InvoiceSchedulerTest {
         Map<BillingPeriod, LocalDate> firstTried = new LinkedHashMap<>();
         when(invoiceService.generateScheduled(eq(organizer), any(), any())).thenAnswer(inv -> {
             firstTried.putIfAbsent(inv.getArgument(1), today);
-            return Optional.of(new EventInvoice());
+            return List.of(new EventInvoice());
         });
         return firstTried;
     }

@@ -53,7 +53,8 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Tag(name = "Invoices",
         description = "Platform→organizer commission invoices. Generated per billing cycle from CONFIRMED "
-                + "ticket revenue; commission + VAT are snapshotted on each invoice.")
+                + "ticket revenue; commission + VAT are snapshotted on each invoice. One invoice per currency "
+                + "(TIC-180): commission on ZWG sales is billed on a ZWG invoice, never added to USD.")
 @SecurityRequirement(name = "bearerAuth")
 public class InvoiceController {
 
@@ -129,7 +130,8 @@ public class InvoiceController {
     @PreAuthorize("hasRole('SUPER_ADMIN')")
     @Operation(summary = "Invoice dashboard summary",
             description = "Platform-wide counts and amounts by status, plus outstanding (ISSUED + OVERDUE) "
-                    + "and settled (PAID) money. SUPER_ADMIN only.")
+                    + "and settled (PAID) money. SUPER_ADMIN only. The top-level figures are USD invoices; "
+                    + "`currencies` lists each currency's figures apart (TIC-180).")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
                     description = "Summary computed",
@@ -141,7 +143,15 @@ public class InvoiceController {
                                       "data": {
                                         "totalInvoices": 210, "totalBilled": 82540.00,
                                         "issuedCount": 12, "overdueCount": 3, "paidCount": 190, "cancelledCount": 5,
-                                        "outstandingAmount": 9320.00, "paidAmount": 72100.00, "currency": "USD"
+                                        "outstandingAmount": 9320.00, "paidAmount": 72100.00, "currency": "USD",
+                                        "currencies": [
+                                          { "currency": "USD", "totalInvoices": 210, "totalBilled": 82540.00,
+                                            "issuedCount": 12, "overdueCount": 3, "paidCount": 190, "cancelledCount": 5,
+                                            "outstandingAmount": 9320.00, "paidAmount": 72100.00 },
+                                          { "currency": "ZWG", "totalInvoices": 4, "totalBilled": 18240.00,
+                                            "issuedCount": 1, "overdueCount": 0, "paidCount": 3, "cancelledCount": 0,
+                                            "outstandingAmount": 4560.00, "paidAmount": 13680.00 }
+                                        ]
                                       }
                                     }
                                     """))),
@@ -204,8 +214,9 @@ public class InvoiceController {
     @Operation(summary = "Generate invoices for a period",
             description = "Manually generate commission invoices for an explicit [periodStart, periodEnd] window "
                     + "(inclusive days). Omit `organizerUuid` to bill every organizer with revenue in the window, "
-                    + "or set it to bill one. Idempotent — an organizer already invoiced for the exact period is "
-                    + "skipped, as is any organizer whose billable commission is zero. SUPER_ADMIN only.")
+                    + "or set it to bill one. One invoice per currency the organizer sold in (TIC-180): USD and ZWG "
+                    + "sales are billed apart. Idempotent — an organizer already invoiced for the exact period in "
+                    + "that currency is skipped, as is any whose billable commission is zero. SUPER_ADMIN only.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "201",
                     description = "Generation ran; body lists the invoices actually created (may be empty)",
@@ -213,12 +224,16 @@ public class InvoiceController {
                             examples = @ExampleObject(value = """
                                     {
                                       "code": "201 CREATED",
-                                      "message": "Generated 1 invoice(s)",
+                                      "message": "Generated 2 invoice(s)",
                                       "data": [
                                         { "id": "b4c0d2e3-9f1a-4c5d-8e6f-1a2b3c4d5e6f", "invoiceNumber": "INV-2026-000042",
                                           "organizerUuid": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
                                           "periodStart": "2026-05-01", "periodEnd": "2026-05-31",
-                                          "status": "ISSUED", "currency": "USD", "totalAmount": 3933.00 }
+                                          "status": "ISSUED", "currency": "USD", "totalAmount": 3933.00 },
+                                        { "id": "c5d1e3f4-0a2b-4d6e-9f70-2b3c4d5e6f70", "invoiceNumber": "INV-2026-000043",
+                                          "organizerUuid": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+                                          "periodStart": "2026-05-01", "periodEnd": "2026-05-31",
+                                          "status": "ISSUED", "currency": "ZWG", "totalAmount": 4560.00 }
                                       ]
                                     }
                                     """))),

@@ -168,7 +168,11 @@ public class BoxOfficeController {
                     "commissionPercent": 5.00, "commission": null, "currency": "USD" }
                 ],
                 "totals": { "ticketsSold": 3, "cashTaken": 450.00, "cashVoided": 150.00, "onlineSales": 150.00,
-                            "commissionEarned": 22.50, "handedOver": 200.00, "cashOwed": 100.00, "currency": "USD" },
+                            "commissionEarned": 22.50, "handedOver": 200.00, "cashOwed": 100.00, "currency": "USD",
+                            "currencies": [
+                              { "currency": "USD", "ticketsSold": 3, "cashTaken": 450.00, "cashVoided": 150.00,
+                                "onlineSales": 150.00, "commissionEarned": 22.50, "handedOver": 200.00, "cashOwed": 100.00 }
+                            ] },
                 "handovers": [
                   { "id": "6d0f3c2b-8a41-4e7d-9b1c-2f5a7e9d0c11", "agentId": "4b1e2c3d-5f60-4a7b-8c9d-0e1f2a3b4c5d",
                     "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "amount": 200.00, "currency": "USD",
@@ -373,7 +377,9 @@ public class BoxOfficeController {
                     + "- cash voided - handed over. Optional `eventId`; `from`/`to` (ISO dates, UTC days) narrow "
                     + "the window, and with neither the report covers every sale, so `cashOwed` is everything "
                     + "still to hand over. A handover recorded against an event counts only when that event is "
-                    + "the filter or there is none.")
+                    + "the filter or there is none. Each sale's `currency` is USD or ZWG; the totals' own figures "
+                    + "are USD, and `currencies` lists each currency's totals apart (TIC-180): cash owed is owed "
+                    + "in its own currency.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Your sales",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(

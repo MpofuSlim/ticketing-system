@@ -352,4 +352,107 @@ class SalesAgentReportServiceTest {
         assertThat(SalesAgentReportService.cleanNote("a b\tc")).isEqualTo("a b c");
         assertThat(SalesAgentReportService.cleanNote("x".repeat(600))).hasSize(500);
     }
+
+    // ---- TIC-180: each currency apart --------------------------------------------
+
+    private static Booking inZwg(Booking b) {
+        b.setCurrency("ZWG");
+        return b;
+    }
+
+    private static AgentCashHandover handoverIn(UUID agent, String amount, String currency) {
+        AgentCashHandover h = handover(agent, amount, null);
+        h.setCurrency(currency);
+        return h;
+    }
+
+    @Test
+    void salesAgents_keepsUsdAndZwgApart_cashOwedIsOwedInItsOwnCurrency() {
+        Booking usdCash = sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "450.00", "22.50",
+                DAY.atTime(9, 0), 3);
+        Booking zwgCash = inZwg(sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "6080.00",
+                "304.00", DAY.atTime(10, 0), 2));
+        when(reports.findAgentSalesWithItems(eq(ORG), isNull(), isNull(), any(), any()))
+                .thenReturn(List.of(usdCash, zwgCash));
+        when(handovers.findLive(eq(ORG), isNull(), any(), any())).thenReturn(List.of(
+                handoverIn(TENDAI, "200.00", "USD"), handoverIn(TENDAI, "3000.00", "ZWG")));
+
+        SalesAgentsReportDTO report = service().salesAgents(ORG, null, null, null);
+
+        SalesAgentsReportDTO.Agent tendai = report.agents().get(0);
+        // The row's own figures are USD alone: the ZWG handover does not reduce USD owed.
+        assertThat(tendai.currency()).isEqualTo("USD");
+        assertThat(tendai.ticketsSold()).isEqualTo(3);
+        assertThat(tendai.cashTaken()).isEqualByComparingTo("450.00");
+        assertThat(tendai.commissionOwed()).isEqualByComparingTo("22.50");
+        assertThat(tendai.handedOver()).isEqualByComparingTo("200.00");
+        assertThat(tendai.cashOwed()).isEqualByComparingTo("250.00");
+        assertThat(tendai.currencies()).extracting(SalesAgentsReportDTO.CurrencyFigures::currency)
+                .containsExactly("USD", "ZWG");
+        SalesAgentsReportDTO.CurrencyFigures zwg = tendai.currencies().get(1);
+        assertThat(zwg.cashTaken()).isEqualByComparingTo("6080.00");
+        assertThat(zwg.commissionOwed()).isEqualByComparingTo("304.00");
+        assertThat(zwg.handedOver()).isEqualByComparingTo("3000.00");
+        assertThat(zwg.cashOwed()).isEqualByComparingTo("3080.00");
+        // Totals: USD alone at the top, each currency in the list.
+        assertThat(report.totals().cashOwed()).isEqualByComparingTo("250.00");
+        assertThat(report.totals().currencies()).extracting(SalesAgentsReportDTO.CurrencyFigures::currency)
+                .containsExactly("USD", "ZWG");
+        assertThat(report.totals().currencies().get(1).cashOwed()).isEqualByComparingTo("3080.00");
+    }
+
+    @Test
+    void salesAgents_usdOnly_hasOneUsdEntryEqualToTheRow() {
+        Booking usdCash = sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "300.00", "15.00",
+                DAY.atTime(9, 0), 2);
+        when(reports.findAgentSalesWithItems(eq(ORG), isNull(), isNull(), any(), any())).thenReturn(List.of(usdCash));
+        when(handovers.findLive(eq(ORG), isNull(), any(), any())).thenReturn(List.of());
+
+        SalesAgentsReportDTO.Agent tendai = service().salesAgents(ORG, null, null, null).agents().get(0);
+
+        assertThat(tendai.cashOwed()).isEqualByComparingTo("300.00");
+        assertThat(tendai.currencies()).singleElement().satisfies(c -> {
+            assertThat(c.currency()).isEqualTo("USD");
+            assertThat(c.cashOwed()).isEqualByComparingTo("300.00");
+        });
+    }
+
+    @Test
+    void mySales_totalsAreUsd_andZwgIsListedApart() {
+        Booking usdCash = sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "300.00", "15.00",
+                DAY.atTime(9, 15), 2);
+        Booking zwgOnline = inZwg(sale(TENDAI, "Tendai Moyo", "ECOCASH", Booking.BookingStatus.CONFIRMED,
+                "3040.00", "152.00", DAY.atTime(10, 2), 1));
+        when(reports.findAgentSalesWithItems(isNull(), eq(TENDAI_ACCOUNT), isNull(), any(), any()))
+                .thenReturn(List.of(usdCash, zwgOnline));
+        when(reports.findAgentIdsSoldBy(TENDAI_ACCOUNT)).thenReturn(List.of(TENDAI));
+        when(handovers.findLiveForAgents(eq(List.of(TENDAI)), isNull(), any(), any())).thenReturn(List.of());
+
+        AgentSalesReportDTO report = service().mySales(TENDAI_ACCOUNT, null, null, null);
+
+        assertThat(report.entries()).extracting(AgentSalesReportDTO.Entry::currency).containsExactly("ZWG", "USD");
+        assertThat(report.totals().onlineSales()).isEqualByComparingTo("0.00");
+        assertThat(report.totals().commissionEarned()).isEqualByComparingTo("15.00");
+        assertThat(report.totals().currencies()).extracting(AgentSalesReportDTO.CurrencyTotals::currency)
+                .containsExactly("USD", "ZWG");
+        AgentSalesReportDTO.CurrencyTotals zwg = report.totals().currencies().get(1);
+        assertThat(zwg.onlineSales()).isEqualByComparingTo("3040.00");
+        assertThat(zwg.commissionEarned()).isEqualByComparingTo("152.00");
+        assertThat(zwg.cashOwed()).isEqualByComparingTo("0.00");
+    }
+
+    @Test
+    void aHandover_inZwg_isRecordedInZwg_andWithNoCurrencyIsTheCells() {
+        when(reports.agentHasSoldFor(ORG, TENDAI, null)).thenReturn(true);
+        when(handovers.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        AgentHandoverRequestDTO zwg = handoverRequest("3000", null, null, null);
+        zwg.setCurrency(" zwg ");
+
+        service().recordHandover(ORG, TENDAI, zwg, ORG, "organizer@example.com");
+        service().recordHandover(ORG, TENDAI, handoverRequest("200", null, null, null), ORG, "organizer@example.com");
+
+        ArgumentCaptor<AgentCashHandover> saved = ArgumentCaptor.forClass(AgentCashHandover.class);
+        verify(handovers, org.mockito.Mockito.times(2)).save(saved.capture());
+        assertThat(saved.getAllValues()).extracting(AgentCashHandover::getCurrency).containsExactly("ZWG", "USD");
+    }
 }

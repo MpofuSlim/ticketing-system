@@ -189,4 +189,66 @@ class PromoCodeServiceTest {
         assertEquals(new BigDecimal("30.00"), listed.get(0).getDiscountGiven());
         verifyNoInteractions(events);
     }
+
+    /**
+     * TIC-180: a ZWG booking's discount is in ZWG. {@code uses} counts every
+     * currency (it is what max_uses counts); {@code discountGiven} is USD
+     * alone (a pre-V50 row with no currency is USD), and each currency is
+     * listed apart.
+     */
+    @Test
+    void list_neverAddsAZwgDiscountToTheUsdOne() {
+        PromoCode code = PromoCode.builder().id(UUID.randomUUID()).eventId(eventId).code("EARLY10")
+                .discountType(PromoCode.DiscountType.PERCENT).discountValue(new BigDecimal("10.00")).build();
+        when(codes.findByEventIdOrderByCreatedAtDesc(eventId)).thenReturn(List.of(code));
+        BookingRepository.PromoCodeUsage legacy = usage(code.getId(), null, 2L, "20.00");
+        BookingRepository.PromoCodeUsage usd = usage(code.getId(), "USD", 1L, "10.00");
+        BookingRepository.PromoCodeUsage zwg = usage(code.getId(), "ZWG", 4L, "1216.00");
+        when(bookings.summarizePromoCodeUses(List.of(code.getId()), Booking.BookingStatus.CANCELLED))
+                .thenReturn(List.of(zwg, legacy, usd));
+
+        PromoCodeDTO listed = service.list(eventId, null, true).get(0);
+
+        assertEquals(7L, listed.getUses());
+        assertEquals(new BigDecimal("30.00"), listed.getDiscountGiven());
+        assertEquals(List.of(new PromoCodeDTO.CurrencyDiscount("USD", 3L, new BigDecimal("30.00")),
+                new PromoCodeDTO.CurrencyDiscount("ZWG", 4L, new BigDecimal("1216.00"))),
+                listed.getDiscountGivenByCurrency());
+    }
+
+    @Test
+    void list_anUnusedCode_hasAZeroDiscount_andNoCurrencies() {
+        PromoCode code = PromoCode.builder().id(UUID.randomUUID()).eventId(eventId).code("EARLY10")
+                .discountType(PromoCode.DiscountType.PERCENT).discountValue(new BigDecimal("10.00")).build();
+        when(codes.findByEventIdOrderByCreatedAtDesc(eventId)).thenReturn(List.of(code));
+        when(bookings.summarizePromoCodeUses(List.of(code.getId()), Booking.BookingStatus.CANCELLED))
+                .thenReturn(List.of());
+
+        PromoCodeDTO listed = service.list(eventId, null, true).get(0);
+
+        assertEquals(0L, listed.getUses());
+        assertEquals(new BigDecimal("0.00"), listed.getDiscountGiven());
+        assertEquals(List.of(), listed.getDiscountGivenByCurrency());
+    }
+
+    private static BookingRepository.PromoCodeUsage usage(UUID id, String currency, long uses, String discount) {
+        BigDecimal given = new BigDecimal(discount);
+        return new BookingRepository.PromoCodeUsage() {
+            public UUID getPromoCodeId() {
+                return id;
+            }
+
+            public String getCurrency() {
+                return currency;
+            }
+
+            public Long getUses() {
+                return uses;
+            }
+
+            public BigDecimal getDiscountGiven() {
+                return given;
+            }
+        };
+    }
 }

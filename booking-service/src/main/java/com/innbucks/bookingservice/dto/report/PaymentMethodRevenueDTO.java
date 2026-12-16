@@ -23,8 +23,15 @@ public record PaymentMethodRevenueDTO(
         String label,
         @Schema(example = "1") long bookings,
         @Schema(example = "3") long ticketsSold,
-        @Schema(example = "300.00") BigDecimal amount
+        @Schema(example = "300.00") BigDecimal amount,
+        @Schema(example = "USD", description = "The currency of amount (TIC-180): the bookings' own, USD or ZWG.")
+        String currency
 ) {
+    /** A row in the cell's currency (kept for callers built before currency existed). */
+    public PaymentMethodRevenueDTO(String method, String label, long bookings, long ticketsSold, BigDecimal amount) {
+        this(method, label, bookings, ticketsSold, amount, "USD");
+    }
+
     /** The method code for confirmed bookings with no payment method on record. */
     public static final String NOT_RECORDED = "NOT_RECORDED";
 

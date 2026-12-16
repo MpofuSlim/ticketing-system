@@ -15,6 +15,7 @@ import com.innbucks.bookingservice.exception.ApiProblemException;
 import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
 import com.innbucks.bookingservice.repository.EventReminderSubscriptionRepository;
+import com.innbucks.bookingservice.util.Money;
 import com.innbucks.bookingservice.util.SmsTextSanitizer;
 import lombok.extern.slf4j.Slf4j;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
@@ -88,6 +89,14 @@ public class PriceTierReminderService {
     private final String internalToken;
     private final Duration window;
     private Clock clock = Clock.systemUTC();
+
+    /**
+     * The currency of a tier's price: seat-service prices every ticket type,
+     * and so every tier, in the cell's currency (USD). Printed with the price
+     * (TIC-180): an event that also sells in ZWG must not read as ZWG 100.
+     */
+    @Value("${innbucks.currency:USD}")
+    private String cellCurrency = "USD";
 
     public PriceTierReminderService(EventReminderSubscriptionRepository subscriptions,
                                     BookingItemRepository bookingItems,
@@ -373,12 +382,13 @@ public class PriceTierReminderService {
 
     /**
      * One line, plain ASCII, the time at the market's wall clock, e.g.
-     * "Harare Jazz Festival: Early bird tickets for VIP (100.00) end Mon 8 Sep
+     * "Harare Jazz Festival: Early bird tickets for VIP ($100.00) end Mon 8 Sep
      * at 23:59. Book on InnBucks before the price goes up."
      */
     String reminderText(String title, List<Ending> endings) {
         String parts = endings.stream()
-                .map(e -> e.tierName() + " tickets for " + e.categoryName() + " (" + e.price().toPlainString()
+                .map(e -> e.tierName() + " tickets for " + e.categoryName() + " ("
+                        + Money.display(e.price(), cellCurrency)
                         + ") end " + WHEN.format(market.atMarketFromUtc(e.endsAtUtc())))
                 .collect(Collectors.joining("; "));
         return title + ": " + parts + ". Book on InnBucks before the price goes up.";
@@ -387,12 +397,15 @@ public class PriceTierReminderService {
     /**
      * The same reminder for the SMS gateway, which refuses ':' and ';'
      * ({@link SmsTextSanitizer}): "Harare Jazz Festival - Early bird tickets
-     * for VIP (100.00) end Mon 8 Sep at 23.59. Book on InnBucks before the
-     * price goes up." Names the organizer typed are sanitized too.
+     * for VIP (USD 100.00) end Mon 8 Sep at 23.59. Book on InnBucks before the
+     * price goes up." Names the organizer typed are sanitized too. The price
+     * carries the ISO code, never "$", which the gateway has never been
+     * proven to accept.
      */
     String smsText(String title, List<Ending> endings) {
         String parts = endings.stream()
-                .map(e -> e.tierName() + " tickets for " + e.categoryName() + " (" + e.price().toPlainString()
+                .map(e -> e.tierName() + " tickets for " + e.categoryName() + " ("
+                        + ReportCurrencies.cell(cellCurrency) + " " + e.price().toPlainString()
                         + ") end " + SMS_WHEN.format(market.atMarketFromUtc(e.endsAtUtc())))
                 .collect(Collectors.joining(", "));
         return SmsTextSanitizer.toGsmSafe(title + " - " + parts + ". Book on InnBucks before the price goes up.");

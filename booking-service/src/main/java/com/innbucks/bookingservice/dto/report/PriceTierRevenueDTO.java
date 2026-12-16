@@ -20,7 +20,10 @@ public record PriceTierRevenueDTO(
                 description = "The tier's name when its tickets were sold, or \"Full price\".")
         String name,
         @Schema(example = "100") long ticketsSold,
-        @Schema(example = "10000.00") BigDecimal revenue
+        @Schema(example = "10000.00") BigDecimal revenue,
+        @Schema(description = "The currency of revenue (TIC-180), the same as its ticket class row's.",
+                example = "USD")
+        String currency
 ) {
     /** The name of the row for tickets sold at no tier. */
     public static final String FULL_PRICE = "Full price";

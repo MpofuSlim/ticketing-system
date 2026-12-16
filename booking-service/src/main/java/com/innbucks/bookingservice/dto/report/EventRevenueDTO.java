@@ -19,5 +19,8 @@ public record EventRevenueDTO(
         @Schema(description = "Collected before refunds (confirmed + reversed).", example = "34200.00")
         BigDecimal grossRevenue,
         @Schema(example = "300.00") BigDecimal refundedAmount,
-        @Schema(description = "grossRevenue - refundedAmount.", example = "33900.00") BigDecimal netRevenue
+        @Schema(description = "grossRevenue - refundedAmount.", example = "33900.00") BigDecimal netRevenue,
+        @Schema(description = "The currency of every amount on this row (TIC-180). An event that sold in USD "
+                + "and ZWG has one row per currency; amounts are never added across them.", example = "USD")
+        String currency
 ) { }

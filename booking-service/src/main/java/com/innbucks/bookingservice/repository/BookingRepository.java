@@ -289,19 +289,26 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
     long countByPromoCodeIdAndUserEmailAndStatusNot(UUID promoCodeId, String userEmail,
                                                     Booking.BookingStatus status);
 
-    /** Uses and the discount given, per code, for the organizer's list. */
+    /**
+     * Uses and the discount given, per code AND currency (TIC-180), for the
+     * organizer's list: a ZWG booking's discount is in ZWG and is never added
+     * to a USD one. {@code currency} is NULL on rows made before V50 (the
+     * cell's): the caller folds those into the cell currency.
+     */
     @Query("""
-        SELECT b.promoCodeId AS promoCodeId, COUNT(b) AS uses, SUM(b.discountAmount) AS discountGiven
+        SELECT b.promoCodeId AS promoCodeId, b.currency AS currency, COUNT(b) AS uses,
+               SUM(b.discountAmount) AS discountGiven
         FROM Booking b
         WHERE b.promoCodeId IN :promoCodeIds
           AND b.status <> :cancelledStatus
-        GROUP BY b.promoCodeId
+        GROUP BY b.promoCodeId, b.currency
     """)
     List<PromoCodeUsage> summarizePromoCodeUses(@Param("promoCodeIds") java.util.Collection<UUID> promoCodeIds,
                                                 @Param("cancelledStatus") Booking.BookingStatus cancelledStatus);
 
     interface PromoCodeUsage {
         UUID getPromoCodeId();
+        String getCurrency();
         Long getUses();
         java.math.BigDecimal getDiscountGiven();
     }

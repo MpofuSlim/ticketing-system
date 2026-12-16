@@ -15,6 +15,8 @@ import java.math.BigDecimal;
 @Component
 public class InvoiceMetrics {
 
+    private final MeterRegistry registry;
+    private final String cellCurrency;
     private final Counter generated;
     private final Counter billedAmount;
     private final Counter generationSkipped;
@@ -24,12 +26,22 @@ public class InvoiceMetrics {
     private final Counter schedulerErrors;
 
     public InvoiceMetrics(MeterRegistry registry) {
+        this(registry, "USD");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public InvoiceMetrics(MeterRegistry registry,
+                          @org.springframework.beans.factory.annotation.Value("${innbucks.currency:USD}") String cellCurrency) {
+        this.registry = registry;
+        this.cellCurrency = cellCurrency == null || cellCurrency.isBlank()
+                ? "USD" : cellCurrency.strip().toUpperCase(java.util.Locale.ROOT);
         this.generated = Counter.builder("booking.invoicing.generated")
                 .description("Event-organizer invoices generated")
                 .baseUnit("invoices")
                 .register(registry);
         this.billedAmount = Counter.builder("booking.invoicing.billed_amount")
-                .description("Sum of invoiced totals (commission + tax)")
+                .description("Sum of invoiced totals (commission + tax), per currency")
+                .tag("currency", this.cellCurrency)
                 .register(registry);
         this.generationSkipped = Counter.builder("booking.invoicing.generation_skipped")
                 .description("Invoice generations skipped (zero billable revenue or already generated)")
@@ -52,11 +64,29 @@ public class InvoiceMetrics {
                 .register(registry);
     }
 
+    /** An invoice in the cell's currency (kept for callers built before invoices had one per currency). */
     public void incGenerated(BigDecimal totalBilled) {
+        incGenerated(totalBilled, null);
+    }
+
+    /**
+     * One invoice generated. Its total is added to {@code billed_amount} under
+     * its own {@code currency} tag (TIC-180): a ZWG total is never added to a
+     * USD one.
+     */
+    public void incGenerated(BigDecimal totalBilled, String currency) {
         generated.increment();
         if (totalBilled != null && totalBilled.signum() > 0) {
-            billedAmount.increment(totalBilled.doubleValue());
+            billedAmountIn(currency).increment(totalBilled.doubleValue());
         }
+    }
+
+    private Counter billedAmountIn(String currency) {
+        String code = currency == null || currency.isBlank() ? cellCurrency : currency.strip().toUpperCase(java.util.Locale.ROOT);
+        return code.equals(cellCurrency) ? billedAmount : Counter.builder("booking.invoicing.billed_amount")
+                .description("Sum of invoiced totals (commission + tax), per currency")
+                .tag("currency", code)
+                .register(registry);
     }
 
     public void incGenerationSkipped() {

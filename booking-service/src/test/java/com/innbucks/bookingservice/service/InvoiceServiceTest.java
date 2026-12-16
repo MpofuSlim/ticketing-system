@@ -229,13 +229,13 @@ class InvoiceServiceTest {
         EventInvoice generatedInvoice = issued(UUID.randomUUID());
         when(aggregation.aggregateConfirmedRevenue(eq(null), any(), any())).thenReturn(List.of(revenue));
         when(aggregation.aggregateTicketCounts(eq(null), any(), any())).thenReturn(List.of(tickets));
-        when(generator.generate(eq(organizer), eq(start), eq(end), any()))
+        when(generator.generate(eq(organizer), eq(start), eq(end), eq("USD"), any()))
                 .thenReturn(Optional.of(generatedInvoice));
 
         List<InvoiceResponse> result = service.generateForPeriod(null, start, end);
 
         assertThat(result).hasSize(1);
-        verify(metrics).incGenerated(any());
+        verify(metrics).incGenerated(any(), eq("USD"));
     }
 
     // -- Scheduled generation: never a day twice ------------------------------
@@ -255,9 +255,9 @@ class InvoiceServiceTest {
     void generateScheduled_noInvoiceOverlaps_billsTheWholePeriod_withTheSchedulersLines() {
         BillingPeriod week = new BillingPeriod(LocalDate.of(2026, 11, 2), LocalDate.of(2026, 11, 8));
         EventInvoice invoice = issued(UUID.randomUUID());
-        when(invoices.findLatestOverlappingPeriodEnd(organizer, week.start(), week.endInclusive()))
+        when(invoices.findLatestOverlappingPeriodEnd(organizer, week.start(), week.endInclusive(), "USD"))
                 .thenReturn(Optional.empty());
-        when(generator.generate(organizer, week.start(), week.endInclusive(), wholePeriodLines))
+        when(generator.generate(organizer, week.start(), week.endInclusive(), "USD", wholePeriodLines))
                 .thenReturn(Optional.of(invoice));
 
         assertThat(service.generateScheduled(organizer, week, wholePeriodLines)).contains(invoice);
@@ -267,12 +267,12 @@ class InvoiceServiceTest {
     @Test
     void generateScheduled_alreadyInvoicedThroughThePeriodEnd_isSkipped_withoutAskingEventService() {
         // November is on a monthly invoice; the organizer has since moved to WEEKLY.
-        when(invoices.findLatestOverlappingPeriodEnd(organizer, WEEK_26_OCT.start(), WEEK_26_OCT.endInclusive()))
+        when(invoices.findLatestOverlappingPeriodEnd(organizer, WEEK_26_OCT.start(), WEEK_26_OCT.endInclusive(), "USD"))
                 .thenReturn(Optional.of(LocalDate.of(2026, 11, 30)));
 
         assertThat(service.generateScheduled(organizer, WEEK_26_OCT, wholePeriodLines)).isEmpty();
 
-        verify(generator, never()).generate(any(), any(), any(), any());
+        verify(generator, never()).generate(any(), any(), any(), any(), any());
         verify(eventServiceClient, never()).eventIdsEndedBetween(any(), any(), any());
         verify(metrics).incGenerationSkipped();
     }
@@ -282,7 +282,7 @@ class InvoiceServiceTest {
         // October is on a monthly invoice, so of the week 26 Oct - 1 Nov only
         // 1 Nov is unbilled, and only the events that ended that day count.
         UUID endedOn1Nov = UUID.randomUUID();
-        when(invoices.findLatestOverlappingPeriodEnd(organizer, WEEK_26_OCT.start(), WEEK_26_OCT.endInclusive()))
+        when(invoices.findLatestOverlappingPeriodEnd(organizer, WEEK_26_OCT.start(), WEEK_26_OCT.endInclusive(), "USD"))
                 .thenReturn(Optional.of(OCT_31));
         when(eventServiceClient.eventIdsEndedBetween("2026-11-01T00:00", "2026-11-02T00:00", "tok"))
                 .thenReturn(endedEvents(List.of(endedOn1Nov)));
@@ -290,19 +290,19 @@ class InvoiceServiceTest {
         OrganizerEventTicketRow tickets = ticketRow(organizer, endedOn1Nov, 2);
         when(aggregation.aggregateConfirmedRevenueForEvents(organizer, List.of(endedOn1Nov))).thenReturn(List.of(revenue));
         when(aggregation.aggregateTicketCountsForEvents(organizer, List.of(endedOn1Nov))).thenReturn(List.of(tickets));
-        List<EventRevenueLine> rest = List.of(new EventRevenueLine(endedOn1Nov, 1, 2, new BigDecimal("40.00")));
+        List<EventRevenueLine> rest = List.of(new EventRevenueLine(endedOn1Nov, 1, 2, new BigDecimal("40.00"), "USD"));
         EventInvoice invoice = issued(UUID.randomUUID());
-        when(generator.generate(organizer, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 1), rest))
+        when(generator.generate(organizer, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 1), "USD", rest))
                 .thenReturn(Optional.of(invoice));
 
         assertThat(service.generateScheduled(organizer, WEEK_26_OCT, wholePeriodLines)).contains(invoice);
-        verify(generator, never()).generate(organizer, WEEK_26_OCT.start(), WEEK_26_OCT.endInclusive(), wholePeriodLines);
+        verify(generator, never()).generate(organizer, WEEK_26_OCT.start(), WEEK_26_OCT.endInclusive(), "USD", wholePeriodLines);
     }
 
     @Test
     void generateScheduled_movedFromWeeklyToMonthly_billsTheMonthFromTheDayAfterTheLastWeeklyInvoice() {
         UUID endedLater = UUID.randomUUID();
-        when(invoices.findLatestOverlappingPeriodEnd(organizer, NOVEMBER.start(), NOVEMBER.endInclusive()))
+        when(invoices.findLatestOverlappingPeriodEnd(organizer, NOVEMBER.start(), NOVEMBER.endInclusive(), "USD"))
                 .thenReturn(Optional.of(LocalDate.of(2026, 11, 8))); // weekly invoices up to 2-8 Nov
         when(eventServiceClient.eventIdsEndedBetween("2026-11-09T00:00", "2026-12-01T00:00", "tok"))
                 .thenReturn(endedEvents(List.of(endedLater)));
@@ -311,17 +311,17 @@ class InvoiceServiceTest {
         when(aggregation.aggregateConfirmedRevenueForEvents(organizer, List.of(endedLater))).thenReturn(List.of(revenue));
         when(aggregation.aggregateTicketCountsForEvents(organizer, List.of(endedLater))).thenReturn(List.of(tickets));
         EventInvoice invoice = issued(UUID.randomUUID());
-        when(generator.generate(eq(organizer), eq(LocalDate.of(2026, 11, 9)), eq(NOVEMBER.endInclusive()), any()))
+        when(generator.generate(eq(organizer), eq(LocalDate.of(2026, 11, 9)), eq(NOVEMBER.endInclusive()), eq("USD"), any()))
                 .thenReturn(Optional.of(invoice));
 
         assertThat(service.generateScheduled(organizer, NOVEMBER, wholePeriodLines)).contains(invoice);
-        verify(generator).generate(organizer, LocalDate.of(2026, 11, 9), NOVEMBER.endInclusive(),
-                List.of(new EventRevenueLine(endedLater, 2, 2, new BigDecimal("120.00"))));
+        verify(generator).generate(organizer, LocalDate.of(2026, 11, 9), NOVEMBER.endInclusive(), "USD",
+                List.of(new EventRevenueLine(endedLater, 2, 2, new BigDecimal("120.00"), "USD")));
     }
 
     @Test
     void generateScheduled_partlyInvoiced_butEventServiceCannotBeAsked_isSkippedUntilTheNextRun() {
-        when(invoices.findLatestOverlappingPeriodEnd(organizer, WEEK_26_OCT.start(), WEEK_26_OCT.endInclusive()))
+        when(invoices.findLatestOverlappingPeriodEnd(organizer, WEEK_26_OCT.start(), WEEK_26_OCT.endInclusive(), "USD"))
                 .thenReturn(Optional.of(OCT_31));
         when(eventServiceClient.eventIdsEndedBetween(any(), any(), any()))
                 .thenThrow(new RuntimeException("event-service unreachable"));
@@ -329,7 +329,91 @@ class InvoiceServiceTest {
         assertThat(service.generateScheduled(organizer, WEEK_26_OCT, wholePeriodLines)).isEmpty();
 
         // Never the whole week: that would bill 26-31 Oct a second time.
-        verify(generator, never()).generate(any(), any(), any(), any());
+        verify(generator, never()).generate(any(), any(), any(), any(), any());
+    }
+
+    // -- TIC-180: one invoice per currency ---------------------------------------
+
+    @Test
+    void aggregateLines_foldsTheCurrencylessRowsIntoTheCells_andKeepsZwgApart() {
+        UUID event = UUID.randomUUID();
+        List<OrganizerEventRevenueRow> revenue = List.of(
+                revenueRow(organizer, event, 2, "100.00", null),
+                revenueRow(organizer, event, 1, "50.00", "USD"),
+                revenueRow(organizer, event, 1, "3040.00", "ZWG"));
+        List<OrganizerEventTicketRow> tickets = List.of(
+                ticketRow(organizer, event, 3, null), ticketRow(organizer, event, 1, "USD"),
+                ticketRow(organizer, event, 2, "ZWG"));
+        when(aggregation.aggregateConfirmedRevenue(eq(null), any(), any())).thenReturn(revenue);
+        when(aggregation.aggregateTicketCounts(eq(null), any(), any())).thenReturn(tickets);
+
+        assertThat(service.aggregateLines(null, start, end).get(organizer)).containsExactly(
+                new EventRevenueLine(event, 3, 4, new BigDecimal("150.00"), "USD"),
+                new EventRevenueLine(event, 1, 2, new BigDecimal("3040.00"), "ZWG"));
+    }
+
+    @Test
+    void generateForPeriod_billsEachCurrencyOnItsOwnInvoice_usdFirst() {
+        UUID event = UUID.randomUUID();
+        OrganizerEventRevenueRow zwgRevenue = revenueRow(organizer, event, 1, "3040.00", "ZWG");
+        OrganizerEventRevenueRow usdRevenue = revenueRow(organizer, event, 2, "150.00", "USD");
+        when(aggregation.aggregateConfirmedRevenue(eq(null), any(), any())).thenReturn(List.of(zwgRevenue, usdRevenue));
+        when(aggregation.aggregateTicketCounts(eq(null), any(), any())).thenReturn(List.of());
+        EventInvoice usd = issued(UUID.randomUUID());
+        EventInvoice zwg = issued(UUID.randomUUID());
+        zwg.setCurrency("ZWG");
+        when(generator.generate(eq(organizer), eq(start), eq(end), eq("USD"), any())).thenReturn(Optional.of(usd));
+        when(generator.generate(eq(organizer), eq(start), eq(end), eq("ZWG"), any())).thenReturn(Optional.of(zwg));
+
+        List<InvoiceResponse> result = service.generateForPeriod(null, start, end);
+
+        assertThat(result).extracting(InvoiceResponse::currency).containsExactly("USD", "ZWG");
+        verify(generator).generate(organizer, start, end, "USD",
+                List.of(new EventRevenueLine(event, 2, 0, new BigDecimal("150.00"), "USD")));
+        verify(generator).generate(organizer, start, end, "ZWG",
+                List.of(new EventRevenueLine(event, 1, 0, new BigDecimal("3040.00"), "ZWG")));
+        verify(metrics).incGenerated(any(), eq("ZWG"));
+    }
+
+    @Test
+    void generateScheduled_aUsdInvoiceNeverCoversZwgDays() {
+        BillingPeriod week = new BillingPeriod(LocalDate.of(2026, 11, 2), LocalDate.of(2026, 11, 8));
+        EventRevenueLine usdLine = new EventRevenueLine(UUID.randomUUID(), 1, 1, new BigDecimal("100.00"), "USD");
+        EventRevenueLine zwgLine = new EventRevenueLine(UUID.randomUUID(), 1, 1, new BigDecimal("3040.00"), "ZWG");
+        when(invoices.findLatestOverlappingPeriodEnd(organizer, week.start(), week.endInclusive(), "USD"))
+                .thenReturn(Optional.of(week.endInclusive()));
+        when(invoices.findLatestOverlappingPeriodEnd(organizer, week.start(), week.endInclusive(), "ZWG"))
+                .thenReturn(Optional.empty());
+        EventInvoice zwg = issued(UUID.randomUUID());
+        when(generator.generate(organizer, week.start(), week.endInclusive(), "ZWG", List.of(zwgLine)))
+                .thenReturn(Optional.of(zwg));
+
+        assertThat(service.generateScheduled(organizer, week, List.of(usdLine, zwgLine))).containsExactly(zwg);
+        verify(generator, never()).generate(any(), any(), any(), eq("USD"), any());
+        verify(eventServiceClient, never()).eventIdsEndedBetween(any(), any(), any());
+    }
+
+    @Test
+    void summary_topLevelIsUsdOnly_andEachCurrencyIsListedApart() {
+        List<InvoiceStatusAggregate> rows = List.of(
+                aggregate(InvoiceStatus.ISSUED, 2, "200.00"),
+                aggregate(InvoiceStatus.PAID, 5, "500.00"),
+                aggregate(InvoiceStatus.ISSUED, 1, "349.60", "ZWG"),
+                aggregate(InvoiceStatus.PAID, 3, "1048.80", "ZWG"));
+        when(invoices.summariseByStatus()).thenReturn(rows);
+
+        InvoiceSummaryResponse s = service.summary();
+
+        assertThat(s.currency()).isEqualTo("USD");
+        assertThat(s.totalInvoices()).isEqualTo(7);
+        assertThat(s.totalBilled()).isEqualByComparingTo("700.00");
+        assertThat(s.outstandingAmount()).isEqualByComparingTo("200.00");
+        assertThat(s.currencies()).extracting(InvoiceSummaryResponse.CurrencySummary::currency)
+                .containsExactly("USD", "ZWG");
+        InvoiceSummaryResponse.CurrencySummary zwg = s.currencies().get(1);
+        assertThat(zwg.totalInvoices()).isEqualTo(4);
+        assertThat(zwg.outstandingAmount()).isEqualByComparingTo("349.60");
+        assertThat(zwg.paidAmount()).isEqualByComparingTo("1048.80");
     }
 
     private EventInvoice issued(UUID id) {
@@ -355,8 +439,16 @@ class InvoiceServiceTest {
     // Projections are interfaces — implement them as plain objects rather than
     // Mockito mocks, so building several inside a List doesn't nest stubbing.
     private static InvoiceStatusAggregate aggregate(InvoiceStatus status, long count, String total) {
+        return aggregate(status, count, total, "USD");
+    }
+
+    private static InvoiceStatusAggregate aggregate(InvoiceStatus status, long count, String total, String currency) {
         BigDecimal totalAmount = new BigDecimal(total);
         return new InvoiceStatusAggregate() {
+            public String getCurrency() {
+                return currency;
+            }
+
             public InvoiceStatus getStatus() {
                 return status;
             }
@@ -372,8 +464,17 @@ class InvoiceServiceTest {
     }
 
     private static OrganizerEventRevenueRow revenueRow(UUID org, UUID event, long bookings, String gross) {
+        return revenueRow(org, event, bookings, gross, null);
+    }
+
+    private static OrganizerEventRevenueRow revenueRow(UUID org, UUID event, long bookings, String gross,
+                                                       String currency) {
         BigDecimal grossSales = new BigDecimal(gross);
         return new OrganizerEventRevenueRow() {
+            public String getCurrency() {
+                return currency;
+            }
+
             public UUID getOrganizerUuid() {
                 return org;
             }
@@ -393,7 +494,15 @@ class InvoiceServiceTest {
     }
 
     private static OrganizerEventTicketRow ticketRow(UUID org, UUID event, long tickets) {
+        return ticketRow(org, event, tickets, null);
+    }
+
+    private static OrganizerEventTicketRow ticketRow(UUID org, UUID event, long tickets, String currency) {
         return new OrganizerEventTicketRow() {
+            public String getCurrency() {
+                return currency;
+            }
+
             public UUID getOrganizerUuid() {
                 return org;
             }
