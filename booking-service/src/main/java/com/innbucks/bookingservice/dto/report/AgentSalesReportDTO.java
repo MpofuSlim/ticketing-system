@@ -57,7 +57,7 @@ public record AgentSalesReportDTO(
                     example = "15.00")
             BigDecimal commission,
             @Schema(description = "The currency of this sale's amount and commission: USD or ZWG (TIC-180). "
-                    + "The totals below are not yet split by currency.", example = "USD")
+                    + "The totals count each currency apart.", example = "USD")
             String currency) {
     }
 
@@ -79,6 +79,22 @@ public record AgentSalesReportDTO(
             @Schema(description = "cashTaken - cashVoided - handedOver: cash still to hand over. Negative = "
                     + "more was handed over than taken in this window", example = "250.00")
             BigDecimal cashOwed,
-            @Schema(example = "USD") String currency) {
+            @Schema(description = "The currency of every figure above: the cell's (USD). ZWG sales and "
+                    + "handovers are only in `currencies`.", example = "USD") String currency,
+            @Schema(description = "The same totals once per currency with activity, the cell's (USD) first "
+                    + "(TIC-180). Cash owed is owed in its own currency.")
+            List<CurrencyTotals> currencies) {
+    }
+
+    @Schema(name = "AgentSalesCurrencyTotals", description = "Your totals in one currency")
+    public record CurrencyTotals(
+            @Schema(example = "ZWG") String currency,
+            @Schema(example = "2") int ticketsSold,
+            @Schema(example = "6080.00") BigDecimal cashTaken,
+            @Schema(example = "0.00") BigDecimal cashVoided,
+            @Schema(example = "0.00") BigDecimal onlineSales,
+            @Schema(example = "304.00") BigDecimal commissionEarned,
+            @Schema(example = "3000.00") BigDecimal handedOver,
+            @Schema(example = "3080.00") BigDecimal cashOwed) {
     }
 }

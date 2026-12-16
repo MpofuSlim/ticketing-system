@@ -115,7 +115,7 @@ class PriceTierReminderServiceTest {
         service.remind();
 
         verify(whatsApp, times(1)).sendCustomNotification(PHONE, "Harare Jazz Festival: Early bird tickets for VIP "
-                + "(100.00) end Tue 8 Sep at 23:59. Book on InnBucks before the price goes up.");
+                + "($100.00) end Tue 8 Sep at 23:59. Book on InnBucks before the price goes up.");
         verifyNoInteractions(sms);
     }
 
@@ -128,7 +128,7 @@ class PriceTierReminderServiceTest {
         // Phase 1 is on sale now and ends at 20:00Z, inside the window: that one is announced instead.
         service.remind();
 
-        verify(whatsApp).sendCustomNotification(eq(PHONE), contains("Phase 1 tickets for VIP (120.00)"));
+        verify(whatsApp).sendCustomNotification(eq(PHONE), contains("Phase 1 tickets for VIP ($120.00)"));
         verify(whatsApp, never()).sendCustomNotification(any(), contains("Early bird"));
     }
 
@@ -264,7 +264,7 @@ class PriceTierReminderServiceTest {
 
         service.remind();
 
-        verify(whatsApp).sendCustomNotification(eq(PHONE), contains("Early bird tickets for VIP (100.00)"));
+        verify(whatsApp).sendCustomNotification(eq(PHONE), contains("Early bird tickets for VIP ($100.00)"));
     }
 
     @Test
@@ -276,8 +276,9 @@ class PriceTierReminderServiceTest {
 
         String text = service.smsText("Harare Jazz Festival", List.of(early, phase));
 
-        assertEquals("Harare Jazz Festival - Early bird tickets for VIP (100.00) end Tue 8 Sep at 23.59, "
-                + "Phase 1 tickets for GA (60.00) end Tue 8 Sep at 22.00. Book on InnBucks before the price goes up.",
+        // TIC-180: the price names its currency, as the ISO code (never "$" in an SMS).
+        assertEquals("Harare Jazz Festival - Early bird tickets for VIP (USD 100.00) end Tue 8 Sep at 23.59, "
+                + "Phase 1 tickets for GA (USD 60.00) end Tue 8 Sep at 22.00. Book on InnBucks before the price goes up.",
                 text);
         assertEquals(text, SmsTextSanitizer.toGsmSafe(text));
     }

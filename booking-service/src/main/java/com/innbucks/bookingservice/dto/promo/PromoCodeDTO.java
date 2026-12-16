@@ -44,8 +44,21 @@ public class PromoCodeDTO {
     private boolean active;
     @Schema(example = "37", description = "Bookings using it that still count (not cancelled or expired).")
     private long uses;
-    @Schema(example = "555.00", description = "Total discount on those bookings.")
+    @Schema(example = "555.00", description = "Total discount on those bookings paid in the cell's currency "
+            + "(USD). A discount given on bookings paid in ZWG is only in discountGivenByCurrency.")
     private BigDecimal discountGiven;
+    @Schema(description = "The discount given once per currency the code was used in, USD first (TIC-180). "
+            + "Empty when the code has not been used. Amounts in different currencies are never added together.")
+    private List<CurrencyDiscount> discountGivenByCurrency;
     @Schema(example = "2026-08-25T08:00:00+02:00")
     private LocalDateTime createdAt;
+
+    /** The discount a code gave on the bookings paid in one currency (TIC-180). */
+    @Schema(name = "PromoCodeCurrencyDiscount")
+    public record CurrencyDiscount(
+            @Schema(example = "ZWG") String currency,
+            @Schema(example = "4", description = "Bookings in this currency using the code that still count.")
+            long uses,
+            @Schema(example = "1200.00") BigDecimal discountGiven) {
+    }
 }

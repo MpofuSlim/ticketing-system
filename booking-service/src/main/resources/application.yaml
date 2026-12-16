@@ -179,13 +179,15 @@ innbucks-notify:
 
 app:
   booking:
-    # Selling tickets in ZWG (TIC-180). Off: a booking asking for ZWG is 409
-    # CURRENCY_NOT_OFFERED and the quote offers USD only. Stays off in
-    # production until the reports are split by currency. The official rate
+    # Selling tickets in ZWG (TIC-180). ON by default since the reports,
+    # cash-up, sales-agent figures and invoices are split by currency (part 3);
+    # BOOKINGS_ZWG_ENABLED=false switches it off: a booking asking for ZWG is
+    # then 409 CURRENCY_NOT_OFFERED and the quote offers USD only. An event
+    # still sells in ZWG only when its zwgPricing is set. The official rate
     # is InnRewards' (loyalty-service, through the discovery map), read with
     # no transaction open; a good answer is kept at most 60 s, a failure never.
     zwg:
-      enabled: ${BOOKINGS_ZWG_ENABLED:false}
+      enabled: ${BOOKINGS_ZWG_ENABLED:true}
       rate-base-url: ${BOOKINGS_ZWG_RATE_BASE_URL:http://loyalty-service}
       rate-connect-timeout-ms: ${BOOKINGS_ZWG_RATE_CONNECT_TIMEOUT_MS:2000}
       rate-read-timeout-ms: ${BOOKINGS_ZWG_RATE_READ_TIMEOUT_MS:3000}

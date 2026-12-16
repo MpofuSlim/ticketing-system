@@ -55,7 +55,9 @@ import java.util.UUID;
 @Tag(name = "Organizer Reports",
      description = "Financial reports for an EVENT_ORGANIZER (scoped to their own events) or a " +
                    "SUPER_ADMIN (fleet-wide). Revenue is recognised from CONFIRMED bookings (paid); " +
-                   "admin reversals show as refunds.")
+                   "admin reversals show as refunds. Money is never added across currencies (TIC-180): " +
+                   "per-thing rows carry a `currency` and come one per currency; the revenue summary and " +
+                   "cash-up keep their top-level figures for USD and list every currency in `currencies`.")
 @SecurityRequirement(name = "bearerAuth")
 @PreAuthorize("hasAnyRole('EVENT_ORGANIZER','SUPER_ADMIN','PRODUCT_OFFICER','PRODUCT_MANAGER')")
 public class OrganizerReportController {
@@ -111,22 +113,33 @@ public class OrganizerReportController {
                               "data": {
                                 "sellers": [
                                   { "seller": "organizer@example.com", "sales": 2, "tickets": 3, "taken": 450.00,
-                                    "voids": 1, "returned": 150.00, "net": 300.00 }
+                                    "voids": 1, "returned": 150.00, "net": 300.00, "currency": "USD" },
+                                  { "seller": "organizer@example.com", "sales": 1, "tickets": 1, "taken": 4560.00,
+                                    "voids": 0, "returned": 0.00, "net": 4560.00, "currency": "ZWG" }
                                 ],
-                                "totals": { "sales": 2, "tickets": 3, "taken": 450.00, "voids": 1, "returned": 150.00, "net": 300.00 },
+                                "totals": { "sales": 2, "tickets": 3, "taken": 450.00, "voids": 1, "returned": 150.00, "net": 300.00,
+                                            "currency": "USD" },
                                 "entries": [
                                   { "type": "SALE", "at": "2026-11-20T10:02:00+02:00", "by": "organizer@example.com",
                                     "bookingId": "9b2e4c1a-7d3f-4e5a-8b6c-1a2b3c4d5e6f", "confirmationNumber": "INN-20261120-4F2A9C",
                                     "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "customerName": "Rufaro Moyo",
-                                    "tickets": 2, "amount": 300.00, "reason": null },
+                                    "tickets": 2, "amount": 300.00, "reason": null, "currency": "USD" },
+                                  { "type": "SALE", "at": "2026-11-20T11:15:00+02:00", "by": "organizer@example.com",
+                                    "bookingId": "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f60", "confirmationNumber": "INN-20261120-9C4E21",
+                                    "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "customerName": "Farai Chikwanha",
+                                    "tickets": 1, "amount": 4560.00, "reason": null, "currency": "ZWG" },
                                   { "type": "SALE", "at": "2026-11-20T11:40:00+02:00", "by": "organizer@example.com",
                                     "bookingId": "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "confirmationNumber": "INN-20261120-7B1D03",
                                     "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "customerName": "Tendai Ncube",
-                                    "tickets": 1, "amount": 150.00, "reason": null },
+                                    "tickets": 1, "amount": 150.00, "reason": null, "currency": "USD" },
                                   { "type": "VOID", "at": "2026-11-20T11:52:00+02:00", "by": "organizer@example.com",
                                     "bookingId": "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "confirmationNumber": "INN-20261120-7B1D03",
                                     "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "customerName": "Tendai Ncube",
-                                    "tickets": 1, "amount": 150.00, "reason": "Buyer changed their mind" }
+                                    "tickets": 1, "amount": 150.00, "reason": "Buyer changed their mind", "currency": "USD" }
+                                ],
+                                "currencies": [
+                                  { "sales": 2, "tickets": 3, "taken": 450.00, "voids": 1, "returned": 150.00, "net": 300.00, "currency": "USD" },
+                                  { "sales": 1, "tickets": 1, "taken": 4560.00, "voids": 0, "returned": 0.00, "net": 4560.00, "currency": "ZWG" }
                                 ]
                               },
                               "meta": { "from": "2026-11-20", "to": "2026-11-20", "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
@@ -177,9 +190,14 @@ public class OrganizerReportController {
                               "message": "Add-on sales retrieved",
                               "data": [
                                 { "addOnId": "a1b2c3d4-0e1f-4a2b-8c3d-4e5f6a7b8c02", "name": "Meal voucher",
-                                  "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "categoryName": "VIP", "sold": 30, "revenue": 300.00 },
+                                  "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "categoryName": "VIP", "sold": 30, "revenue": 300.00,
+                                  "currency": "USD" },
                                 { "addOnId": "a1b2c3d4-0e1f-4a2b-8c3d-4e5f6a7b8c01", "name": "Parking pass",
-                                  "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "categoryName": "VIP", "sold": 12, "revenue": 60.00 }
+                                  "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "categoryName": "VIP", "sold": 12, "revenue": 60.00,
+                                  "currency": "USD" },
+                                { "addOnId": "a1b2c3d4-0e1f-4a2b-8c3d-4e5f6a7b8c01", "name": "Parking pass",
+                                  "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6", "categoryName": "VIP", "sold": 2, "revenue": 304.00,
+                                  "currency": "ZWG" }
                               ],
                               "meta": { "from": "2026-10-05", "to": "2026-11-03", "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
                                         "organizerUuid": "8b3a9c0e-9d12-4a3c-9c8a-2a1f0bda1d3e", "platformWide": false }
@@ -304,9 +322,25 @@ public class OrganizerReportController {
                                         "averageOrderValue": 264.84,
                                         "currency": "USD",
                                         "byPaymentMethod": [
-                                          { "method": "INNBUCKS", "label": "InnBucks", "bookings": 101, "ticketsSold": 270, "amount": 26700.00 },
-                                          { "method": "ECOCASH", "label": "EcoCash", "bookings": 21, "ticketsSold": 56, "amount": 5600.00 },
-                                          { "method": "CARD", "label": "Bank card (ZimSwitch)", "bookings": 6, "ticketsSold": 16, "amount": 1600.00 }
+                                          { "method": "INNBUCKS", "label": "InnBucks", "bookings": 101, "ticketsSold": 270, "amount": 26700.00, "currency": "USD" },
+                                          { "method": "ECOCASH", "label": "EcoCash", "bookings": 21, "ticketsSold": 56, "amount": 5600.00, "currency": "USD" },
+                                          { "method": "CARD", "label": "Bank card (ZimSwitch)", "bookings": 6, "ticketsSold": 16, "amount": 1600.00, "currency": "USD" }
+                                        ],
+                                        "currencies": [
+                                          { "currency": "USD", "confirmedBookings": 128, "ticketsSold": 342, "grossRevenue": 34200.00,
+                                            "cashCollected": 33950.00, "pointsRedeemed": 2500.00, "refundedBookings": 3,
+                                            "refundedAmount": 300.00, "netRevenue": 33900.00, "averageOrderValue": 264.84,
+                                            "byPaymentMethod": [
+                                              { "method": "INNBUCKS", "label": "InnBucks", "bookings": 101, "ticketsSold": 270, "amount": 26700.00, "currency": "USD" },
+                                              { "method": "ECOCASH", "label": "EcoCash", "bookings": 21, "ticketsSold": 56, "amount": 5600.00, "currency": "USD" },
+                                              { "method": "CARD", "label": "Bank card (ZimSwitch)", "bookings": 6, "ticketsSold": 16, "amount": 1600.00, "currency": "USD" }
+                                            ] },
+                                          { "currency": "ZWG", "confirmedBookings": 12, "ticketsSold": 30, "grossRevenue": 91200.00,
+                                            "cashCollected": 91200.00, "pointsRedeemed": 0.00, "refundedBookings": 1,
+                                            "refundedAmount": 3040.00, "netRevenue": 88160.00, "averageOrderValue": 7346.67,
+                                            "byPaymentMethod": [
+                                              { "method": "ECOCASH", "label": "EcoCash", "bookings": 12, "ticketsSold": 30, "amount": 88160.00, "currency": "ZWG" }
+                                            ] }
                                         ]
                                       }
                                     }
@@ -368,7 +402,8 @@ public class OrganizerReportController {
                                           "ticketsSold": 320,
                                           "grossRevenue": 32000.00,
                                           "refundedAmount": 200.00,
-                                          "netRevenue": 31800.00
+                                          "netRevenue": 31800.00,
+                                          "currency": "USD"
                                         },
                                         {
                                           "eventId": "9c1f0b2a-3d4e-5f60-7182-93a4b5c6d7e8",
@@ -376,7 +411,17 @@ public class OrganizerReportController {
                                           "ticketsSold": 22,
                                           "grossRevenue": 2200.00,
                                           "refundedAmount": 100.00,
-                                          "netRevenue": 2100.00
+                                          "netRevenue": 2100.00,
+                                          "currency": "USD"
+                                        },
+                                        {
+                                          "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+                                          "confirmedBookings": 12,
+                                          "ticketsSold": 30,
+                                          "grossRevenue": 91200.00,
+                                          "refundedAmount": 3040.00,
+                                          "netRevenue": 88160.00,
+                                          "currency": "ZWG"
                                         }
                                       ]
                                     }
@@ -423,15 +468,23 @@ public class OrganizerReportController {
                                         { "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11", "categoryName": "VIP",
                                           "ticketsSold": 120, "revenue": 13100.00,
                                           "priceTiers": [
-                                            { "priceTierId": "6c1e2d3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", "name": "Early bird", "ticketsSold": 100, "revenue": 10000.00 },
-                                            { "priceTierId": "7d2f3e4a-5b6c-4d7e-9f8a-0b1c2d3e4f5a", "name": "Phase 1", "ticketsSold": 15, "revenue": 1800.00 },
-                                            { "priceTierId": null, "name": "Full price", "ticketsSold": 5, "revenue": 750.00 }
-                                          ] },
+                                            { "priceTierId": "6c1e2d3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", "name": "Early bird", "ticketsSold": 100, "revenue": 10000.00, "currency": "USD" },
+                                            { "priceTierId": "7d2f3e4a-5b6c-4d7e-9f8a-0b1c2d3e4f5a", "name": "Phase 1", "ticketsSold": 15, "revenue": 1800.00, "currency": "USD" },
+                                            { "priceTierId": null, "name": "Full price", "ticketsSold": 5, "revenue": 750.00, "currency": "USD" }
+                                          ],
+                                          "currency": "USD" },
                                         { "categoryId": "1b2c3d4e-5f60-7182-93a4-b5c6d7e8f901", "categoryName": "General",
                                           "ticketsSold": 200, "revenue": 10000.00,
                                           "priceTiers": [
-                                            { "priceTierId": null, "name": "Full price", "ticketsSold": 200, "revenue": 10000.00 }
-                                          ] }
+                                            { "priceTierId": null, "name": "Full price", "ticketsSold": 200, "revenue": 10000.00, "currency": "USD" }
+                                          ],
+                                          "currency": "USD" },
+                                        { "categoryId": "8f1d4a3e-1c0f-4d19-9a0b-1f4d9b6a7c11", "categoryName": "VIP",
+                                          "ticketsSold": 10, "revenue": 30400.00,
+                                          "priceTiers": [
+                                            { "priceTierId": "6c1e2d3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f", "name": "Early bird", "ticketsSold": 10, "revenue": 30400.00, "currency": "ZWG" }
+                                          ],
+                                          "currency": "ZWG" }
                                       ]
                                     }
                                     """))),
@@ -478,8 +531,9 @@ public class OrganizerReportController {
                                       "code": "200 OK",
                                       "message": "Sales time-series retrieved",
                                       "data": [
-                                        { "bucketStart": "2026-05-04", "confirmedBookings": 18, "ticketsSold": 47, "revenue": 4700.00 },
-                                        { "bucketStart": "2026-05-05", "confirmedBookings": 22, "ticketsSold": 61, "revenue": 6100.00 }
+                                        { "bucketStart": "2026-05-04", "confirmedBookings": 18, "ticketsSold": 47, "revenue": 4700.00, "currency": "USD" },
+                                        { "bucketStart": "2026-05-04", "confirmedBookings": 2, "ticketsSold": 5, "revenue": 15200.00, "currency": "ZWG" },
+                                        { "bucketStart": "2026-05-05", "confirmedBookings": 22, "ticketsSold": 61, "revenue": 6100.00, "currency": "USD" }
                                       ]
                                     }
                                     """))),
@@ -524,9 +578,10 @@ public class OrganizerReportController {
                     description = "CSV body (no ApiResult envelope)",
                     content = @Content(mediaType = "text/csv",
                             examples = @ExampleObject(name = "CSV", value = """
-                                    confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod
-                                    INN-20260502-AB12CD,3fa85f64-5717-4562-b3fc-2c963f66afa6,2026-05-02T15:45:00,2,180.00,180.00,0.00,+2637****6789,Alice Moyo,Tendai Ncube,EARLY10,20.00,EcoCash
-                                    INN-20260503-CD34EF,3fa85f64-5717-4562-b3fc-2c963f66afa6,2026-05-03T09:12:00,1,100.00,80.00,20.00,+2637****0000,Carol Dube,,,,InnBucks
+                                    confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod,assignedNumbers,seats,fares,currency
+                                    INN-20260502-AB12CD,3fa85f64-5717-4562-b3fc-2c963f66afa6,2026-05-02T15:45:00,2,180.00,180.00,0.00,+2637****6789,Alice Moyo,Tendai Ncube,EARLY10,20.00,EcoCash,,,,USD
+                                    INN-20260503-CD34EF,3fa85f64-5717-4562-b3fc-2c963f66afa6,2026-05-03T09:12:00,1,100.00,80.00,20.00,+2637****0000,Carol Dube,,,,InnBucks,,,,USD
+                                    INN-20260503-EF56AB,3fa85f64-5717-4562-b3fc-2c963f66afa6,2026-05-03T10:30:00,1,3040.00,3040.00,0.00,+2637****1111,Farai Chikwanha,,,,EcoCash,,,,ZWG
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Invalid range"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Not an EVENT_ORGANIZER")

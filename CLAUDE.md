@@ -1822,6 +1822,10 @@ codes for agents; voids stay the organizer's; cash handovers are recorded.
   to ALL TIME when `from`/`to` are omitted, unlike the other organizer reports,
   on purpose: cash older than 30 days must not drop out of "cash owed". The
   cash-up counts CASH only and puts an agent's void on the agent's till.
+  **Each currency apart (TIC-180):** every figure is kept per currency; a row's
+  and the totals' own fields are the cell currency's (USD) and `currencies`
+  lists each. A handover names its `currency` (default the cell's) and reduces
+  only what is owed in it; commission on a ZWG sale is in ZWG.
 - **`IdempotencyFilter` scopes an email-less session by `userUuid`.** App
   sessions have no email and used to be scoped by IP, which behind the gateway
   is the gateway's: every app session shared one scope.
@@ -3772,6 +3776,11 @@ spreadsheet it becomes a column of figures about nothing in particular. The five
 - **The CSV export puts the period in the FILENAME**, not a preamble row: a
   leading comment line breaks every parser that treats line 1 as the header, and
   the filename is what survives into someone's Downloads folder.
+- **`meta` says nothing about currency, on purpose (TIC-180).** A report can
+  hold USD and ZWG at once, so the currency is on each row (and the summary's
+  and cash-up's top level is the cell currency's, with `currencies` beside it);
+  a single meta currency would describe only part of the body. See "Reports,
+  cash-up, agents and invoices split by currency".
 
 ## Notifications are a RESOURCE, not three list fetches (user-service V37)
 
@@ -4355,8 +4364,11 @@ the same hook loyalty's voucher report uses) and booking-service records it once
   `netRevenue`, so the rows always add up to it, to `confirmedBookings` and to
   `ticketsSold`; a booking with no rail is `NOT_RECORDED` / "Not recorded",
   never dropped. Refunds are in no row. The CSV export stays one row per
-  booking with the method as its last column: a totals block under it would
-  break every parser that reads the file as a table.
+  booking (the method was its last column until TIC-75's fares and TIC-180's
+  `currency` were appended after it): a totals block under it would break
+  every parser that reads the file as a table. **Since TIC-180 the split is
+  per currency**: the top-level `byPaymentMethod` is the cell currency's (each
+  row carries `currency`) and each block in `currencies` has its own.
 - **History is filled once by `scripts/backfill-booking-payment-rail.sh`**
   (dry run by default, `APPLY=1` to write; reads payment-service's paid
   booking payments, writes only NULL rails on CONFIRMED bookings). A booking
@@ -4396,7 +4408,9 @@ and a window (`starts_at` / `ends_at`, organizer's local time in, UTC stored).
   `POST /bookings/promo-codes`, `PUT /bookings/promo-codes/{id}` (terms only; the
   event and the code text never change; `active: false` switches it off; no
   delete, since bookings name it), `GET /bookings/promo-codes?eventId=` (with
-  `uses` and `discountGiven`; platform staff read any event), and the public
+  `uses` and `discountGiven`; platform staff read any event; since TIC-180
+  `discountGiven` is the cell currency's and `discountGivenByCurrency` lists
+  each currency, while `uses` counts every booking), and the public
   `POST /bookings/promo-codes/check` (permitAll for that exact path; not a
   reservation, and it cannot check the buyer's own limit). The organizer's
   ownership is asked of event-service with no transaction open
@@ -6909,8 +6923,9 @@ InnRewards' platform rate (InnRewards PR #305,
   (`old_price` / `new_price` hold ZWG amounts for that type). Shown as
   `zwgPrice` on the listing and booking-service's capacity read; copied onto
   series dates. The USD `price` never moves with it.
-- **Charging in ZWG** is booking-service's (next section). **Not yet built:**
-  per-currency reports, cash-up, agents' totals and invoices.
+- **Charging in ZWG** is booking-service's (next section); the reports,
+  cash-up, agents' totals, invoices and seat-service's analytics are split by
+  currency (the section after it).
 - **Deploy:** seat-service and event-service, either order. Both migrations
   are one nullable column and a CHECK; rollback is clean.
 - Pinned by `ZwgPricePostgresIT`, `ZwgPriceRulesTest` (seat-service) and the
@@ -6928,14 +6943,15 @@ rate). Owner decisions (2026-12-16): USD only, or USD and ZWG (official rate or
 own prices), never ZWG only; own prices are one ZWG price per ticket type and
 everything else follows that type's ratio, rounded to whole ZiG; official rate
 = InnRewards' platform rate; refund in the currency paid; commission on ZWG
-billed in ZWG (that, and every report, is the next PR).
+billed in ZWG (part 3, the next section).
 
 - **The switch** `app.booking.zwg.enabled` (`BOOKINGS_ZWG_ENABLED`, default
-  **false**, committed false in `cell.zw.env`, so OFF in production until the
-  reports are split by currency). Off, or no ZWG wiring (a hand-built
-  `BookingService`): a ZWG request is 409 `CURRENCY_NOT_OFFERED` "This event
-  sells in USD only." before anything is read or held. A USD booking behaves
-  exactly as before either way.
+  **true** since part 3 split every report by currency, committed true in
+  `cell.zw.env`, so ON in production once part 3 ships; an event still sells
+  in ZWG only when its organizer sets `zwgPricing`). Off, or no ZWG wiring (a
+  hand-built `BookingService`): a ZWG request is 409 `CURRENCY_NOT_OFFERED`
+  "This event sells in USD only." before anything is read or held. A USD
+  booking behaves exactly as before either way.
 - **The request field** `currency`: `USD` (the default, the cell's
   `innbucks.currency`) or `ZWG`, any case; anything else is 400 "Validation
   failed", `data.currency` "Must be USD or ZWG." (`@Pattern`).
@@ -6994,9 +7010,10 @@ billed in ZWG (that, and every report, is the next PR).
 - **Every money text about ONE booking is in its currency**: the WhatsApp
   caption, the receipt email (total, prices, add-ons), the ticket page and HTML
   email, refunds owed (`booking_refunds.currency` = the booking's) and the
-  postponement offer and its wording. Not changed: the price-tier reminder
-  (about an event's tier, not a booking; it still prints the USD tier price
-  bare).
+  postponement offer and its wording. The price-tier reminder (about an
+  event's tier, not a booking) prints the tier's price with the cell's
+  currency since part 3: "$100.00" on WhatsApp, "USD 100.00" in the SMS (the
+  gateway has never been proven to take "$").
 - **The public quote** `GET /bookings/currencies/{eventId}` (permitAll for
   exactly that GET, `Cache-Control: public, max-age=60`, on the existing
   `/bookings/**` route): `{eventId, currencies, zwgPricing, rate:
@@ -7007,19 +7024,17 @@ billed in ZWG (that, and every report, is the next PR).
   only. An unpublished or unknown event is the booking's 404 `EVENT_NOT_FOUND`;
   event-service not answering is 503 `TRY_AGAIN`. ZWG not offered (switch off,
   USD only, no rate, InnRewards down) leaves ZWG out, never an error.
-- **NOT split by currency yet (the next PR):** the organizer revenue summary,
-  by-event, by-category and tier revenue, time series, add-on sales, the
-  bookings CSV, cash-up, sales-agent totals and handovers, promo
-  `discountGiven`, invoices (`InvoiceAggregationRepository` sums
-  `totalAmount`) and seat-service's analytics revenue. They would add ZWG to
-  USD, which is why the switch stays off in production until that PR.
+- **Every cross-booking money sum is split by currency** since part 3 (next
+  section): ZWG is never added to USD anywhere.
 - **Deploy order:** InnRewards #305 (the rate endpoint) and part 1's services
   (event-service V36, seat-service V14) first, then booking-service. payment-
   service unchanged. V50 is four nullable columns and two CHECKs (NOT VALID,
   then validated; `lock_timeout` 10s).
 - **Rollback:** the previous image ignores the columns, but it would show a ZWG
   booking's ZWG amounts as USD (and payment-service would then charge them in
-  USD). Roll back only with the switch off and no ZWG booking made.
+  USD). Roll back only with the switch off and no ZWG booking made. Since
+  part 3 the switch defaults on, so rolling back past part 2 needs
+  `BOOKINGS_ZWG_ENABLED=false` first.
 - Pinned by `ZwgPricesTest`, `BookingZwgPricingTest`, `CurrencyQuoteTest`,
   `LoyaltyExchangeRateClientContractTest`, `ZwgBookingPostgresIT`, the ZWG cases
   in `TicketDeliveryServiceTest`, `TicketRenderingServiceTest`,
@@ -7027,6 +7042,117 @@ billed in ZWG (that, and every report, is the next PR).
   payment-service the ZWG cases in `PaynowPaymentServiceTest`,
   `EcocashPaymentServiceTest`, `InnbucksPaymentServiceTest` and
   `ZimswitchCardPaymentServiceTest`.
+
+## Reports, cash-up, agents and invoices split by currency (booking-service V51, seat-service, TIC-180 part 3)
+
+**Since a booking can be paid in ZWG (V50), every money figure that adds up
+more than one booking is grouped by the currency it was paid in, and USD and
+ZWG are never added together anywhere.** Owner decisions (2026-12-16): never a
+total across currencies; commission on ZWG sales is billed in ZWG; ZWG is on
+by default once this ships. A booking with no currency (made before V50) is
+the cell's (`innbucks.currency`, USD).
+
+- **One rule, one helper** (`service/ReportCurrencies`): `of(booking, cell)`,
+  `normalize(stored, cell)` (NULL or blank = the cell's), and `order(cell)`:
+  the cell currency first, then the others by code. Every split below uses it;
+  a new money sum over bookings must too.
+- **The shapes** (all additive; a USD-only organizer reads exactly as before,
+  with `"currency": "USD"` added):
+  - **Per-thing rows gain `currency` and come once per (thing, currency)**, the
+    cell's rows first: by-event (`EventRevenueDTO`), by-category and each of its
+    tiers (`CategoryRevenueDTO`, `PriceTierRevenueDTO`), the time series (one
+    bucket per day or week and currency), add-on sales, the summary's
+    `byPaymentMethod` rows, cash-up sellers and entries.
+  - **The revenue summary** keeps every top-level field (counts included) for
+    the cell currency ONLY and adds `currencies: [{currency, confirmedBookings,
+    ticketsSold, grossRevenue, cashCollected, pointsRedeemed, refundedBookings,
+    refundedAmount, netRevenue, averageOrderValue, byPaymentMethod}]`, one per
+    currency with activity, USD first (`CurrencyRevenueDTO`). A summary with
+    only ZWG activity has a zero USD top level.
+  - **Cash-up**: a till is one row per (seller, currency); `totals` is the cell
+    currency's (zeros when none), and `currencies: [Totals]` lists each
+    currency's totals (`Totals.currency`).
+  - **Bookings CSV**: `currency` appended as the LAST column (positional
+    parsers keep working). Never sum an amount column without grouping by it.
+  - **Sales agents** (`/event-organizer/reports/sales-agents`, `my-sales`): an
+    agent row's and the totals' own figures are the cell currency's, plus
+    `currency` and `currencies` (each currency's ticketsSold, cash taken and
+    voided, online sales, commission, handed over, cash owed). Cash owed is
+    owed in its own currency: a ZWG handover never reduces USD owed.
+  - **Cash handovers** take an optional `currency` (USD, the default, or ZWG,
+    any case; else 400 "Validation failed", `data.currency` "Must be USD or
+    ZWG."). `agent_cash_handovers.currency` existed since V36 (NOT NULL, the
+    cell's), so no migration.
+  - **Promo codes**: `uses` still counts every currency (it is what `max_uses`
+    counts); `discountGiven` is the cell currency's alone and
+    `discountGivenByCurrency: [{currency, uses, discountGiven}]` lists each
+    (`summarizePromoCodeUses` groups by `b.currency`).
+  - **Invoice dashboard** (`GET /invoices/summary`): top level = the cell
+    currency's invoices; `currencies` lists each.
+  - **seat-service analytics** (`GET /seat-categories/analytics`): pending,
+    paid, potential and projected revenue count only bookings in the cell
+    currency (`currency`); the ZWG revenue is in `otherCurrencies:
+    [{currency, pendingRecords, paidRecords, pendingRevenue, paidRevenue}]` per
+    category and in the totals. Record counts still count every booking, so
+    `projectedRevenue` leaves ZWG sales out (stated, not fixed: a projection in
+    one currency cannot include them). seat-service reads `currency` off
+    booking-service's `CategoryBookingDTO` (null = the cell's) and its own
+    `innbucks.currency` (`INNBUCKS_CURRENCY`).
+- **Invoices: one per (organizer, period, currency)** (V51). Design chosen
+  over a multi-currency invoice with currency on the line items because an
+  invoice carries one total, one tax amount and one "amount due", and an
+  organizer pays a USD bill and a ZWG bill separately; per-line currencies
+  would make every total on the invoice ambiguous.
+  - The aggregation queries group by `b.currency` as STORED (NULL for pre-V50
+    rows); `InvoiceService.toLines` folds NULL into the cell currency and merges
+    it with that event's USD row. `EventRevenueLine` carries `currency`.
+  - `InvoiceService.generateOne` / `generateScheduled` split an organizer's
+    lines by currency (cell first) and generate each currency on its own
+    (one failing never stops the other); both now return the list generated.
+    `InvoiceGenerator.generate(org, start, end, currency, lines)` refuses a
+    line in another currency (`IllegalArgumentException`) rather than add it.
+  - **The invoice's `currency` is the sales currency.** The organizer's
+    billing-config `currency` no longer labels invoices (it only ever
+    labelled USD amounts; its Swagger says so). USD invoices compute exactly
+    as before.
+  - **"Never a day twice" applies per currency**:
+    `findLatestOverlappingPeriodEnd(org, start, end, currency)`, so a USD
+    invoice never covers ZWG days; the partial-period re-aggregation keeps only
+    that currency's lines. The idempotency check is
+    `existsBy…AndCurrency`.
+  - **V51** upper-cases/trims stored invoice currencies, drops
+    `uq_event_invoice_org_period` and adds `uq_event_invoice_org_period_currency
+    (organizer_uuid, period_start, period_end, currency)` (`lock_timeout` 10s;
+    a small table). **Before deploying, check every invoice reads the cell
+    currency:** `SELECT currency, COUNT(*) FROM event_invoices GROUP BY 1;` A
+    row labelled otherwise (a billing config set to another code) would no
+    longer cover its USD days.
+  - `booking.invoicing.billed_amount` now carries a `currency` tag (the cell's
+    registered at startup, others on first use): never sum across tags.
+- **The switch flips on**: `app.booking.zwg.enabled` defaults true
+  (`ZwgProperties`, `application.yaml`) and `cell.zw.env` commits
+  `BOOKINGS_ZWG_ENABLED=true`. **A live cell whose `cell-zw` ConfigMap still
+  holds `false` keeps ZWG off** (the env var beats the default): patch that one
+  key to `true` (`kubectl patch`, one key at a time) when production should sell
+  in ZWG, then restart booking-service.
+- **Deploy order:** booking-service (V51) and seat-service, either order
+  (seat-service reads `currency` when booking-service sends it; an older
+  booking-service sends none and every row is the cell's). No other service
+  changes. Patch the ConfigMap key last.
+- **Rollback:** booking-service: V51 is a constraint swap; the previous image's
+  existence check ignores currency, so with any ZWG invoice present it would
+  treat the period as invoiced (it never double-bills; it under-bills). Before
+  rolling back, switch ZWG off. seat-service rolls back cleanly (it ignores
+  the field).
+- Pinned by `OrganizerReportCurrencyTest` (every split, USD-only unchanged,
+  mixed never added), `SalesAgentReportServiceTest` (the `*Zwg*` / currency
+  cases), `PromoCodeServiceTest.list_neverAddsAZwgDiscountToTheUsdOne`,
+  `InvoiceServiceTest` (TIC-180 cases), `InvoiceGeneratorTest`
+  (`generate_aZwgInvoice_*`, `generate_refusesALineInAnotherCurrency_*`,
+  `generate_isInTheSalesCurrency_*`), `InvoiceAggregationIT` (grouping by
+  stored currency, one invoice per currency, overlap per currency),
+  `AgentHandoverRequestCurrencyTest`, `PriceTierReminderServiceTest` and
+  seat-service's `SeatCategoryAnalyticsCurrencyTest`.
 
 ## Assigned ticket numbers: bib and seat numbers (booking-service V34)
 
@@ -7142,7 +7268,9 @@ the same window as online.
   `net` = what the till should hold, with every entry. The revenue summary's
   `byPaymentMethod` gains a CASH row; a voided sale counts as a refund there
   (CANCELLED + `availabilityReleased`, the reversal's own shape). Invoicing
-  sums confirmed totals, so cash sales carry commission.
+  sums confirmed totals, so cash sales carry commission. Since TIC-180 a till
+  is one row per (seller, currency): ZWG cash is counted apart, never added to
+  USD (`totals` is USD, `currencies` lists each).
 - **Residuals, stated:** a void of a sale whose event event-service no longer
   answers for (deleted) is a 503 until it does; a void that loses the ticket
   re-check after releasing event-service's availability leaves that display
@@ -7184,6 +7312,12 @@ Organizers are billed for the events that ENDED in a period (#614), and only
   That costs one more event-service call; if it can't be answered, the
   organizer is skipped until the next run. An admin `POST /invoices/generate`
   invoice covers its days too. The unique key stays the backstop for races.
+- **One invoice per currency (TIC-180, V51).** Commission on ZWG sales is
+  billed in ZWG on its own invoice; the key is `(organizer, period, currency)`
+  and "never a day twice" is applied per currency (a USD invoice never covers
+  ZWG days). The invoice's `currency` is the sales currency, not the billing
+  config's label. See "Reports, cash-up, agents and invoices split by
+  currency".
 - **Costs, stated:**
   - A commission rate set today applies to periods in the catch-up window that
     have no invoice yet. Rates carry no effective date, as before; the reach is

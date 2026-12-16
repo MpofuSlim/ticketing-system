@@ -16,5 +16,7 @@ public record AddOnSalesDTO(
         @Schema(example = "3fa85f64-5717-4562-b3fc-2c963f66afa6") UUID eventId,
         @Schema(example = "VIP") String categoryName,
         @Schema(example = "12") long sold,
-        @Schema(example = "60.00") BigDecimal revenue) {
+        @Schema(example = "60.00") BigDecimal revenue,
+        @Schema(description = "The currency of revenue (TIC-180). An add-on sold in USD and ZWG has one row "
+                + "per currency.", example = "USD") String currency) {
 }

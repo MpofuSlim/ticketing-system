@@ -61,6 +61,10 @@ public class PromoCodeService {
     private final TransactionTemplate writeTx;
     private Clock clock = Clock.systemUTC();
 
+    /** The cell's currency: the discount on a booking made before V50 (no currency of its own) is in it. */
+    @Value("${innbucks.currency:USD}")
+    private String cellCurrency = "USD";
+
     public PromoCodeService(PromoCodeRepository promoCodeRepository,
                             BookingRepository bookingRepository,
                             ObjectProvider<EventServiceClient> eventClientProvider,
@@ -147,7 +151,7 @@ public class PromoCodeService {
         }
         return TransactionPhases.inTransaction(readTx, () -> {
             List<PromoCode> codes = promoCodeRepository.findByEventIdOrderByCreatedAtDesc(eventId);
-            Map<UUID, BookingRepository.PromoCodeUsage> usage =
+            Map<UUID, List<BookingRepository.PromoCodeUsage>> usage =
                     usage(codes.stream().map(PromoCode::getId).toList());
             return codes.stream().map(c -> toDto(c, usage.get(c.getId()))).toList();
         });
@@ -189,11 +193,12 @@ public class PromoCodeService {
         return promoCodeRepository.findById(id).orElseThrow(() -> new NotFoundException("Promo code not found"));
     }
 
-    private Map<UUID, BookingRepository.PromoCodeUsage> usage(List<UUID> ids) {
-        Map<UUID, BookingRepository.PromoCodeUsage> byId = new HashMap<>();
+    /** Each code's usage rows, one per currency it was used in. */
+    private Map<UUID, List<BookingRepository.PromoCodeUsage>> usage(List<UUID> ids) {
+        Map<UUID, List<BookingRepository.PromoCodeUsage>> byId = new HashMap<>();
         if (!ids.isEmpty()) {
             bookingRepository.summarizePromoCodeUses(ids, Booking.BookingStatus.CANCELLED)
-                    .forEach(row -> byId.put(row.getPromoCodeId(), row));
+                    .forEach(row -> byId.computeIfAbsent(row.getPromoCodeId(), k -> new ArrayList<>()).add(row));
         }
         return byId;
     }
@@ -283,7 +288,31 @@ public class PromoCodeService {
         }
     }
 
-    private PromoCodeDTO toDto(PromoCode code, BookingRepository.PromoCodeUsage usage) {
+    /**
+     * The code as the organizer sees it. {@code uses} counts every currency
+     * (it is what max_uses counts); {@code discountGiven} is the cell
+     * currency's alone, and {@code discountGivenByCurrency} lists each
+     * currency apart (TIC-180): a ZWG discount is never added to a USD one.
+     */
+    private PromoCodeDTO toDto(PromoCode code, List<BookingRepository.PromoCodeUsage> usage) {
+        String cell = ReportCurrencies.cell(cellCurrency);
+        Map<String, long[]> uses = new java.util.TreeMap<>(ReportCurrencies.order(cell));
+        Map<String, BigDecimal> discounts = new HashMap<>();
+        for (BookingRepository.PromoCodeUsage row : usage == null ? List.<BookingRepository.PromoCodeUsage>of() : usage) {
+            String cur = ReportCurrencies.normalize(row.getCurrency(), cell);
+            uses.computeIfAbsent(cur, k -> new long[1])[0] += row.getUses() == null ? 0L : row.getUses();
+            discounts.merge(cur, row.getDiscountGiven() == null ? BigDecimal.ZERO : row.getDiscountGiven(),
+                    BigDecimal::add);
+        }
+        long totalUses = 0;
+        List<PromoCodeDTO.CurrencyDiscount> byCurrency = new ArrayList<>(uses.size());
+        for (Map.Entry<String, long[]> e : uses.entrySet()) {
+            totalUses += e.getValue()[0];
+            byCurrency.add(new PromoCodeDTO.CurrencyDiscount(e.getKey(), e.getValue()[0],
+                    discounts.get(e.getKey()).setScale(2, java.math.RoundingMode.HALF_UP)));
+        }
+        BigDecimal cellDiscount = discounts.getOrDefault(cell, BigDecimal.ZERO)
+                .setScale(2, java.math.RoundingMode.HALF_UP);
         return PromoCodeDTO.builder()
                 .id(code.getId())
                 .eventId(code.getEventId())
@@ -297,9 +326,9 @@ public class PromoCodeService {
                 .endsAt(code.getEndsAt())
                 .categoryIds(new ArrayList<>(code.getCategoryIds()))
                 .active(code.isActive())
-                .uses(usage == null || usage.getUses() == null ? 0L : usage.getUses())
-                .discountGiven(usage == null || usage.getDiscountGiven() == null
-                        ? BigDecimal.ZERO.setScale(2, java.math.RoundingMode.UNNECESSARY) : usage.getDiscountGiven())
+                .uses(totalUses)
+                .discountGiven(cellDiscount)
+                .discountGivenByCurrency(byCurrency)
                 .createdAt(code.getCreatedAt())
                 .build();
     }

@@ -1064,7 +1064,10 @@ public class SeatCategoryController {
                     "category would take if every remaining ticket sold now: the tickets held or sold at the " +
                     "price they were booked at, plus the unsold ones at the price each would cost now (the " +
                     "open price tiers in order, e.g. 10 left at the early-bird price, then the full price). " +
-                    "Null when booking-service could not be asked."
+                    "Null when booking-service could not be asked. " +
+                    "Every revenue figure is in `currency` (USD) and counts only bookings paid in it; " +
+                    "bookings paid in ZWG (TIC-180) are counted in the records but their revenue is only in " +
+                    "`otherCurrencies`, never added to USD (so `projectedRevenue` leaves ZWG sales out)."
     )
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -1093,7 +1096,12 @@ public class SeatCategoryController {
                                           "paidRevenue": 4140.00,
                                           "potentialRevenue": 8000.00,
                                           "projectedRevenue": 7800.00,
-                                          "mostRecentBookingAt": "2026-05-02T15:45:00"
+                                          "mostRecentBookingAt": "2026-05-02T15:45:00",
+                                          "currency": "USD",
+                                          "otherCurrencies": [
+                                            { "currency": "ZWG", "pendingRecords": 0, "paidRecords": 2,
+                                              "pendingRevenue": 0, "paidRevenue": 6080.00 }
+                                          ]
                                         },
                                         "categories": [
                                           {
@@ -1119,6 +1127,11 @@ public class SeatCategoryController {
                                               "potentialRevenue": 5000.00,
                                               "projectedRevenue": 4800.00,
                                               "mostRecentBookingAt": "2026-05-02T15:45:00",
+                                              "currency": "USD",
+                                              "otherCurrencies": [
+                                                { "currency": "ZWG", "pendingRecords": 0, "paidRecords": 2,
+                                                  "pendingRevenue": 0, "paidRevenue": 6080.00 }
+                                              ],
                                               "pageNumber": 0,
                                               "pageSize": 20,
                                               "totalPages": 2,
@@ -1138,7 +1151,8 @@ public class SeatCategoryController {
                                                   "priceAtBooking": 100.00,
                                                   "bookedAt": "2026-05-02T15:45:00",
                                                   "updatedAt": "2026-05-02T15:45:00",
-                                                  "expiresAt": null
+                                                  "expiresAt": null,
+                                                  "currency": "USD"
                                                 },
                                                 {
                                                   "bookingId": "b4c0d2e3-2345-6789-abcd-ef0123456789",
@@ -1155,7 +1169,8 @@ public class SeatCategoryController {
                                                   "priceAtBooking": 100.00,
                                                   "bookedAt": "2026-05-02T15:43:30",
                                                   "updatedAt": "2026-05-02T15:43:30",
-                                                  "expiresAt": "2026-05-02T15:48:30"
+                                                  "expiresAt": "2026-05-02T15:48:30",
+                                                  "currency": "USD"
                                                 }
                                               ]
                                             }
@@ -1183,6 +1198,8 @@ public class SeatCategoryController {
                                               "potentialRevenue": 3000.00,
                                               "projectedRevenue": 3000.00,
                                               "mostRecentBookingAt": "2026-05-02T14:00:00",
+                                              "currency": "USD",
+                                              "otherCurrencies": [],
                                               "pageNumber": 0,
                                               "pageSize": 20,
                                               "totalPages": 1,

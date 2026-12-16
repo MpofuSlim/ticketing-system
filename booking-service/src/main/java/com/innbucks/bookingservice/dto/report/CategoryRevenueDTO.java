@@ -26,5 +26,8 @@ public record CategoryRevenueDTO(
         @Schema(example = "12000.00") BigDecimal revenue,
         @Schema(description = "The same tickets and revenue by price tier, in the order each tier first "
                 + "sold; tickets at no tier are the \"Full price\" row, always last.")
-        List<PriceTierRevenueDTO> priceTiers
+        List<PriceTierRevenueDTO> priceTiers,
+        @Schema(description = "The currency of revenue and of every tier's revenue (TIC-180). A ticket class "
+                + "sold in USD and ZWG has one row per currency.", example = "USD")
+        String currency
 ) { }

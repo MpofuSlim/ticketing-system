@@ -13,4 +13,7 @@ public interface OrganizerEventTicketRow {
     UUID getEventId();
 
     long getTicketsSold();
+
+    /** The bookings' currency (TIC-180); NULL for bookings made before V50, which are the cell's. */
+    String getCurrency();
 }

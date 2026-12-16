@@ -24,7 +24,13 @@ import java.util.UUID;
  *       immune to the money fan-out, and ticket count is informational on the
  *       invoice line.</li>
  * </ul>
- * The service merges the two by (organizer, event) and (optionally) one organizer.
+ * The service merges the two by (organizer, event, currency) and (optionally) one organizer.
+ *
+ * <p><b>Grouped by currency too (TIC-180).</b> A ZWG booking's total is in ZWG,
+ * so it is never summed with a USD one: every query groups by
+ * {@code b.currency} as stored, NULL for rows made before V50 (the cell's
+ * currency). The service folds NULL into the cell currency and issues one
+ * invoice per currency.
  *
  * <p><b>Scoping changed with event-completion billing.</b> The {@code ...ForEvents}
  * pair below scopes by the EVENTS that ended in the billing period, with no date
@@ -44,13 +50,14 @@ public interface InvoiceAggregationRepository extends Repository<Booking, UUID> 
         SELECT b.tenantUserUuid AS organizerUuid,
                b.eventId AS eventId,
                COUNT(b) AS confirmedBookings,
-               COALESCE(SUM(b.totalAmount), 0) AS grossSales
+               COALESCE(SUM(b.totalAmount), 0) AS grossSales,
+               b.currency AS currency
         FROM Booking b
         WHERE b.status = com.innbucks.bookingservice.entity.Booking.BookingStatus.CONFIRMED
           AND b.tenantUserUuid IS NOT NULL
           AND b.createdAt >= :start AND b.createdAt < :end
           AND (:organizerUuid IS NULL OR b.tenantUserUuid = :organizerUuid)
-        GROUP BY b.tenantUserUuid, b.eventId
+        GROUP BY b.tenantUserUuid, b.eventId, b.currency
     """)
     List<OrganizerEventRevenueRow> aggregateConfirmedRevenue(@Param("organizerUuid") UUID organizerUuid,
                                                              @Param("start") LocalDateTime start,
@@ -59,13 +66,14 @@ public interface InvoiceAggregationRepository extends Repository<Booking, UUID> 
     @Query("""
         SELECT b.tenantUserUuid AS organizerUuid,
                b.eventId AS eventId,
-               COUNT(i) AS ticketsSold
+               COUNT(i) AS ticketsSold,
+               b.currency AS currency
         FROM Booking b JOIN b.items i
         WHERE b.status = com.innbucks.bookingservice.entity.Booking.BookingStatus.CONFIRMED
           AND b.tenantUserUuid IS NOT NULL
           AND b.createdAt >= :start AND b.createdAt < :end
           AND (:organizerUuid IS NULL OR b.tenantUserUuid = :organizerUuid)
-        GROUP BY b.tenantUserUuid, b.eventId
+        GROUP BY b.tenantUserUuid, b.eventId, b.currency
     """)
     List<OrganizerEventTicketRow> aggregateTicketCounts(@Param("organizerUuid") UUID organizerUuid,
                                                         @Param("start") LocalDateTime start,
@@ -82,13 +90,14 @@ public interface InvoiceAggregationRepository extends Repository<Booking, UUID> 
         SELECT b.tenantUserUuid AS organizerUuid,
                b.eventId AS eventId,
                COUNT(b) AS confirmedBookings,
-               COALESCE(SUM(b.totalAmount), 0) AS grossSales
+               COALESCE(SUM(b.totalAmount), 0) AS grossSales,
+               b.currency AS currency
         FROM Booking b
         WHERE b.status = com.innbucks.bookingservice.entity.Booking.BookingStatus.CONFIRMED
           AND b.tenantUserUuid IS NOT NULL
           AND b.eventId IN :eventIds
           AND (:organizerUuid IS NULL OR b.tenantUserUuid = :organizerUuid)
-        GROUP BY b.tenantUserUuid, b.eventId
+        GROUP BY b.tenantUserUuid, b.eventId, b.currency
     """)
     List<OrganizerEventRevenueRow> aggregateConfirmedRevenueForEvents(@Param("organizerUuid") UUID organizerUuid,
                                                                       @Param("eventIds") List<UUID> eventIds);
@@ -96,13 +105,14 @@ public interface InvoiceAggregationRepository extends Repository<Booking, UUID> 
     @Query("""
         SELECT b.tenantUserUuid AS organizerUuid,
                b.eventId AS eventId,
-               COUNT(i) AS ticketsSold
+               COUNT(i) AS ticketsSold,
+               b.currency AS currency
         FROM Booking b JOIN b.items i
         WHERE b.status = com.innbucks.bookingservice.entity.Booking.BookingStatus.CONFIRMED
           AND b.tenantUserUuid IS NOT NULL
           AND b.eventId IN :eventIds
           AND (:organizerUuid IS NULL OR b.tenantUserUuid = :organizerUuid)
-        GROUP BY b.tenantUserUuid, b.eventId
+        GROUP BY b.tenantUserUuid, b.eventId, b.currency
     """)
     List<OrganizerEventTicketRow> aggregateTicketCountsForEvents(@Param("organizerUuid") UUID organizerUuid,
                                                                  @Param("eventIds") List<UUID> eventIds);

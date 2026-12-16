@@ -156,11 +156,10 @@ public class InvoiceScheduler {
                 continue; // billed under their own cycle's pass
             }
             onCycle++;
-            if (invoiceService.generateScheduled(organizer, period, entry.getValue()).isPresent()) {
-                generated++;
-            }
+            // One invoice per currency the organizer sold in (TIC-180).
+            generated += invoiceService.generateScheduled(organizer, period, entry.getValue()).size();
         }
-        log.info("Invoice generation cycle={} period={}..{}: {} organizer(s) with revenue, {} on this cycle, {} generated",
+        log.info("Invoice generation cycle={} period={}..{}: {} organizer(s) with revenue, {} on this cycle, {} invoice(s) generated",
                 cycle, period.start(), period.endInclusive(), byOrganizer.size(), onCycle, generated);
     }
 

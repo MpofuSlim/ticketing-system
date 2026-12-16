@@ -61,6 +61,10 @@ public class PromoCodeController {
               "active": true,
               "uses": 37,
               "discountGiven": 555.00,
+              "discountGivenByCurrency": [
+                { "currency": "USD", "uses": 33, "discountGiven": 555.00 },
+                { "currency": "ZWG", "uses": 4, "discountGiven": 1200.00 }
+              ],
               "createdAt": "2026-08-25T08:00:00+02:00"
             }""";
 
@@ -85,6 +89,7 @@ public class PromoCodeController {
                                     + "\"discountValue\": 10.00, \"maxUses\": 100, \"maxUsesPerCustomer\": 1, "
                                     + "\"startsAt\": null, \"endsAt\": \"2026-09-08T23:59:59+02:00\", "
                                     + "\"categoryIds\": [], \"active\": true, \"uses\": 0, \"discountGiven\": 0.00, "
+                                    + "\"discountGivenByCurrency\": [], "
                                     + "\"createdAt\": \"2026-08-25T08:00:00+02:00\" } }"))),
             @ApiResponse(responseCode = "400", description = "A bad code or term",
                     content = @Content(mediaType = "application/json", examples = {

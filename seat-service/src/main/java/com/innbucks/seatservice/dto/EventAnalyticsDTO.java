@@ -20,6 +20,12 @@ import java.util.UUID;
 // category's `bookings.items` list is sliced to that page. The aggregate
 // counts and revenue numbers above `items` are always computed across the
 // full set, so totals don't change as the consumer pages through.
+//
+// Currencies (TIC-180): a booking paid in ZWG carries ZWG prices. Every
+// revenue figure (pending, paid, potential, projected) is in the cell's
+// currency (`currency`, USD) and counts only the bookings paid in it; the
+// revenue of bookings paid in another currency is in `otherCurrencies`, never
+// added to the USD figures. Record counts still count every booking.
 @Data
 @Builder
 @NoArgsConstructor
@@ -59,6 +65,24 @@ public class EventAnalyticsDTO {
         // Sum of each category's projectedRevenue; null when any category's is unknown.
         private BigDecimal projectedRevenue;
         private LocalDateTime mostRecentBookingAt;
+        // The currency of every revenue figure above: the cell's (USD).
+        private String currency;
+        // Revenue of bookings paid in another currency (ZWG), one entry per currency.
+        private List<CurrencyRevenue> otherCurrencies;
+    }
+
+    // The revenue of the bookings paid in one currency other than the cell's
+    // (TIC-180): never added to the cell currency's figures.
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class CurrencyRevenue {
+        private String currency;
+        private int pendingRecords;
+        private int paidRecords;
+        private BigDecimal pendingRevenue;
+        private BigDecimal paidRevenue;
     }
 
     @Data
@@ -125,6 +149,10 @@ public class EventAnalyticsDTO {
         // price). Null when booking-service could not be asked.
         private BigDecimal projectedRevenue;
         private LocalDateTime mostRecentBookingAt;
+        // The currency of every revenue figure above: the cell's (USD).
+        private String currency;
+        // Revenue of this category's bookings paid in another currency (ZWG).
+        private List<CurrencyRevenue> otherCurrencies;
         // Pagination metadata for the items slice below.
         private int pageNumber;
         private int pageSize;

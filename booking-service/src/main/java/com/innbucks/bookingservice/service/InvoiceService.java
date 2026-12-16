@@ -63,6 +63,13 @@ import java.util.UUID;
  * <p>The explicit-period admin path ({@link #generateForPeriod}) still scopes on
  * booking {@code createdAt}, because an operator naming a date range means a
  * SALES window. Keep the two paths distinct.
+ *
+ * <p><b>One invoice per currency (TIC-180).</b> A booking paid in ZWG carries
+ * ZWG amounts, and commission on ZWG sales is billed in ZWG (owner decision,
+ * 2026-12-16). Lines are aggregated per (organizer, event, currency); each
+ * organizer gets one invoice per currency with billable commission, keyed
+ * {@code (organizer, period, currency)}; the "never a day twice" rule is
+ * applied per currency. A USD-only organizer's invoice is exactly as before.
  */
 @Service
 @Slf4j
@@ -95,7 +102,7 @@ public class InvoiceService {
         this.invoiceNotifier = invoiceNotifier;
         this.eventServiceClient = eventServiceClient;
         this.internalToken = internalToken == null ? "" : internalToken;
-        this.cellCurrency = (cellCurrency == null || cellCurrency.isBlank()) ? "USD" : cellCurrency.trim();
+        this.cellCurrency = ReportCurrencies.cell(cellCurrency);
     }
 
     /**
@@ -147,17 +154,7 @@ public class InvoiceService {
         List<OrganizerEventTicketRow> ticketRows =
                 aggregation.aggregateTicketCountsForEvents(organizerFilter, endedEventIds);
 
-        Map<String, Long> ticketsByKey = new LinkedHashMap<>();
-        for (OrganizerEventTicketRow t : ticketRows) {
-            ticketsByKey.put(key(t.getOrganizerUuid(), t.getEventId()), t.getTicketsSold());
-        }
-
-        Map<UUID, List<EventRevenueLine>> byOrganizer = new LinkedHashMap<>();
-        for (OrganizerEventRevenueRow r : revenueRows) {
-            long tickets = ticketsByKey.getOrDefault(key(r.getOrganizerUuid(), r.getEventId()), 0L);
-            byOrganizer.computeIfAbsent(r.getOrganizerUuid(), k -> new ArrayList<>())
-                    .add(new EventRevenueLine(r.getEventId(), r.getConfirmedBookings(), tickets, r.getGrossSales()));
-        }
+        Map<UUID, List<EventRevenueLine>> byOrganizer = toLines(revenueRows, ticketRows);
         log.info("{} event(s) ended in [{}, {}): {} organizer(s) with billable revenue",
                 endedEventIds.size(), from, to, byOrganizer.size());
         return Optional.of(byOrganizer);
@@ -178,7 +175,7 @@ public class InvoiceService {
         List<InvoiceResponse> generated = new ArrayList<>();
         for (Map.Entry<UUID, List<EventRevenueLine>> entry : byOrganizer.entrySet()) {
             generateOne(entry.getKey(), periodStart, periodEnd, entry.getValue())
-                    .ifPresent(inv -> generated.add(toResponse(inv, true)));
+                    .forEach(inv -> generated.add(toResponse(inv, true)));
         }
         log.info("Generated {} invoice(s) for period {}..{} (organizerFilter={})",
                 generated.size(), periodStart, periodEnd, organizerFilter);
@@ -197,32 +194,79 @@ public class InvoiceService {
 
         List<OrganizerEventRevenueRow> revenueRows = aggregation.aggregateConfirmedRevenue(organizerFilter, start, end);
         List<OrganizerEventTicketRow> ticketRows = aggregation.aggregateTicketCounts(organizerFilter, start, end);
-
-        Map<String, Long> ticketsByKey = new LinkedHashMap<>();
-        for (OrganizerEventTicketRow t : ticketRows) {
-            ticketsByKey.put(key(t.getOrganizerUuid(), t.getEventId()), t.getTicketsSold());
-        }
-
-        Map<UUID, List<EventRevenueLine>> byOrganizer = new LinkedHashMap<>();
-        for (OrganizerEventRevenueRow r : revenueRows) {
-            long tickets = ticketsByKey.getOrDefault(key(r.getOrganizerUuid(), r.getEventId()), 0L);
-            byOrganizer.computeIfAbsent(r.getOrganizerUuid(), k -> new ArrayList<>())
-                    .add(new EventRevenueLine(r.getEventId(), r.getConfirmedBookings(), tickets, r.getGrossSales()));
-        }
-        return byOrganizer;
+        return toLines(revenueRows, ticketRows);
     }
 
     /**
-     * Generate one organizer's invoice with metrics + error isolation. Used by both
-     * the admin path and the scheduler. A unique-key race (concurrent generator)
-     * and any unexpected error are swallowed to a skip so a batch never aborts.
+     * Merges the money rows and the ticket-count rows into per-organizer lines,
+     * one per (event, currency). A row with no currency (bookings made before
+     * V50) is the cell's, so it is folded into the cell currency's line for the
+     * same event: the queries group by the STORED value, which can be NULL and
+     * "USD" for one event.
+     */
+    private Map<UUID, List<EventRevenueLine>> toLines(List<OrganizerEventRevenueRow> revenueRows,
+                                                      List<OrganizerEventTicketRow> ticketRows) {
+        Map<String, Long> ticketsByKey = new LinkedHashMap<>();
+        for (OrganizerEventTicketRow t : ticketRows) {
+            ticketsByKey.merge(key(t.getOrganizerUuid(), t.getEventId(), currencyOf(t.getCurrency())),
+                    t.getTicketsSold(), Long::sum);
+        }
+        record Acc(UUID organizerUuid, UUID eventId, String currency, long[] bookings, BigDecimal[] gross) { }
+        Map<String, Acc> merged = new LinkedHashMap<>();
+        for (OrganizerEventRevenueRow r : revenueRows) {
+            String cur = currencyOf(r.getCurrency());
+            Acc acc = merged.computeIfAbsent(key(r.getOrganizerUuid(), r.getEventId(), cur),
+                    k -> new Acc(r.getOrganizerUuid(), r.getEventId(), cur, new long[1],
+                            new BigDecimal[] {BigDecimal.ZERO}));
+            acc.bookings()[0] += r.getConfirmedBookings();
+            acc.gross()[0] = acc.gross()[0].add(r.getGrossSales() == null ? BigDecimal.ZERO : r.getGrossSales());
+        }
+        Map<UUID, List<EventRevenueLine>> byOrganizer = new LinkedHashMap<>();
+        merged.forEach((k, acc) -> byOrganizer.computeIfAbsent(acc.organizerUuid(), o -> new ArrayList<>())
+                .add(new EventRevenueLine(acc.eventId(), acc.bookings()[0], ticketsByKey.getOrDefault(k, 0L),
+                        acc.gross()[0], acc.currency())));
+        return byOrganizer;
+    }
+
+    private String currencyOf(String stored) {
+        return ReportCurrencies.normalize(stored, cellCurrency);
+    }
+
+    /** The lines by currency, the cell's first. */
+    private Map<String, List<EventRevenueLine>> byCurrency(List<EventRevenueLine> lines) {
+        Map<String, List<EventRevenueLine>> out = new java.util.TreeMap<>(ReportCurrencies.order(cellCurrency));
+        for (EventRevenueLine line : lines) {
+            out.computeIfAbsent(currencyOf(line.currency()), k -> new ArrayList<>()).add(line);
+        }
+        return out;
+    }
+
+    /**
+     * Generate one organizer's invoices for a period: one per currency its lines
+     * are in, the cell's first (TIC-180). Each currency is generated on its own,
+     * so one failing never stops the other.
+     */
+    public List<EventInvoice> generateOne(UUID organizerUuid, LocalDate periodStart, LocalDate periodEnd,
+                                          List<EventRevenueLine> lines) {
+        List<EventInvoice> out = new ArrayList<>();
+        byCurrency(lines).forEach((cur, ofCurrency) ->
+                generateOne(organizerUuid, periodStart, periodEnd, cur, ofCurrency).ifPresent(out::add));
+        return out;
+    }
+
+    /**
+     * Generate one organizer's invoice in one currency with metrics + error
+     * isolation. Used by both the admin path and the scheduler. A unique-key
+     * race (concurrent generator) and any unexpected error are swallowed to a
+     * skip so a batch never aborts.
      */
     public Optional<EventInvoice> generateOne(UUID organizerUuid, LocalDate periodStart, LocalDate periodEnd,
-                                              List<EventRevenueLine> lines) {
+                                              String currency, List<EventRevenueLine> lines) {
         try {
-            Optional<EventInvoice> invoice = generator.generate(organizerUuid, periodStart, periodEnd, lines);
+            Optional<EventInvoice> invoice = generator.generate(organizerUuid, periodStart, periodEnd, currency,
+                    lines);
             if (invoice.isPresent()) {
-                metrics.incGenerated(invoice.get().getTotalAmount());
+                metrics.incGenerated(invoice.get().getTotalAmount(), invoice.get().getCurrency());
                 // Email the organizer their invoice — best-effort, never fails the generation.
                 invoiceNotifier.notifyIssued(invoice.get());
             } else {
@@ -230,12 +274,13 @@ public class InvoiceService {
             }
             return invoice;
         } catch (DataIntegrityViolationException race) {
-            log.info("Invoice already exists organizer={} {}..{} (lost generation race) — skipping",
-                    organizerUuid, periodStart, periodEnd);
+            log.info("Invoice already exists organizer={} {}..{} {} (lost generation race) — skipping",
+                    organizerUuid, periodStart, periodEnd, currency);
             metrics.incGenerationSkipped();
             return Optional.empty();
         } catch (RuntimeException ex) {
-            log.error("Failed generating invoice organizer={} {}..{}", organizerUuid, periodStart, periodEnd, ex);
+            log.error("Failed generating invoice organizer={} {}..{} {}", organizerUuid, periodStart, periodEnd,
+                    currency, ex);
             metrics.incSchedulerError();
             return Optional.empty();
         }
@@ -267,19 +312,32 @@ public class InvoiceService {
      *
      * <p>{@code lines} are the organizer's lines for the whole period, from the
      * scheduler's one aggregation of it.
+     *
+     * <p><b>Per currency (TIC-180):</b> each currency the lines are in is
+     * invoiced on its own invoice, and only that currency's invoices count as
+     * covering its days. Returns every invoice generated, the cell
+     * currency's first.
      */
-    public Optional<EventInvoice> generateScheduled(UUID organizerUuid, BillingPeriod period,
-                                                    List<EventRevenueLine> lines) {
+    public List<EventInvoice> generateScheduled(UUID organizerUuid, BillingPeriod period,
+                                                List<EventRevenueLine> lines) {
+        List<EventInvoice> out = new ArrayList<>();
+        byCurrency(lines).forEach((cur, ofCurrency) ->
+                generateScheduled(organizerUuid, period, cur, ofCurrency).ifPresent(out::add));
+        return out;
+    }
+
+    private Optional<EventInvoice> generateScheduled(UUID organizerUuid, BillingPeriod period, String currency,
+                                                     List<EventRevenueLine> lines) {
         LocalDate periodStart = period.start();
         LocalDate periodEnd = period.endInclusive();
         Optional<LocalDate> coveredThrough =
-                invoices.findLatestOverlappingPeriodEnd(organizerUuid, periodStart, periodEnd);
+                invoices.findLatestOverlappingPeriodEnd(organizerUuid, periodStart, periodEnd, currency);
         if (coveredThrough.isEmpty()) {
-            return generateOne(organizerUuid, periodStart, periodEnd, lines);
+            return generateOne(organizerUuid, periodStart, periodEnd, currency, lines);
         }
         if (!coveredThrough.get().isBefore(periodEnd)) {
-            log.debug("Organizer={} already invoiced through {}: {}..{} skipped",
-                    organizerUuid, coveredThrough.get(), periodStart, periodEnd);
+            log.debug("Organizer={} already invoiced in {} through {}: {}..{} skipped",
+                    organizerUuid, currency, coveredThrough.get(), periodStart, periodEnd);
             metrics.incGenerationSkipped();
             return Optional.empty();
         }
@@ -290,9 +348,12 @@ public class InvoiceService {
                     + "skipped until the next run", organizerUuid, coveredThrough.get(), from, periodEnd);
             return Optional.empty();
         }
-        log.info("Organizer={} already invoiced through {}: invoicing {}..{} only",
-                organizerUuid, coveredThrough.get(), from, periodEnd);
-        return generateOne(organizerUuid, from, periodEnd, rest.get().getOrDefault(organizerUuid, List.of()));
+        log.info("Organizer={} already invoiced in {} through {}: invoicing {}..{} only",
+                organizerUuid, currency, coveredThrough.get(), from, periodEnd);
+        List<EventRevenueLine> remaining = rest.get().getOrDefault(organizerUuid, List.of()).stream()
+                .filter(line -> currencyOf(line.currency()).equals(currency))
+                .toList();
+        return generateOne(organizerUuid, from, periodEnd, currency, remaining);
     }
 
     // ------------------------------------------------------------------
@@ -325,41 +386,55 @@ public class InvoiceService {
         return toResponse(invoice, true);
     }
 
+    /**
+     * The dashboard totals. Top-level figures are the cell currency's (USD)
+     * invoices; {@code currencies} lists every currency invoiced, the cell's
+     * first (TIC-180): money billed in ZWG is never added to USD.
+     */
     @Transactional(readOnly = true)
     public InvoiceSummaryResponse summary() {
-        long total = 0;
-        BigDecimal totalBilled = BigDecimal.ZERO;
-        long issued = 0;
-        long overdue = 0;
-        long paid = 0;
-        long cancelled = 0;
-        BigDecimal outstanding = BigDecimal.ZERO;
-        BigDecimal paidAmount = BigDecimal.ZERO;
-
+        final class Totals {
+            long total;
+            BigDecimal totalBilled = BigDecimal.ZERO;
+            long issued;
+            long overdue;
+            long paid;
+            long cancelled;
+            BigDecimal outstanding = BigDecimal.ZERO;
+            BigDecimal paidAmount = BigDecimal.ZERO;
+        }
+        Map<String, Totals> byCurrency = new java.util.TreeMap<>(ReportCurrencies.order(cellCurrency));
         for (InvoiceStatusAggregate row : invoices.summariseByStatus()) {
+            Totals t = byCurrency.computeIfAbsent(currencyOf(row.getCurrency()), k -> new Totals());
             long count = row.getCount();
             BigDecimal amount = row.getTotal() == null ? BigDecimal.ZERO : row.getTotal();
-            total += count;
-            totalBilled = totalBilled.add(amount);
+            t.total += count;
+            t.totalBilled = t.totalBilled.add(amount);
             switch (row.getStatus()) {
                 case ISSUED -> {
-                    issued = count;
-                    outstanding = outstanding.add(amount);
+                    t.issued += count;
+                    t.outstanding = t.outstanding.add(amount);
                 }
                 case OVERDUE -> {
-                    overdue = count;
-                    outstanding = outstanding.add(amount);
+                    t.overdue += count;
+                    t.outstanding = t.outstanding.add(amount);
                 }
                 case PAID -> {
-                    paid = count;
-                    paidAmount = paidAmount.add(amount);
+                    t.paid += count;
+                    t.paidAmount = t.paidAmount.add(amount);
                 }
-                case CANCELLED -> cancelled = count;
+                case CANCELLED -> t.cancelled += count;
             }
         }
-        return new InvoiceSummaryResponse(total, InvoiceCalculations.scale2(totalBilled),
-                issued, overdue, paid, cancelled,
-                InvoiceCalculations.scale2(outstanding), InvoiceCalculations.scale2(paidAmount), cellCurrency);
+        List<InvoiceSummaryResponse.CurrencySummary> currencies = new ArrayList<>(byCurrency.size());
+        byCurrency.forEach((cur, t) -> currencies.add(new InvoiceSummaryResponse.CurrencySummary(cur, t.total,
+                InvoiceCalculations.scale2(t.totalBilled), t.issued, t.overdue, t.paid, t.cancelled,
+                InvoiceCalculations.scale2(t.outstanding), InvoiceCalculations.scale2(t.paidAmount))));
+        Totals cell = byCurrency.getOrDefault(cellCurrency, new Totals());
+        return new InvoiceSummaryResponse(cell.total, InvoiceCalculations.scale2(cell.totalBilled),
+                cell.issued, cell.overdue, cell.paid, cell.cancelled,
+                InvoiceCalculations.scale2(cell.outstanding), InvoiceCalculations.scale2(cell.paidAmount),
+                cellCurrency, currencies);
     }
 
     // ------------------------------------------------------------------
@@ -461,8 +536,8 @@ public class InvoiceService {
         }
     }
 
-    private static String key(UUID organizerUuid, UUID eventId) {
-        return organizerUuid + "|" + eventId;
+    private static String key(UUID organizerUuid, UUID eventId, String currency) {
+        return organizerUuid + "|" + eventId + "|" + currency;
     }
 
     /**

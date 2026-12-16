@@ -51,7 +51,7 @@ class InvoiceGeneratorTest {
 
     @Test
     void generate_computesCommissionPerLineThenTaxOnTheSum() {
-        when(invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEnd(organizer, start, end)).thenReturn(false);
+        when(invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEndAndCurrency(organizer, start, end, "USD")).thenReturn(false);
 
         UUID e1 = UUID.randomUUID();
         UUID e2 = UUID.randomUUID();
@@ -85,7 +85,7 @@ class InvoiceGeneratorTest {
 
     @Test
     void generate_isIdempotent_skipsWhenInvoiceAlreadyExists() {
-        when(invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEnd(organizer, start, end)).thenReturn(true);
+        when(invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEndAndCurrency(organizer, start, end, "USD")).thenReturn(true);
 
         Optional<EventInvoice> result = generator.generate(organizer, start, end,
                 List.of(new EventRevenueLine(UUID.randomUUID(), 1, 1, new BigDecimal("100.00"))));
@@ -96,7 +96,7 @@ class InvoiceGeneratorTest {
 
     @Test
     void generate_skipsWhenCommissionIsZero() {
-        when(invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEnd(organizer, start, end)).thenReturn(false);
+        when(invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEndAndCurrency(organizer, start, end, "USD")).thenReturn(false);
         when(billingConfig.resolve(organizer)).thenReturn(terms(BigDecimal.ZERO, "USD"));
 
         Optional<EventInvoice> result = generator.generate(organizer, start, end,
@@ -106,15 +106,49 @@ class InvoiceGeneratorTest {
         verify(invoices, never()).saveAndFlush(any());
     }
 
+    /**
+     * TIC-180: an invoice is in the currency of the sales it bills. The billing
+     * config's currency only ever labelled USD amounts, so it no longer decides.
+     */
     @Test
-    void generate_usesTheResolvedCurrency() {
-        when(invoices.existsByOrganizerUuidAndPeriodStartAndPeriodEnd(organizer, start, end)).thenReturn(false);
+    void generate_isInTheSalesCurrency_notTheBillingConfigsLabel() {
         when(billingConfig.resolve(organizer)).thenReturn(terms(new BigDecimal("10.0"), "KES"));
 
         EventInvoice inv = generator.generate(organizer, start, end,
                 List.of(new EventRevenueLine(UUID.randomUUID(), 1, 1, new BigDecimal("100.00")))).orElseThrow();
 
-        assertThat(inv.getCurrency()).isEqualTo("KES");
+        assertThat(inv.getCurrency()).isEqualTo("USD");
+    }
+
+    /**
+     * TIC-180: commission on ZWG sales is billed in ZWG, on its own invoice,
+     * computed exactly as a USD one (10% of 3040 = 304, VAT 15% = 45.60).
+     */
+    @Test
+    void generate_aZwgInvoice_billsZwgSalesInZwg() {
+        List<EventRevenueLine> zwg = List.of(new EventRevenueLine(UUID.randomUUID(), 1, 1,
+                new BigDecimal("3040.00"), "ZWG"));
+
+        EventInvoice inv = generator.generate(organizer, start, end, "ZWG", zwg).orElseThrow();
+
+        assertThat(inv.getCurrency()).isEqualTo("ZWG");
+        assertThat(inv.getGrossSales()).isEqualByComparingTo("3040.00");
+        assertThat(inv.getCommissionAmount()).isEqualByComparingTo("304.00");
+        assertThat(inv.getTaxAmount()).isEqualByComparingTo("45.60");
+        assertThat(inv.getTotalAmount()).isEqualByComparingTo("349.60");
+        verify(invoices).existsByOrganizerUuidAndPeriodStartAndPeriodEndAndCurrency(organizer, start, end, "ZWG");
+    }
+
+    @Test
+    void generate_refusesALineInAnotherCurrency_ratherThanAddingIt() {
+        List<EventRevenueLine> mixed = List.of(
+                new EventRevenueLine(UUID.randomUUID(), 1, 1, new BigDecimal("100.00"), "USD"),
+                new EventRevenueLine(UUID.randomUUID(), 1, 1, new BigDecimal("3040.00"), "ZWG"));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> generator.generate(organizer, start, end, "USD", mixed))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(invoices, never()).saveAndFlush(any());
     }
 
     private OrganizerBillingConfig terms(BigDecimal rate, String currency) {

@@ -33,4 +33,7 @@ public class CategoryBookingDTO {
     // For PENDING bookings: the instant the seat hold lapses. Null for
     // CONFIRMED (paid) and CANCELLED bookings.
     private LocalDateTime expiresAt;
+    // The currency of priceAtBooking (TIC-180): the booking's, USD or ZWG.
+    // Null from a booking-service older than V50: the cell's.
+    private String currency;
 }

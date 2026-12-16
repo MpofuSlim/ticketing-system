@@ -59,6 +59,13 @@ public class SeatCategoryAnalyticsService {
     private final ObjectProvider<EventServiceClient> eventClientProvider;
 
     /**
+     * The cell's currency (TIC-180): the revenue figures count only bookings
+     * paid in it. A booking paid in ZWG is reported apart, never added to USD.
+     */
+    @org.springframework.beans.factory.annotation.Value("${innbucks.currency:USD}")
+    private String cellCurrency = "USD";
+
+    /**
      * The read phase's template. A setter so the plain-{@code new} unit tests
      * keep their construction; Spring always calls it, and with none set the
      * reads run inline.
@@ -330,8 +337,13 @@ public class SeatCategoryAnalyticsService {
             List<CategoryBookingDTO> items, SeatCategory category, int page, int size) {
         // Aggregates across the full set so totals don't change as the
         // consumer pages through.
-        BigDecimal pending = sumPrices(items, b -> b.getStatus() == CategoryBookingDTO.BookingStatus.PENDING);
-        BigDecimal paid    = sumPrices(items, b -> b.getStatus() == CategoryBookingDTO.BookingStatus.CONFIRMED);
+        // Revenue counts only the cell currency's bookings; the others are
+        // listed apart (TIC-180).
+        String cell = cell();
+        BigDecimal pending = sumPrices(items, b -> b.getStatus() == CategoryBookingDTO.BookingStatus.PENDING
+                && currencyOf(b).equals(cell));
+        BigDecimal paid    = sumPrices(items, b -> b.getStatus() == CategoryBookingDTO.BookingStatus.CONFIRMED
+                && currencyOf(b).equals(cell));
         int pendingCount   = (int) items.stream()
                 .filter(b -> b.getStatus() == CategoryBookingDTO.BookingStatus.PENDING)
                 .count();
@@ -366,6 +378,8 @@ public class SeatCategoryAnalyticsService {
                 .paidRevenue(paid)
                 .potentialRevenue(potential)
                 .mostRecentBookingAt(mostRecent)
+                .currency(cell)
+                .otherCurrencies(otherCurrencies(items, cell))
                 .pageNumber(page)
                 .pageSize(size)
                 .totalPages(totalPages)
@@ -380,6 +394,63 @@ public class SeatCategoryAnalyticsService {
                 .map(CategoryBookingDTO::getPriceAtBooking)
                 .filter(Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    private String cell() {
+        return cellCurrency == null || cellCurrency.isBlank()
+                ? "USD" : cellCurrency.strip().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private String currencyOf(CategoryBookingDTO b) {
+        return b.getCurrency() == null || b.getCurrency().isBlank()
+                ? cell() : b.getCurrency().strip().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    /** Pending and paid revenue of the bookings paid in each currency other than the cell's, by code. */
+    private List<EventAnalyticsDTO.CurrencyRevenue> otherCurrencies(List<CategoryBookingDTO> items, String cell) {
+        Map<String, EventAnalyticsDTO.CurrencyRevenue> byCurrency = new java.util.TreeMap<>();
+        for (CategoryBookingDTO b : items) {
+            String cur = currencyOf(b);
+            boolean pending = b.getStatus() == CategoryBookingDTO.BookingStatus.PENDING;
+            boolean paid = b.getStatus() == CategoryBookingDTO.BookingStatus.CONFIRMED;
+            if (cur.equals(cell) || !(pending || paid)) {
+                continue;
+            }
+            EventAnalyticsDTO.CurrencyRevenue r = byCurrency.computeIfAbsent(cur, k ->
+                    EventAnalyticsDTO.CurrencyRevenue.builder().currency(k)
+                            .pendingRevenue(BigDecimal.ZERO).paidRevenue(BigDecimal.ZERO).build());
+            BigDecimal price = b.getPriceAtBooking() == null ? BigDecimal.ZERO : b.getPriceAtBooking();
+            if (pending) {
+                r.setPendingRecords(r.getPendingRecords() + 1);
+                r.setPendingRevenue(r.getPendingRevenue().add(price));
+            } else {
+                r.setPaidRecords(r.getPaidRecords() + 1);
+                r.setPaidRevenue(r.getPaidRevenue().add(price));
+            }
+        }
+        return new ArrayList<>(byCurrency.values());
+    }
+
+    /** The categories' other-currency revenue added up per currency (never into the cell's). */
+    private static List<EventAnalyticsDTO.CurrencyRevenue> rollUpOtherCurrencies(
+            List<EventAnalyticsDTO.CategoryAnalytics> blocks) {
+        Map<String, EventAnalyticsDTO.CurrencyRevenue> byCurrency = new java.util.TreeMap<>();
+        for (EventAnalyticsDTO.CategoryAnalytics block : blocks) {
+            List<EventAnalyticsDTO.CurrencyRevenue> others = block.getBookings().getOtherCurrencies();
+            if (others == null) {
+                continue;
+            }
+            for (EventAnalyticsDTO.CurrencyRevenue r : others) {
+                EventAnalyticsDTO.CurrencyRevenue t = byCurrency.computeIfAbsent(r.getCurrency(), k ->
+                        EventAnalyticsDTO.CurrencyRevenue.builder().currency(k)
+                                .pendingRevenue(BigDecimal.ZERO).paidRevenue(BigDecimal.ZERO).build());
+                t.setPendingRecords(t.getPendingRecords() + r.getPendingRecords());
+                t.setPaidRecords(t.getPaidRecords() + r.getPaidRecords());
+                t.setPendingRevenue(t.getPendingRevenue().add(r.getPendingRevenue()));
+                t.setPaidRevenue(t.getPaidRevenue().add(r.getPaidRevenue()));
+            }
+        }
+        return new ArrayList<>(byCurrency.values());
     }
 
     private static BigDecimal potentialRevenue(SeatCategory category) {
@@ -436,6 +507,8 @@ public class SeatCategoryAnalyticsService {
                 .potentialRevenue(categories.isEmpty() ? null : potential)
                 .projectedRevenue(categories.isEmpty() ? null : projected)
                 .mostRecentBookingAt(mostRecent)
+                .currency(cell())
+                .otherCurrencies(rollUpOtherCurrencies(blocks))
                 .build();
     }
 }

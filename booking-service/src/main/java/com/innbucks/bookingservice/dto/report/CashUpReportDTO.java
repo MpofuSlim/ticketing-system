@@ -13,12 +13,21 @@ import java.util.UUID;
  * and void behind it, so a till can be counted against it. A sale counts on
  * the day the cash was taken, a void on the day it was handed back. An
  * agent's till is named with the name the organiser gave the agent.
+ *
+ * <p><b>One till per currency (TIC-180).</b> A seller who took USD and ZWG has
+ * a row for each, and {@code totals} is the cell currency's (USD) alone;
+ * {@code currencies} holds the totals of every currency with activity, the
+ * cell's first. Cash in different currencies is never added together.
  */
 @Schema(description = "Cash taken and handed back at the box office, by seller")
 public record CashUpReportDTO(
         @Schema(description = "One row per account (or sales agent) that sold or voided in the window") List<Seller> sellers,
+        @Schema(description = "The cell currency's (USD) totals: ZWG cash is only in `currencies`")
         Totals totals,
-        @Schema(description = "Every sale and void in the window, oldest first") List<Entry> entries) {
+        @Schema(description = "Every sale and void in the window, oldest first") List<Entry> entries,
+        @Schema(description = "The totals once per currency with activity in the window, the cell's (USD) "
+                + "first (TIC-180). Empty when nothing was sold or voided.")
+        List<Totals> currencies) {
 
     @Schema(description = "One account's till")
     public record Seller(
@@ -33,7 +42,10 @@ public record CashUpReportDTO(
                     + "GET /event-organizer/reports/sales-agents. Absent on an organiser account's till.",
                     nullable = true, example = "4b1e2c3d-5f60-4a7b-8c9d-0e1f2a3b4c5d")
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-            UUID agentId) {
+            UUID agentId,
+            @Schema(description = "The currency of taken, returned and net (TIC-180). A seller who took USD and "
+                    + "ZWG has one row per currency.", example = "USD")
+            String currency) {
     }
 
     public record Totals(
@@ -42,7 +54,8 @@ public record CashUpReportDTO(
             @Schema(example = "3450.00") BigDecimal taken,
             @Schema(example = "1") int voids,
             @Schema(example = "150.00") BigDecimal returned,
-            @Schema(example = "3300.00") BigDecimal net) {
+            @Schema(example = "3300.00") BigDecimal net,
+            @Schema(example = "USD") String currency) {
     }
 
     @Schema(description = "A sale (cash taken) or a void (cash handed back)")
@@ -56,6 +69,8 @@ public record CashUpReportDTO(
             @Schema(example = "Rufaro Moyo") String customerName,
             @Schema(example = "2") int tickets,
             @Schema(example = "300.00") BigDecimal amount,
-            @Schema(description = "A void's reason; null on a sale", example = "Buyer changed their mind") String reason) {
+            @Schema(description = "A void's reason; null on a sale", example = "Buyer changed their mind") String reason,
+            @Schema(description = "The currency of amount: the booking's (TIC-180)", example = "USD")
+            String currency) {
     }
 }

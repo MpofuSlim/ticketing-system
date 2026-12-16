@@ -17,5 +17,8 @@ public record SalesBucketDTO(
         @Schema(example = "2026-05-04") LocalDate bucketStart,
         @Schema(example = "18") long confirmedBookings,
         @Schema(example = "47") long ticketsSold,
-        @Schema(example = "4700.00") BigDecimal revenue
+        @Schema(example = "4700.00") BigDecimal revenue,
+        @Schema(description = "The currency of revenue (TIC-180). A day (or week) that sold in USD and ZWG has "
+                + "one row per currency, the cell's (USD) first.", example = "USD")
+        String currency
 ) { }
