@@ -1215,6 +1215,59 @@ host, so every alert since then reached nobody. Owner applied it the same day.
 - Pinned by the disk, Postgres and backup cases in `prometheus/alerts.test.yaml`
   (CI job `monitoring`).
 
+## Floods are alerted, not only limited (TIC-185)
+
+**The `floods` alert group (`prometheus/alerts.yaml`) says when someone is
+hammering the platform rather than breaking it: a flood of requests at the
+gateway, of bookings, of business sign-ups, of payment prompts, or of the
+messages we send.** Found in the bot-attack review (2026-12-16, batch 3): every
+limit TIC-183 and TIC-184 put in place refuses quietly, so a bot running just
+under them for hours (costing SMS money, filling holds, prompting strangers'
+phones) reached nobody.
+
+- **Two new counters, both registered at 0:**
+  - `notification.messages{channel=sms|whatsapp|email, outcome=sent|failed}`
+    in booking, user and payment (`config/OutboundMessageMetrics`, one copy
+    per service; change them together). Counted at the public send methods
+    of `EmailNotificationClient` (email and SMS, SES or the notification API)
+    and `WhatsAppNotificationClient`, through `OutboundMessageMetrics.around`:
+    `sent` when the send returns, `failed` when it throws (and the exception
+    is rethrown unchanged). The SMS clients delegate to
+    `EmailNotificationClient.sendSms`, so an SMS counts once. Injected by an
+    optional setter, so a client built by hand in a test needs no bean. **A
+    new send method on either client goes through `around`.**
+  - `booking.expiry.expired` and `booking.expiry.places_released` (places
+    given back) from the expiry sweep, counted after each hold's own
+    transaction commits, so a rolled-back cancel counts nothing.
+- **The alerts (email unless said):** `GatewayRateLimitedSpike` (gateway 429s
+  > 2/s for 10 min), `GatewayRequestFlood` (> 150 req/s, 10 min),
+  `BookingCreationFlood` (> 1 booking/s, 15 min), `BookingLimitsRefusing`
+  (unpaid-per-number, ticket-limit and admission refusals > 0.2/s),
+  `UnpaidHoldsLapsing` (> 500 places released in an hour), `RegistrationFlood`
+  (`/auth/register` and its phone code > 0.1/s), `PaymentPromptFlood`
+  (EcoCash charges plus OneMoney/O'mari starts > 0.5/s), `PromptCapRefusing`
+  (`number_limited` > 0.05/s), `OutboundMessageFlood` (> 1 message/s per
+  channel, 15 min) and **`OutboundSmsFlood` (> 5 SMS/s for 10 min, texts)**,
+  which inhibits the SMS line of `OutboundMessageFlood`. Paynow cards prompt no
+  phone and are left out of the prompt alerts.
+- **The thresholds are first settings, not measurements.** Production has no
+  baseline yet: read a week of the series and tune them in one PR. A planned
+  big on-sale is **silenced** in Alertmanager for its window, never handled by
+  raising the threshold for everyone.
+- **Runbooks:** `prometheus/slo.md#floods` (find the addresses in nginx's
+  access log, block or rate-limit them at Cloudflare) and one entry per alert,
+  with the queries for the phones behind a booking or prompt flood and the
+  levers (queue, per-buyer limit, pause sales).
+- **Deploy:** booking, user and payment images (any order; nothing else
+  changes in them), then `git pull` and `./scripts/apply-monitoring.sh` with no
+  `ALERT_*` variables on each host. Rollback: the previous images (the alerts
+  then read no data and stay quiet) and the previous alert files.
+- Pinned by each service's `OutboundMessageMetricsTest`,
+  `BookingExpirationServiceTest` (counted after commit, nothing on rollback)
+  and the flood cases in `prometheus/alerts.test.yaml` (an SMS flood texts,
+  ordinary volume never fires, the limit and prompt sums, Paynow cards
+  excluded).
+
 ## Swagger response examples
 
 **Every endpoint you add or modify MUST have meaningful `@ApiResponses` with

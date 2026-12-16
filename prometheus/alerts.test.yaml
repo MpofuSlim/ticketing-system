@@ -218,3 +218,74 @@ tests:
       - eval_time: 27h
         alertname: BackupNeverRecorded
         exp_alerts: []
+
+  # TIC-185: an SMS flood texts. 6 a second from user-service for 15 minutes
+  # pages; the per-channel email for SMS is the one the page inhibits.
+  - interval: 1m
+    input_series:
+      - series: 'notification_messages_total{job="user-service",channel="sms",outcome="sent"}'
+        values: '0+360x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OutboundSmsFlood
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "SMS are going out at a flood rate"
+              description: "6.00 SMS a second over 5m, for 10m. We pay for every one, and they reach strangers."
+              runbook: "prometheus/slo.md#outboundsmsflood"
+
+  # Ordinary volume (one SMS every 20 seconds) never pages or emails.
+  - interval: 1m
+    input_series:
+      - series: 'notification_messages_total{job="booking-service",channel="sms",outcome="sent"}'
+        values: '0+3x60'
+    alert_rule_test:
+      - eval_time: 55m
+        alertname: OutboundSmsFlood
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: OutboundMessageFlood
+        exp_alerts: []
+
+  # The booking limits' refusals are summed across their three counters.
+  - interval: 1m
+    input_series:
+      - series: 'booking_create_unpaid_per_number_refused_total{job="booking-service"}'
+        values: '0+9x30'
+      - series: 'booking_create_ticket_limit_refused_total{job="booking-service",reason="limit"}'
+        values: '0+9x30'
+      - series: 'booking_create_admission_refused_total{job="booking-service",reason="missing"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: BookingLimitsRefusing
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Booking limits are refusing many requests"
+              description: "0.30 bookings a second refused by the per-number, per-buyer or queue limits over 5m, for 10m."
+              runbook: "prometheus/slo.md#bookinglimitsrefusing"
+
+  # Prompts count EcoCash charges and OneMoney / O'mari starts together; card
+  # starts put nothing on a phone and do not count.
+  - interval: 1m
+    input_series:
+      - series: 'payment_payments_ecocash_charge_total{job="payment-service",outcome="charged"}'
+        values: '0+20x30'
+      - series: 'payment_payments_paynow_start_total{job="payment-service",rail="ONEMONEY",outcome="started"}'
+        values: '0+20x30'
+      - series: 'payment_payments_paynow_start_total{job="payment-service",rail="PAYNOW_CARD",outcome="started"}'
+        values: '0+600x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: PaymentPromptFlood
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Payment prompts are being sent to phones unusually fast"
+              description: "0.67 EcoCash, OneMoney or O'mari prompts a second over 5m, for 10m."
+              runbook: "prometheus/slo.md#paymentpromptflood"

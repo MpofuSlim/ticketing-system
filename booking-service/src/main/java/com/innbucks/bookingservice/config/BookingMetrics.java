@@ -82,6 +82,13 @@ public class BookingMetrics {
     public static final String REFERENCE_COLLISION = "booking.claim.reference_collision";
     public static final String CLAIM_RETRY = "booking.claim.retry";
     public static final String EXPIRY_SKIPPED = "booking.expiry.skipped";
+    /**
+     * Holds the expiry sweep cancelled because nobody paid (TIC-185), and the
+     * places they gave back. A rise is bots holding stock with made-up phone
+     * numbers (alert {@code UnpaidHoldsLapsing}).
+     */
+    public static final String EXPIRY_EXPIRED = "booking.expiry.expired";
+    public static final String EXPIRY_PLACES_RELEASED = "booking.expiry.places_released";
     public static final String HOLD_EXTENSION_REFUSED = "booking.hold.extension_refused";
     /**
      * Hold extensions allowed WITHOUT checking the event's sales window,
@@ -190,6 +197,8 @@ public class BookingMetrics {
     private final Map<EventRefusal, Counter> eventRefusals = new EnumMap<>(EventRefusal.class);
     private final Map<ClaimRetryOutcome, Counter> claimRetries = new EnumMap<>(ClaimRetryOutcome.class);
     private final Counter expirySkipped;
+    private final Counter expiryExpired;
+    private final Counter expiryPlacesReleased;
     private final Counter holdSalesWindowUnchecked;
     private final Counter unpaidPerNumberRefused;
     private final Map<TicketLimitRefusal, Counter> ticketLimitRefusals = new EnumMap<>(TicketLimitRefusal.class);
@@ -212,6 +221,12 @@ public class BookingMetrics {
         }
         this.expirySkipped = Counter.builder(EXPIRY_SKIPPED)
                 .description("Lapsed holds the expiry sweep failed to cancel and skipped")
+                .register(registry);
+        this.expiryExpired = Counter.builder(EXPIRY_EXPIRED)
+                .description("Unpaid holds the expiry sweep cancelled")
+                .register(registry);
+        this.expiryPlacesReleased = Counter.builder(EXPIRY_PLACES_RELEASED)
+                .description("Places given back by unpaid holds the expiry sweep cancelled")
                 .register(registry);
         this.holdSalesWindowUnchecked = Counter.builder(HOLD_SALES_WINDOW_UNCHECKED)
                 .description("Hold extensions allowed because event-service could not say whether sales are open")
@@ -297,6 +312,12 @@ public class BookingMetrics {
 
     public void expirySkipped() {
         expirySkipped.increment();
+    }
+
+    /** One unpaid hold cancelled by the expiry sweep, giving back {@code places}. */
+    public void holdExpired(int places) {
+        expiryExpired.increment();
+        expiryPlacesReleased.increment(Math.max(0, places));
     }
 
     public void holdExtensionRefused(HoldExtensionRefusal reason) {

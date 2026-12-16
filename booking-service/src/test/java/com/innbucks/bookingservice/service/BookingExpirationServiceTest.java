@@ -93,6 +93,21 @@ class BookingExpirationServiceTest {
                 "lock " + a.getId() + "|true", "publish " + a.getId() + "|true",
                 "lock " + b.getId() + "|true", "publish " + b.getId() + "|true");
         assertThat(skipped()).isZero();
+        // TIC-185: two holds cancelled, giving back three places.
+        assertThat(registry.get(BookingMetrics.EXPIRY_EXPIRED).counter().count()).isEqualTo(2);
+        assertThat(registry.get(BookingMetrics.EXPIRY_PLACES_RELEASED).counter().count()).isEqualTo(3);
+    }
+
+    @Test
+    void aRolledBackCancel_countsNoExpiredHold() {
+        Booking a = lapsed(UUID.randomUUID());
+        candidates(a);
+        when(repo.markExpired(eq(a.getId()), any())).thenReturn(0);
+
+        sweep.expirePending();
+
+        assertThat(registry.get(BookingMetrics.EXPIRY_EXPIRED).counter().count()).isZero();
+        assertThat(registry.get(BookingMetrics.EXPIRY_PLACES_RELEASED).counter().count()).isZero();
     }
 
     @Test

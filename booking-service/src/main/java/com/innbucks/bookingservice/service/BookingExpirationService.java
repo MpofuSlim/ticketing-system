@@ -161,6 +161,7 @@ public class BookingExpirationService {
      * so the run carries on with the next booking.
      */
     private Outcome expireOne(UUID bookingId) {
+        int[] placesReleased = {0};
         try {
             Outcome outcome = perBooking.execute(status -> {
                 LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
@@ -187,12 +188,17 @@ public class BookingExpirationService {
                 }
                 // markExpired wrote the reason in SQL; the entity (detached by
                 // its clear) never saw it, so the event is told explicitly.
+                placesReleased[0] = booking.placeCount();
                 eventPublisher.publishEvent(
                         BookingDomainEvent.BookingCancelled.of(booking, Booking.CancelReason.EXPIRED));
                 log.info("Booking auto-cancelled, hold expired bookingId={} userEmail={}",
                         booking.getId(), booking.getUserEmail());
                 return Outcome.EXPIRED;
             });
+            if (outcome == Outcome.EXPIRED) {
+                // Counted after the commit, so a rolled-back cancel counts nothing.
+                metrics.holdExpired(placesReleased[0]);
+            }
             return outcome == null ? Outcome.SKIPPED : outcome;
         } catch (RuntimeException ex) {
             metrics.expirySkipped();

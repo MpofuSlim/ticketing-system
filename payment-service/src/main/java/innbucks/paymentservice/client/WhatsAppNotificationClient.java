@@ -1,5 +1,7 @@
 package innbucks.paymentservice.client;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import innbucks.paymentservice.config.OutboundMessageMetrics;
 import innbucks.paymentservice.config.WhatsAppProperties;
 import innbucks.paymentservice.util.MsisdnMasking;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +24,14 @@ import java.util.Map;
 @Component
 public class WhatsAppNotificationClient {
 
+    /** Counts what is sent (TIC-185); absent in hand-built unit tests. */
+    private OutboundMessageMetrics messageMetrics;
+
+    @Autowired(required = false)
+    public void setMessageMetrics(OutboundMessageMetrics messageMetrics) {
+        this.messageMetrics = messageMetrics;
+    }
+
     private static final String CUSTOM_NOTIFICATION_PATH = "/api/messages/custom-notification";
     private static final String API_KEY_HEADER = "x-api-key";
     static final int MAX_MESSAGE_LENGTH = 1600;
@@ -36,6 +46,11 @@ public class WhatsAppNotificationClient {
     }
 
     public void sendCustomNotification(String to, String notification) {
+        OutboundMessageMetrics.around(messageMetrics, OutboundMessageMetrics.WHATSAPP,
+                () -> sendCustomNotificationNow(to, notification));
+    }
+
+    private void sendCustomNotificationNow(String to, String notification) {
         if (to == null || to.isBlank()) {
             throw new NotificationDeliveryException("Recipient phone number is blank");
         }
