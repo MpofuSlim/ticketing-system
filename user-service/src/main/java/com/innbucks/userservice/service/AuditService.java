@@ -84,6 +84,10 @@ public class AuditService {
     private final AuditChainHeadRepository chainHeadRepository;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
+    /** At most this many rows wait for the writer thread (TIC-184); more are dropped and logged. */
+    static final int DEFERRED_QUEUE_CAPACITY = 5000;
+    private final DeferredAuditWrites deferredWrites = new DeferredAuditWrites(DEFERRED_QUEUE_CAPACITY);
+    private boolean deferInTransaction = true;
     private final SecretKeySpec hmacKey;
 
     /**
@@ -128,6 +132,17 @@ public class AuditService {
                        AuditContext context) {
         AuditEvent event = seal(type, outcome, actorId, actorType, targetId, targetType,
                 failureReason, metadata, context);
+        if (deferInTransaction && DeferredAuditWrites.inTransaction()) {
+            // TIC-184: never ask for a second connection while the caller holds
+            // one. The row is written once the caller's transaction ends.
+            deferredWrites.afterTransaction(() -> writeNow(event, type, outcome, actorId),
+                    () -> dropped(type, outcome, actorId));
+            return;
+        }
+        writeNow(event, type, outcome, actorId);
+    }
+
+    private void writeNow(AuditEvent event, AuditEventType type, String outcome, String actorId) {
         try {
             transactionTemplate.execute(status -> appendChained(event));
         } catch (RuntimeException ex) {
@@ -139,6 +154,28 @@ public class AuditService {
                     type.name(), outcome, actorId, ex.getMessage(), ex);
             writeFailed(false);
         }
+    }
+
+    private void dropped(AuditEventType type, String outcome, String actorId) {
+        log.error("AUDIT_WRITE_FAILED type={} outcome={} actorId={} reason=the deferred audit queue is full",
+                type.name(), outcome, actorId);
+        writeFailed(false);
+    }
+
+    /**
+     * {@code audit.defer-in-transaction} (default true): write a best-effort
+     * row after the caller's transaction instead of inside it (TIC-184). The
+     * test and it profiles turn it off, so a test reads the row as soon as the
+     * call returns.
+     */
+    @Value("${audit.defer-in-transaction:true}")
+    void setDeferInTransaction(boolean deferInTransaction) {
+        this.deferInTransaction = deferInTransaction;
+    }
+
+    @jakarta.annotation.PreDestroy
+    void drainDeferredWrites() {
+        deferredWrites.shutdown();
     }
 
     /**

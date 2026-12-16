@@ -186,6 +186,73 @@ public class PaymentRecordService {
         return false;
     }
 
+    /**
+     * How many payment requests one phone may receive (TIC-184): at most
+     * {@code max} on {@code rails} since {@code since}, counted over every
+     * stored spelling of the number.
+     */
+    public record PromptCap(java.util.Collection<PaymentRail> rails, java.util.Collection<String> spellings,
+                            Instant since, int max) {}
+
+    /** The number already had its {@code max} prompts in the window; nothing was written. */
+    public static final class PromptCapReachedException extends RuntimeException {
+        private final transient RecentCharges recent;
+
+        public PromptCapReachedException(RecentCharges recent) {
+            super("prompt cap reached for this number", null, false, false);
+            this.recent = recent;
+        }
+
+        public RecentCharges recent() { return recent; }
+    }
+
+    /** Advisory-lock namespace of the prompt cap: "PRMT" in ASCII. */
+    static final int PROMPT_CAP_LOCK_NAMESPACE = 0x50524D54;
+
+    /**
+     * Open a payment that sends a prompt to a phone (EcoCash, OneMoney,
+     * O'mari), re-checking the number's prompt cap in the same transaction as
+     * the insert, under a per-number lock (TIC-184). The rails count once
+     * before they extend the hold, but that count and this insert used to be
+     * separate, with a call to the order's service between them: a burst of
+     * requests for one phone all passed the count and each prompted the phone.
+     * Under the lock, the second request sees the first one's row.
+     *
+     * <p>A {@code null} cap, or one with {@code max <= 0}, opens the row as
+     * {@link #openPending} does. Over the cap: {@link PromptCapReachedException},
+     * nothing written.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public Payment openPendingUnderCap(PromptCap cap, Payment draft) {
+        if (cap != null && cap.max() > 0) {
+            repository.lockPromptCap(PROMPT_CAP_LOCK_NAMESPACE, promptCapKey(draft.getCustomerMsisdn()));
+            long count = repository.countByPaymentRailInAndCustomerMsisdnInAndCreatedAtAfter(
+                    cap.rails(), cap.spellings(), cap.since());
+            if (count >= cap.max()) {
+                Instant oldest = repository
+                        .findFirstByPaymentRailInAndCustomerMsisdnInAndCreatedAtAfterOrderByCreatedAtAsc(
+                                cap.rails(), cap.spellings(), cap.since())
+                        .map(Payment::getCreatedAt).orElse(null);
+                throw new PromptCapReachedException(new RecentCharges(count, oldest));
+            }
+        }
+        return openPending(draft);
+    }
+
+    /**
+     * The lock key of a payer number: its last nine digits, which every stored
+     * spelling of a Zimbabwean number shares ({@code +263…}, {@code 263…},
+     * {@code 0…}, the bare nine) and which always fit an int. A shorter value
+     * falls back to its hash; two numbers sharing a key only queue.
+     */
+    public static int promptCapKey(String msisdn) {
+        String digits = msisdn == null ? "" : msisdn.replaceAll("\\D", "");
+        if (digits.length() >= 9) {
+            return Integer.parseInt(digits.substring(digits.length() - 9));
+        }
+        return digits.hashCode();
+    }
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public Payment openPending(Payment draft) {
         draft.setStatus(PaymentStatus.PENDING);
@@ -327,6 +394,17 @@ public class PaymentRecordService {
                 repository.save(payment);
             }
         });
+    }
+
+    /**
+     * InnBucks code and EcoCash: a poller is about to ask the rail about this
+     * payment (TIC-184). Its own short transaction, before the call, so the
+     * stamp holds even when the call fails, and the next pass starts with
+     * payments asked longer ago. No journal row: informational.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void stampPolled(UUID id) {
+        repository.stampPollChecked(id, Instant.now());
     }
 
     /** Paynow: when the status was last read, spacing the checks. Same no-journal rationale as the card stamp. */

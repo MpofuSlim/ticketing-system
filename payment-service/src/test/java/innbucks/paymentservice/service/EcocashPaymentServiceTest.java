@@ -124,7 +124,7 @@ class EcocashPaymentServiceTest {
         when(client.isConfigured()).thenReturn(true);
         payableGateway();
         Payment opened = openEcocashRow(null);
-        when(records.openPending(any(Payment.class))).thenReturn(opened);
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(opened);
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 
@@ -132,11 +132,11 @@ class EcocashPaymentServiceTest {
 
         assertThat(outcome.failed()).isFalse();
         InOrder inOrder = inOrder(records, client);
-        inOrder.verify(records).openPending(any(Payment.class));
+        inOrder.verify(records).openPendingUnderCap(any(), any(Payment.class));
         inOrder.verify(records).markEcocashChargeIssued(eq(opened.getId()), anyString(), any(Instant.class));
         inOrder.verify(client).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
         // The draft row itself carries the correlator (persisted at open).
-        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
                 d -> d.getEcocashClientCorrelator() != null && !d.getEcocashClientCorrelator().isBlank()));
     }
 
@@ -148,7 +148,7 @@ class EcocashPaymentServiceTest {
         when(client.isConfigured()).thenReturn(true);
         OrderGateway gateway = payableGateway();
         Payment opened = openEcocashRow(null);
-        when(records.openPending(any(Payment.class))).thenReturn(opened);
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(opened);
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 
@@ -170,7 +170,7 @@ class EcocashPaymentServiceTest {
                 before.plus(properties.getChargeTtl()), after.plus(properties.getChargeTtl()));
         InOrder inOrder = inOrder(gateway, records, client);
         inOrder.verify(gateway).extendHold(anyString(), any(Instant.class));
-        inOrder.verify(records).openPending(any(Payment.class));
+        inOrder.verify(records).openPendingUnderCap(any(), any(Payment.class));
         inOrder.verify(client).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
     }
 
@@ -193,7 +193,7 @@ class EcocashPaymentServiceTest {
                         new innbucks.paymentservice.order.BookingOrderGateway(bookings, events, "USD"))),
                 resolution, metrics);
         ReflectionTestUtils.setField(overBookings, "cellCurrency", "USD");
-        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 
@@ -225,7 +225,29 @@ class EcocashPaymentServiceTest {
                 .extracting("statusCode").isEqualTo(429);
 
         verify(gateway, never()).extendHold(anyString(), any(Instant.class));
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
+        verify(client, never()).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("TIC-184: a request that passed the first count but finds the cap full at the insert is 429, and nothing is charged")
+    void startCharge_capFullAtTheInsert_is429_andPromptsNothing() {
+        properties.setNotifyUrl("https://x.example/foundry/payments/ecocash/notify");
+        when(client.canStartCharge()).thenReturn(true);
+        when(client.isConfigured()).thenReturn(true);
+        payableGateway();
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenThrow(
+                new PaymentRecordService.PromptCapReachedException(new PaymentRecordService.RecentCharges(
+                        5, Instant.now().minus(Duration.ofMinutes(3)))));
+
+        assertThatThrownBy(() -> service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString()))
+                .isInstanceOf(InvalidPaymentRequestException.class)
+                .hasMessage("Too many EcoCash payment requests to this number. Try again in 12 minutes, "
+                        + "or pay with an InnBucks code.")
+                .extracting("statusCode").isEqualTo(429);
+        verify(records).openPendingUnderCap(org.mockito.ArgumentMatchers.argThat(
+                cap -> cap != null && cap.max() == 5
+                        && cap.rails().equals(java.util.List.of(PaymentRail.ECOCASH))), any(Payment.class));
         verify(client, never()).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
     }
 
@@ -237,7 +259,7 @@ class EcocashPaymentServiceTest {
         when(client.canStartCharge()).thenReturn(true);
         when(client.isConfigured()).thenReturn(true);
         payableGateway();
-        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
         Instant before = Instant.now();
@@ -261,7 +283,7 @@ class EcocashPaymentServiceTest {
         when(client.canStartCharge()).thenReturn(true);
         when(client.isConfigured()).thenReturn(true);
         payableGateway();
-        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 
@@ -295,7 +317,7 @@ class EcocashPaymentServiceTest {
                 .isInstanceOf(InvalidPaymentRequestException.class)
                 .extracting("statusCode").isEqualTo(409);
 
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
         verify(records, never()).markEcocashChargeIssued(any(), anyString(), any());
         verify(client, never()).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
     }
@@ -308,7 +330,7 @@ class EcocashPaymentServiceTest {
         when(client.isConfigured()).thenReturn(true);
         payableGateway();
         Payment opened = openEcocashRow(null);
-        when(records.openPending(any(Payment.class))).thenReturn(opened);
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(opened);
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenThrow(new EcocashApiTransientException("read timeout", 502));
 
@@ -329,7 +351,7 @@ class EcocashPaymentServiceTest {
         when(client.isConfigured()).thenReturn(true);
         payableGateway();
         Payment opened = openEcocashRow(null);
-        when(records.openPending(any(Payment.class))).thenReturn(opened);
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(opened);
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenThrow(new EcocashApiException("EcoCash refused the charge: HTTP 400", 400));
 
@@ -349,7 +371,7 @@ class EcocashPaymentServiceTest {
         when(gateways.forType(OrderType.LOYALTY_VOUCHER)).thenReturn(gateway);
         when(gateway.fetch("VCH-E46F12CF3C1E")).thenReturn(new OrderSnapshot(
                 "VCH-E46F12CF3C1E", 100, "USD", "+263777222093", "VCH", "Gift voucher E46F12CF3C1E", true));
-        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "1.00", "USD"));
 
@@ -368,7 +390,7 @@ class EcocashPaymentServiceTest {
         when(client.canStartCharge()).thenReturn(true);
         when(client.isConfigured()).thenReturn(true);
         payableGateway();
-        when(records.openPending(any(Payment.class))).thenThrow(
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenThrow(
                 new org.springframework.dao.DataIntegrityViolationException(
                         "duplicate key value violates unique constraint \"uq_payment_active_order\""));
 
@@ -390,7 +412,7 @@ class EcocashPaymentServiceTest {
         payableGateway();
         var checkRefusal = new org.springframework.dao.DataIntegrityViolationException(
                 "new row for relation \"payment\" violates check constraint \"chk_payment_order_type\"");
-        when(records.openPending(any(Payment.class))).thenThrow(checkRefusal);
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenThrow(checkRefusal);
 
         assertThatThrownBy(() -> service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString()))
                 .isSameAs(checkRefusal);
@@ -406,7 +428,7 @@ class EcocashPaymentServiceTest {
         assertThatThrownBy(() -> service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString()))
                 .isInstanceOf(InvalidPaymentRequestException.class)
                 .hasMessageContaining("not available");
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
     }
 
     // -- currency allow-list -------------------------------------------------
@@ -443,7 +465,7 @@ class EcocashPaymentServiceTest {
                 .satisfies(e -> assertThat(((CurrencyNotAcceptedException) e).getCurrency()).isEqualTo("ZAR"));
 
         verify(gateway, never()).extendHold(anyString(), any());
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
         verify(client, never()).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
     }
 
@@ -463,7 +485,7 @@ class EcocashPaymentServiceTest {
                 .hasMessageContaining("840");
 
         verify(gateway, never()).extendHold(anyString(), any());
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
     }
 
     @Test
@@ -483,7 +505,7 @@ class EcocashPaymentServiceTest {
                 .hasMessageContaining("not available on this deployment");
 
         verify(gateway, never()).extendHold(anyString(), any());
-        verify(records, never()).openPending(any());
+        verify(records, never()).openPendingUnderCap(any(), any());
     }
 
     @Test
@@ -495,7 +517,7 @@ class EcocashPaymentServiceTest {
         gatewayPricedIn(null);
         ReflectionTestUtils.setField(service, "cellCurrency", "usd");
         Payment opened = openEcocashRow(null);
-        when(records.openPending(any(Payment.class))).thenReturn(opened);
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(opened);
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 
@@ -504,7 +526,7 @@ class EcocashPaymentServiceTest {
         assertThat(outcome.failed()).isFalse();
         // Canonicalised, so the ledger string is byte-identical to what the
         // query echo will report — the invariant echoMismatch rests on.
-        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
                 d -> "USD".equals(d.getCurrency())));
     }
 
@@ -516,13 +538,13 @@ class EcocashPaymentServiceTest {
         when(client.isConfigured()).thenReturn(true);
         gatewayPricedIn(" usd ");
         Payment opened = openEcocashRow(null);
-        when(records.openPending(any(Payment.class))).thenReturn(opened);
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(opened);
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 
         service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString());
 
-        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
                 d -> "USD".equals(d.getCurrency())));
         verify(client).charge(anyString(), anyString(), anyLong(), eq("USD"), anyString(), anyString());
     }
@@ -535,13 +557,13 @@ class EcocashPaymentServiceTest {
         when(client.isConfigured()).thenReturn(true);
         gatewayPricedIn("zwg");
         Payment opened = openEcocashRow(null);
-        when(records.openPending(any(Payment.class))).thenReturn(opened);
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(opened);
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "ZWG"));
 
         service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString());
 
-        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
                 d -> "ZWG".equals(d.getCurrency())));
         verify(client).charge(anyString(), anyString(), anyLong(), eq("ZWG"), anyString(), anyString());
     }
@@ -779,7 +801,7 @@ class EcocashPaymentServiceTest {
                     assertThat(e.getMessage()).isEqualTo("EcoCash: You have insufficient funds to complete this "
                             + "transaction. Try again in 1 minute, or pay with an InnBucks code.");
                 });
-        verify(records, never()).openPending(any(Payment.class));
+        verify(records, never()).openPendingUnderCap(any(), any(Payment.class));
         verify(client, never()).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
     }
 
@@ -792,7 +814,7 @@ class EcocashPaymentServiceTest {
         when(records.latestOnRail(eq(OrderType.BOOKING), anyString(), eq(PaymentRail.ECOCASH)))
                 .thenReturn(java.util.Optional.of(declinedRow(Instant.now().minus(Duration.ofMinutes(3)),
                         "subscriber_rejected", "You have insufficient funds to complete this transaction.")));
-        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 
@@ -806,7 +828,7 @@ class EcocashPaymentServiceTest {
         properties.setNotifyUrl("https://x.example/foundry/payments/ecocash/notify");
         when(client.canStartCharge()).thenReturn(true);
         payableGateway();
-        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 
@@ -814,7 +836,7 @@ class EcocashPaymentServiceTest {
                 .isFalse();
 
         verify(client).charge(anyString(), eq("+263781234567"), anyLong(), anyString(), anyString(), anyString());
-        verify(records).openPending(org.mockito.ArgumentMatchers.argThat(
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
                 d -> "+263781234567".equals(d.getCustomerMsisdn())));
     }
 
@@ -827,7 +849,7 @@ class EcocashPaymentServiceTest {
         when(records.latestOnRail(eq(OrderType.BOOKING), anyString(), eq(PaymentRail.ECOCASH)))
                 .thenReturn(java.util.Optional.of(declinedRow(Instant.now().minus(Duration.ofSeconds(30)),
                         "subscriber_rejected", "You have insufficient funds to complete this transaction.")));
-        when(records.openPending(any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
         when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
                 .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
 

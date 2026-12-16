@@ -282,7 +282,12 @@ public class PaynowPaymentService {
                 .build();
         Payment opened;
         try {
-            opened = paymentRecordService.openPending(draft);
+            // A phone rail re-counts the cap under a per-number lock in the
+            // insert's own transaction (TIC-184); the card rail prompts no phone.
+            opened = paymentRecordService.openPendingUnderCap(
+                    PHONE_RAILS.contains(rail) ? promptCap(msisdn) : null, draft);
+        } catch (PaymentRecordService.PromptCapReachedException e) {
+            throw promptCapRefusal(rail, msisdn, e.recent(), Instant.now());
         } catch (org.springframework.dao.DataIntegrityViolationException e) {
             if (!PaymentRecordService.isActiveOrderConflict(e)) {
                 log.error("[paynow] ledger refused the payment row (not the active-order index) orderRef={}",
@@ -1016,12 +1021,30 @@ public class PaynowPaymentService {
         if (recent.count() < max) {
             return;
         }
+        throw promptCapRefusal(rail, msisdn, recent, now);
+    }
+
+    /** The cap re-checked at the insert, or null when the cap is off. */
+    private PaymentRecordService.PromptCap promptCap(String msisdn) {
+        int max = properties.getMaxPromptsPerNumber();
+        if (max <= 0) {
+            return null;
+        }
+        return new PaymentRecordService.PromptCap(PHONE_RAILS, EcocashPaymentService.spellingsOf(msisdn),
+                Instant.now().minus(properties.getPromptsPerNumberWindow()), max);
+    }
+
+    private InvalidPaymentRequestException promptCapRefusal(PaymentRail rail, String msisdn,
+                                                            PaymentRecordService.RecentCharges recent,
+                                                            Instant now) {
+        int max = properties.getMaxPromptsPerNumber();
+        Duration window = properties.getPromptsPerNumberWindow();
         Instant frees = recent.oldest() == null ? now.plus(window) : recent.oldest().plus(window);
         long minutes = Math.max(1, (Duration.between(now, frees).toSeconds() + 59) / 60);
         metrics.incPaynowStart(rail.name(), "number_limited");
         log.warn("[paynow] {} refused: {} requests to {} in the last {} (max {})",
                 rail, recent.count(), MsisdnMasking.mask(msisdn), window, max);
-        throw new InvalidPaymentRequestException("Too many payment requests to this number. Try again in "
+        return new InvalidPaymentRequestException("Too many payment requests to this number. Try again in "
                 + minutes + (minutes == 1 ? " minute" : " minutes") + ", or pay another way.", 429);
     }
 

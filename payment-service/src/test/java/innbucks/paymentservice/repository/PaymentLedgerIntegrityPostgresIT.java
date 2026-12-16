@@ -100,6 +100,99 @@ class PaymentLedgerIntegrityPostgresIT extends PostgresIntegrationTestBase {
         assertFalse(due.contains(codeRow.getId()), "only the card rail");
     }
 
+    /**
+     * TIC-184: the code and EcoCash pollers take the least recently checked
+     * open payments first, so with more open than one batch every payment
+     * still gets its turn, and a stamp moves a row to the back.
+     */
+    @Test
+    void pollQuery_takesTheLeastRecentlyCheckedFirst_andAStampMovesARowBack() {
+        java.time.Instant now = java.time.Instant.now();
+        innbucks.paymentservice.entity.PaymentRail rail = innbucks.paymentservice.entity.PaymentRail.ECOCASH;
+        java.util.List<Payment> rows = new java.util.ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            Payment p = row(UUID.randomUUID(), PaymentStatus.TOKEN_ISSUED);
+            p.setPaymentRail(rail);
+            // Years in the past, so rows other tests leave open sort after these.
+            p.setCreatedAt(now.minus(java.time.Duration.ofDays(4000 - i)));
+            rows.add(payments.saveAndFlush(p));
+        }
+        Payment closed = row(UUID.randomUUID(), PaymentStatus.EXPIRED);
+        closed.setPaymentRail(rail);
+        closed.setCreatedAt(now.minus(java.time.Duration.ofDays(5000)));
+        payments.saveAndFlush(closed);
+
+        java.util.function.Supplier<java.util.List<UUID>> firstTwo = () -> payments
+                .findPollDue(PaymentStatus.TOKEN_ISSUED, rail, org.springframework.data.domain.PageRequest.of(0, 2))
+                .stream().map(Payment::getId).toList();
+
+        assertEquals(java.util.List.of(rows.get(0).getId(), rows.get(1).getId()), firstTwo.get(),
+                "never checked: oldest first, only open rows");
+
+        // A pass stamps what it asks; the next pass reaches the rows behind them.
+        records.stampPolled(rows.get(0).getId());
+        records.stampPolled(rows.get(1).getId());
+        assertEquals(java.util.List.of(rows.get(2).getId(), rows.get(3).getId()), firstTwo.get(),
+                "a batch never starves the rows behind it");
+        assertTrue(payments.findById(rows.get(0).getId()).orElseThrow().getPollCheckedAt() != null);
+    }
+
+    /**
+     * TIC-184: the per-number prompt cap holds under a burst. Twelve requests
+     * for one phone at once, cap 5: exactly five rows are written, because the
+     * count and the insert run under one per-number lock. Before, the count ran
+     * in its own transaction and every request passed it.
+     */
+    @Test
+    void promptCap_holdsUnderABurstForOnePhone() throws Exception {
+        String national = String.valueOf(700000000 + new java.util.Random().nextInt(99999999));
+        String msisdn = "+263" + national;
+        java.util.Set<String> spellings = java.util.Set.of(msisdn, "263" + national, "0" + national, national);
+        int burst = 12;
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(burst);
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.List<java.util.concurrent.Future<Boolean>> results = new java.util.ArrayList<>();
+        try {
+            for (int i = 0; i < burst; i++) {
+                results.add(pool.submit(() -> {
+                    Payment draft = row(UUID.randomUUID(), PaymentStatus.PENDING);
+                    draft.setPaymentRail(innbucks.paymentservice.entity.PaymentRail.ECOCASH);
+                    draft.setCustomerMsisdn(msisdn);
+                    start.await();
+                    try {
+                        records.openPendingUnderCap(new innbucks.paymentservice.service.PaymentRecordService.PromptCap(
+                                java.util.List.of(innbucks.paymentservice.entity.PaymentRail.ECOCASH), spellings,
+                                java.time.Instant.now().minus(java.time.Duration.ofMinutes(15)), 5), draft);
+                        return true;
+                    } catch (innbucks.paymentservice.service.PaymentRecordService.PromptCapReachedException e) {
+                        return false;
+                    }
+                }));
+            }
+            start.countDown();
+            long opened = 0;
+            for (java.util.concurrent.Future<Boolean> f : results) {
+                if (f.get(60, java.util.concurrent.TimeUnit.SECONDS)) {
+                    opened++;
+                }
+            }
+            assertEquals(5, opened, "exactly the cap gets through");
+            assertEquals(5, payments.countByPaymentRailInAndCustomerMsisdnInAndCreatedAtAfter(
+                    java.util.List.of(innbucks.paymentservice.entity.PaymentRail.ECOCASH), spellings,
+                    java.time.Instant.now().minus(java.time.Duration.ofMinutes(15))));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void promptCapKey_isTheLastNineDigits_forEverySpelling() {
+        int key = innbucks.paymentservice.service.PaymentRecordService.promptCapKey("+263771234567");
+        assertEquals(771234567, key);
+        assertEquals(key, innbucks.paymentservice.service.PaymentRecordService.promptCapKey("0771234567"));
+        assertEquals(key, innbucks.paymentservice.service.PaymentRecordService.promptCapKey("263 77 123 4567"));
+    }
+
     private static Payment cardRow(PaymentStatus status, java.time.Instant createdAt,
                                    java.time.Instant deadline) {
         Payment p = row(UUID.randomUUID(), status);

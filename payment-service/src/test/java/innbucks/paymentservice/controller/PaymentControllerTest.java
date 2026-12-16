@@ -1144,8 +1144,8 @@ class PaymentControllerTest {
         if (lastOnRail != null) {
             when(records.latestOnRail(any(), anyString(), any())).thenReturn(java.util.Optional.of(lastOnRail));
         }
-        when(records.openPending(any())).thenAnswer(inv -> {
-            Payment p = inv.getArgument(0);
+        when(records.openPendingUnderCap(any(), any())).thenAnswer(inv -> {
+            Payment p = inv.getArgument(1);
             p.setId(UUID.randomUUID());
             p.setStatus(Payment.PaymentStatus.PENDING);
             return p;

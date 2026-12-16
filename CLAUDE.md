@@ -4809,6 +4809,66 @@ answering a different way round it:
   `/auth/pos/token`. It does change the ticket-selling POS guide's rate-limit
   table, if one has been sent to a partner.
 
+## Payments under flood: fair pollers, a race-safe prompt cap, audit off the held connection (TIC-184)
+
+**Three fixes from the bot-attack review (2026-12-16), batch 2.** None changes
+what a client sends or reads.
+
+- **The InnBucks-code and EcoCash pollers take the payment checked longest ago
+  first** (`PaymentRepository.findPollDue`, ordered by
+  `coalesce(poll_checked_at, created_at)`), and stamp `payment.poll_checked_at`
+  (V20) BEFORE resolving it (`PaymentRecordService.stampPolled`, its own
+  transaction). They read the first 100 `TOKEN_ISSUED` rows in no order, so a
+  flood of open codes or prompts pushed real payments out of every pass and
+  they were never confirmed. Same model as Paynow's `findPaynowDue`. Index
+  `idx_payment_poll_due` (partial: the two rails, `TOKEN_ISSUED`) serves it.
+- **The per-number prompt cap is re-counted in the insert's transaction, under
+  a per-number advisory lock** (`PaymentRecordService.openPendingUnderCap`,
+  `pg_advisory_xact_lock(PROMPT_CAP_LOCK_NAMESPACE, promptCapKey(msisdn))`).
+  EcoCash, OneMoney and O'mari counted once, then extended the order's hold (a
+  remote call), then inserted in a separate transaction, so a burst for one
+  phone all passed the count and each prompted it. The early count stays as the
+  fast refusal; the lock makes the second request see the first's row. The key
+  is the number's last nine digits, so every spelling of it shares one lock. A
+  refusal at the insert (`PromptCapReachedException`) is the same `429` and
+  words as the early one; the hold it already extended is harmless and lapses.
+  The card rail and the InnBucks code prompt no phone and pass a null cap.
+- **A best-effort audit row written inside a caller's transaction is written
+  after that transaction ends** (`DeferredAuditWrites`, one copy each in
+  user-service and payment-service). `AuditService.record` opens a
+  `REQUIRES_NEW` transaction and locks the chain head, so from inside a request
+  transaction (a failed sign-in, a payment transition) each request held TWO
+  pooled connections; a flood of failed sign-ins or payment state changes
+  emptied a 15-connection pool and every request then waited 30 s for one.
+  - The write runs on ONE daemon thread ("audit-writer") from the
+    synchronization's `afterCompletion`, which Spring calls before the request's
+    connection is released, so the request never waits on it. Committed or
+    rolled back, the row is written (a refused sign-in rolls back and still
+    leaves its row). Outside a transaction it is written at once, as before.
+  - The queue holds 5000 rows; when full a row is dropped and logged
+    `AUDIT_WRITE_FAILED` (user-service also counts
+    `security.audit.write_failed{mode=best_effort}`), never blocking the
+    request. On shutdown the queue is drained for up to 15 s, and rows left are
+    logged as lost.
+  - **`recordRequired` (user-service) is unchanged**: it stays the last
+    statement inside the transaction it audits, because a REQUIRED audit must
+    roll the change back when it cannot be written.
+  - `audit.defer-in-transaction` (default true) switches it off. The `test` and
+    `it` profiles set it false, so ITs that read audit rows right after a call
+    keep reading them synchronously.
+- **Residuals, stated:** anonymous failed sign-ins still write permanent audit
+  rows (retention needs a chain-anchor design); prompts spread across many
+  numbers are bounded only by the gateway's per-address limits until the bot
+  check (Turnstile) and its alerts land.
+- **Deploy:** payment-service and user-service, either order. V20 adds one
+  nullable column and a partial index on `payment` (`lock_timeout` 10s; a quiet
+  time). Rollback is a clean `set image`: the old image ignores the column.
+- Pinned by `PaymentLedgerIntegrityPostgresIT` (`pollQuery_*`,
+  `promptCap_holdsUnderABurstForOnePhone`: 12 threads, cap 5, exactly 5 opened;
+  `promptCapKey_*`), `PaymentResolutionJobTest`,
+  `EcocashPaymentServiceTest.startCharge_capFullAtTheInsert_is429_andPromptsNothing`
+  and each module's `AuditDeferredWriteTest`.
+
 ## A per-buyer ticket limit for high-demand events (event-service V34, TIC-53)
 
 **InnBucks staff can cap how many tickets one buyer may hold or buy for an

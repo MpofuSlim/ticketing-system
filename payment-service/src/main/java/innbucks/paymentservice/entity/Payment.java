@@ -284,6 +284,15 @@ public class Payment {
     @Column(name = "paynow_otp_reference", length = 64)
     private String paynowOtpReference;
 
+    /**
+     * InnBucks code and EcoCash: when a poller last asked the rail about this
+     * payment (TIC-184). Stamped before the rail is asked, so the pollers take
+     * the least recently checked first and a flood of open payments cannot
+     * hide a paid one. Written only by {@code PaymentRecordService.stampPolled}.
+     */
+    @Column(name = "poll_checked_at")
+    private Instant pollCheckedAt;
+
     /** Paynow: when we last read this payment's status (spaces the checks). */
     @Column(name = "paynow_checked_at")
     private Instant paynowCheckedAt;
