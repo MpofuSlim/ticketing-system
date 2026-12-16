@@ -91,6 +91,11 @@ seats:
     category-layout:
       ttl: 60s
       max-size: 5000
+    # TIC-186: booking-service's counts reused by the ANONYMOUS listing
+    # (GET /seat-categories?eventId= with no session) for this long. Display
+    # only; signed-in callers and every booking read live. 0 = off.
+    public-counts:
+      ttl: 5s
 
 jwt:
   secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}

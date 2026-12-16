@@ -4262,6 +4262,14 @@ sessions, statements recorded per thread by the `it`-profile `SqlRecorder`).
   sizes are explicit on the two collections, so they hold whatever the global
   setting becomes.
 
+## seat-service's per-seat hold is closed (TIC-186)
+
+**`POST /seats/{id}/lock`, `/confirm` and `/release` are SUPER_ADMIN only
+(403 for every other session).** The per-seat hold predates seating plans; no
+client and no sibling service calls it (booking-service sells seats from its
+own plan stock, TIC-40). Open to any session, it let anyone mark legacy seats
+BOOKED. Pinned by `LazyAssociationsPostgresIT` (a CUSTOMER is refused).
+
 ## Event search and banners are bounded (event-service, TIC-186)
 
 **`GET /events/search` refuses a keyword over 100 characters (400 "Search
@@ -4293,6 +4301,7 @@ sibling services per request.
 | `seat-categories` (event) | eventId | 30s / 5000 | nothing (seat-service owns it) | **public** event detail's category layout ≤30s behind seat-service's answer, which can itself be ≤60s old (next row): ≤90s worst case. The owner and staff read it live. Also filled by the list pages' `priceFrom` lookup, and holds each category's seats left for it (display only) |
 | `published-seating-maps` (event) | eventId | 30s / 5000 | nothing (booking-service owns plans) | `seatingMap` on lists and the event page ≤30s behind a plan's publish or unpublish. Display only: "no plan" is cached, a failure never |
 | `category-layout` (seat) | eventId | 60s / 5000 | create / update / delete of a category in that event, on this pod | another replica serves the old name/price/sections ≤60s. `GET /seat-categories/by-events` reads and fills the same entries |
+| public counts (seat, its own Caffeine in `SeatCategoryService`) | eventId + its category ids | 5s / 5000 (`seats.cache.public-counts.ttl`, 0 = off; off with `SEATS_CACHE_ENABLED=false`) | nothing | the ANONYMOUS `GET /seat-categories?eventId=` (no session) shows seats left and tier counts ≤5s old; a failed answer is never kept (TIC-186) |
 | `event-lookups` (booking) | eventId | 60s / 5000 | nothing (event-service owns it) | ticket list title/venue/dates, and its UPCOMING/LIVE/PAST label, ≤60s old |
 | `seating-maps` (booking) | layout version id | 24h / 50 | nothing (an approved version never changes) | nothing: the TTL only bounds memory (TIC-6) |
 | `BannerCache` (event, its own Caffeine, not in the read-cache manager) | eventId + banner version (the `?v=` of `bannerUrl`) | 1h idle / 64 MiB of bytes (`events.banner-cache.max-bytes`, 0 = off; a banner over a quarter of it is not kept) | nothing: a replaced banner moves the version | nothing: who may see the banner is read live first (TIC-186) |
@@ -4355,6 +4364,12 @@ this file:
   that event, and which can therefore lag ≤30s. Availability writes
   (`consume`/`release`) deliberately do not clear the page cache, because a
   sale burst would otherwise empty it on every confirmed booking.
+  **The second exception (owner decision, 2026-12-16, TIC-186):** the
+  anonymous `GET /seat-categories?eventId=` (a caller with no session: the
+  public event page) reuses booking-service's counts for that event for up to
+  5 s. Display only: every booking claims its own stock, and the organizer,
+  staff and every write path read live. Each public listing cost three
+  booking-service calls, which a flood of page views multiplied.
 - **The fail-closed guards' reads:** seat-category delete's active-booking
   count, `requireCapacityHeadroom`'s allocation sum, event-service's
   `fetchAllocatedSeats` on a capacity edit. Each reads live and still answers

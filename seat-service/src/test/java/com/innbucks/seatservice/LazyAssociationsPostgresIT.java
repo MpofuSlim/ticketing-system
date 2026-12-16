@@ -52,6 +52,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
@@ -188,17 +189,20 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
                 r -> r.andExpect(jsonPath("$.data.categoryName").value("Category 1"))
                         .andExpect(jsonPath("$.data.eventId").value(eventId.toString())));
 
-        measure("POST /seats/{id}/lock", post("/seats/" + seatId + "/lock").header("Authorization", bearer("CUSTOMER")),
+        // TIC-186: the legacy per-seat hold is SUPER_ADMIN's alone.
+        mvc.perform(post("/seats/" + seatId + "/lock").header("Authorization", bearer("CUSTOMER")))
+                .andExpect(status().isForbidden());
+        measure("POST /seats/{id}/lock", post("/seats/" + seatId + "/lock").header("Authorization", bearer("SUPER_ADMIN")),
                 r -> r.andExpect(jsonPath("$.data.categoryName").value("Category 1")));
-        measure("POST /seats/{id}/confirm", post("/seats/" + seatId + "/confirm").header("Authorization", bearer("CUSTOMER")),
+        measure("POST /seats/{id}/confirm", post("/seats/" + seatId + "/confirm").header("Authorization", bearer("SUPER_ADMIN")),
                 r -> r.andExpect(jsonPath("$.data.categoryName").value("Category 1"))
                         .andExpect(jsonPath("$.data.status").value("BOOKED")));
 
         UUID second = jdbc.queryForObject(
                 "SELECT id FROM seats WHERE category_id = ? AND row_label = 'STAND' AND seat_number = 2",
                 UUID.class, categoryId);
-        mvc.perform(post("/seats/" + second + "/lock").header("Authorization", bearer("CUSTOMER")));
-        measure("POST /seats/{id}/release", post("/seats/" + second + "/release").header("Authorization", bearer("CUSTOMER")),
+        mvc.perform(post("/seats/" + second + "/lock").header("Authorization", bearer("SUPER_ADMIN")));
+        measure("POST /seats/{id}/release", post("/seats/" + second + "/release").header("Authorization", bearer("SUPER_ADMIN")),
                 r -> r.andExpect(jsonPath("$.code").exists()));
 
         // Reaper path: a LOCKED seat whose hold has lapsed.

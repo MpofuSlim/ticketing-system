@@ -292,4 +292,45 @@ class SeatCategoryServiceCachingTest {
         uncached.getCategoriesByEvent(eventId);
         verify(catRepo, times(2)).findByEventIdAndDeletedFalse(eventId);
     }
+
+    // ---- TIC-186: the anonymous listing reuses booking-service's counts for 5 s ----
+
+    @Test
+    void anAnonymousListing_reusesTheCountsWithinTheWindow_aSignedInOneNever() {
+        service.setPublicCountsTtl(true, "5s");
+        when(bookings.fetchActiveCountsByCategories(anyCollection()))
+                .thenReturn(Optional.of(Map.of(vip.getId(), 5L)))
+                .thenReturn(Optional.of(Map.of(vip.getId(), 20L)));
+
+        assertEquals(45, service.getCategoriesByEvent(eventId, true).get(0).getAvailableSeats());
+        assertEquals(45, service.getCategoriesByEvent(eventId, true).get(0).getAvailableSeats());
+        verify(bookings, times(1)).fetchActiveCountsByCategories(anyCollection());
+
+        // The organizer (or any session) reads live.
+        assertEquals(30, service.getCategoriesByEvent(eventId, false).get(0).getAvailableSeats());
+        verify(bookings, times(2)).fetchActiveCountsByCategories(anyCollection());
+    }
+
+    @Test
+    void aFailedAnswer_isNeverReused() {
+        service.setPublicCountsTtl(true, "5s");
+        when(bookings.fetchActiveCountsByCategories(anyCollection()))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(Map.of(vip.getId(), 5L)));
+        when(catRepo.findAllById(anyList())).thenReturn(List.of(vip));
+
+        service.getCategoriesByEvent(eventId, true);
+        assertEquals(45, service.getCategoriesByEvent(eventId, true).get(0).getAvailableSeats());
+        verify(bookings, times(2)).fetchActiveCountsByCategories(anyCollection());
+    }
+
+    @Test
+    void switchedOff_everyAnonymousListingAsks() {
+        service.setPublicCountsTtl(false, "5s");
+
+        service.getCategoriesByEvent(eventId, true);
+        service.getCategoriesByEvent(eventId, true);
+
+        verify(bookings, times(2)).fetchActiveCountsByCategories(anyCollection());
+    }
 }
