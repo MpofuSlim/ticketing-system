@@ -2134,6 +2134,27 @@ reset then fails (the person asks for a new code: the safe side).
   `POST /auth/reset-password`: one wrong code is counted, three void the code,
   the right code first time still resets).
 
+## The sign-in limiter's keys have a fixed size (user-service, TIC-183)
+
+**`LoginRateLimiter` keys its per-identifier bucket on the SHA-256 of the
+normalised identifier (`identifierRef`, 64 hex), checks the per-address bucket
+FIRST, and `LoginRequestDTO` bounds `identifier` to 254 and `password` to 128
+characters (400 "Validation failed" otherwise).** Found in the bot-attack
+review, 2026-12-16: the identifier was the Redis key name itself, written
+before the address check, and the body is bounded only by the gateway's 2 MiB.
+About 100 requests of 2 MB in a minute, from one machine, filled the cell's
+256 MB Redis (`noeviction`: every write in the cell then fails), and the
+Redis-down fallback then held the same strings in user-service's heap.
+
+- **A key name a caller can choose is hashed or bounded, everywhere.** Never
+  put a request value into a Redis key name as sent.
+- **The address bucket comes first**, so a caller over its cap writes nothing
+  about the identifier.
+- The refresh bucket's subject is hashed the same way. Old `auth:rl:*:id:*`
+  keys expire within their 60 s window.
+- Pinned by `LoginRateLimiterTest` (`aHugeIdentifier_*`,
+  `aCallerOverItsAddressCap_*`) and `LoginRequestBoundsTest`.
+
 ## A merchant switches off a dismissed cashier (user-service, FC-86)
 
 **`POST /admin/shop-staff/{userUuid}/deactivate` switches a shop-staff member
