@@ -1050,6 +1050,35 @@ unchanged (24 hours, no budget).
 - Pinned by `IdempotencyFilterTest` (the guest cases), `InMemoryIdempotencyStoreTest`
   and `RedisIdempotencyStoreTest`.
 
+## A stranger's cancel notices are capped per recipient (booking-service, TIC-187)
+
+**One email address, and one phone number, get at most 3 notices a day about an
+UNPAID hold being cancelled (a lapsed hold a payment was started on, or a
+customer cancel), whoever booked.** Owner's go, 2026-12-16 (bot-attack review
+item 11). Booking takes the email and phone as typed, and starting a payment (an
+InnBucks code is free) makes the 33-minute lapse send the notice by email and
+SMS, so anyone could aim our messages at a stranger at our SMS cost.
+
+- **Where:** `BookingCancelledNotificationListener`, through
+  `NoticeRecipientBudget.trySpend` on each side apart. A refund
+  (`availabilityReleased`), a voided cash sale and an organizer's cancellation or
+  postponement refund are NEVER capped: they are about money the person paid.
+  Ticket delivery is untouched.
+- **The counter:** `notice:cancel:<first 32 hex of SHA-256 of channel:value>`
+  (email lower-cased, phone digits only), one Lua script that `INCR`s and sets
+  the window's TTL when the key has none. No recipient sits in a key name.
+- **Fails open:** a Redis that cannot answer sends the notice, as before the cap
+  (`booking.cancel_notice.budget_unavailable`). A skipped notice is counted on
+  `booking.cancel_notice.capped{channel=email|phone}`, both registered at 0. The
+  cancellation itself is never affected.
+- **Settings:** `app.notices.cancel-per-recipient.max` (`BOOKING_CANCEL_NOTICES_PER_RECIPIENT`,
+  3) and `.window` (`BOOKING_CANCEL_NOTICES_WINDOW`, 24h); under 1 or 1 minute
+  refuses to start the service.
+- **Not built, item 10 of the same review:** O'mari codes guessed against
+  another wallet. O'mari cancels an attempt after 5 wrong codes, so it is
+  O'mari's own control.
+- Pinned by `CancelNoticeRecipientCapTest` and `NoticeRecipientBudgetRedisIT`.
+
 ## payment-service's Idempotency-Key cache is bounded (TIC-169)
 
 **`IdempotencyFilter` caches a response only for a SIGNED-IN caller on one of
