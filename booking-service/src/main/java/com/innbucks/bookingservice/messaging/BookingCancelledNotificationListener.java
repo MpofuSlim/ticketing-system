@@ -70,6 +70,16 @@ public class BookingCancelledNotificationListener {
 
     private com.innbucks.bookingservice.refund.BookingRefundRepository refunds;
     private com.innbucks.bookingservice.refund.EventCancellationRepository eventCancellations;
+    private NoticeRecipientBudget recipientBudget;
+
+    /**
+     * The per-recipient allowance for notices about unpaid holds (TIC-187);
+     * absent in hand-built tests, where every notice is sent.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRecipientBudget(NoticeRecipientBudget recipientBudget) {
+        this.recipientBudget = recipientBudget;
+    }
 
     /** Refunds owed (V37, TIC-58); absent in hand-built tests, where no event is ever cancelled. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -161,8 +171,15 @@ public class BookingCancelledNotificationListener {
                 : "Your InnBucks booking " + booking.getConfirmationNumber() + " was cancelled";
         String message = cashVoid ? cashVoidText(booking) : buildCancellationText(booking, refund);
 
+        // A hold nobody paid for (TIC-187): the email and phone were typed by
+        // whoever booked, so each recipient gets at most its day's allowance of
+        // these. Paid bookings (refund), voided cash sales and the organizer's
+        // cancellation above are never capped.
+        boolean capped = !cashVoid && !refund && recipientBudget != null;
+
         String emailAddr = booking.getUserEmail();
-        if (emailAddr != null && !emailAddr.isBlank()) {
+        if (emailAddr != null && !emailAddr.isBlank()
+                && withinAllowance(capped, NoticeRecipientBudget.Channel.EMAIL, emailAddr, booking)) {
             try {
                 email.sendEmail(emailAddr, subject, message, ref);
                 // Log the reference we actually SENT, not the confirmation
@@ -178,7 +195,8 @@ public class BookingCancelledNotificationListener {
         }
 
         String phone = booking.getPhoneNumber();
-        if (phone != null && !phone.isBlank()) {
+        if (phone != null && !phone.isBlank()
+                && withinAllowance(capped, NoticeRecipientBudget.Channel.PHONE, phone, booking)) {
             deliverToPhone(phone, message, ref, booking);
         }
 
@@ -186,6 +204,16 @@ public class BookingCancelledNotificationListener {
             log.warn("BookingCancelled listener: no email or phone on booking {} — no cancel notice sent",
                     booking.getConfirmationNumber());
         }
+    }
+
+    private boolean withinAllowance(boolean capped, NoticeRecipientBudget.Channel channel, String recipient,
+                                    Booking booking) {
+        if (!capped || recipientBudget.trySpend(channel, recipient)) {
+            return true;
+        }
+        log.info("Booking-cancel {} notice not sent bookingId={}: the recipient had its day's allowance",
+                channel.name().toLowerCase(java.util.Locale.ROOT), booking.getId());
+        return false;
     }
 
     private void sendEverywhere(Booking booking, String subject, String message, String ref) {

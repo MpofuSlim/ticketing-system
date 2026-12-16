@@ -263,6 +263,12 @@ app:
     # together may store at most this many bytes per window (live: at most twice).
     guest-ttl-seconds: ${BOOKING_IDEMPOTENCY_GUEST_TTL_SECONDS:900}
     guest-budget-bytes: ${BOOKING_IDEMPOTENCY_GUEST_BUDGET_BYTES:33554432}
+  # TIC-187: one email address, or one phone number, gets at most this many
+  # notices about an UNPAID hold being cancelled per window, whoever booked.
+  notices:
+    cancel-per-recipient:
+      max: ${BOOKING_CANCEL_NOTICES_PER_RECIPIENT:3}
+      window: ${BOOKING_CANCEL_NOTICES_WINDOW:24h}
   # Platform -> event-organizer commission invoicing. Rates are percentages
   # (10.0 = 10%); both are snapshotted onto every invoice at generation. The
   # generation + overdue jobs are ShedLock-guarded and run in the small hours UTC.
