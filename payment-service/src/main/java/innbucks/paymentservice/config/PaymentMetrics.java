@@ -59,7 +59,31 @@ public class PaymentMetrics {
         for (String outcome : PAYNOW_OPERATOR_OUTCOMES) {
             paynowResolutionCounter(outcome);
         }
+        // Registered at 0 for the same reason: the first refusal after a deploy
+        // must be visible to increase().
+        for (String endpoint : PHONE_PROOF_ENDPOINTS) {
+            phoneProofRefusedCounter(endpoint);
+        }
+        for (String outcome : LOYALTY_SESSION_REVOCATION_OUTCOMES) {
+            loyaltySessionRevocationCounter(outcome);
+        }
     }
+
+    /**
+     * The endpoints that spend the caller's own points or money and so refuse
+     * a session that did not prove its phone (bot-abuse review, 2026-12-16):
+     * the {@code endpoint} tag of {@code payment.phone_proof.refused}.
+     */
+    public static final java.util.List<String> PHONE_PROOF_ENDPOINTS = java.util.List.of("shop-checkout");
+
+    /**
+     * Outcomes of reading loyalty's sign-out cutoff for a phone-scoped loyalty
+     * session (2026-12-16): {@code revoked} (loyalty signed the phone out after
+     * the token was issued, so it proves nothing) and {@code unavailable} (Redis
+     * could not answer, so the token was allowed: its TTL is the bound).
+     */
+    public static final java.util.List<String> LOYALTY_SESSION_REVOCATION_OUTCOMES =
+            java.util.List.of("revoked", "unavailable");
 
     /**
      * Paynow resolution outcomes that need a person: money paid on a payment
@@ -299,6 +323,40 @@ public class PaymentMetrics {
                 .tag("outcome", outcome)
                 .register(registry)
                 .increment();
+    }
+
+    /**
+     * A call refused 403 {@code PHONE_NOT_PROVEN} because the session named a
+     * phone it never proved (a typed one: shop staff, a Foundry registration, a
+     * password sign-in), by {@code endpoint} (one of
+     * {@link #PHONE_PROOF_ENDPOINTS}). Nothing was spent.
+     */
+    public void incPhoneProofRefused(String endpoint) {
+        phoneProofRefusedCounter(endpoint).increment();
+    }
+
+    /**
+     * A read of loyalty's sign-out cutoff for a phone-scoped loyalty session, by
+     * {@code outcome} (one of {@link #LOYALTY_SESSION_REVOCATION_OUTCOMES}). A
+     * sustained {@code unavailable} means signed-out sessions are not being
+     * refused.
+     */
+    public void incLoyaltySessionRevocation(String outcome) {
+        loyaltySessionRevocationCounter(outcome).increment();
+    }
+
+    private Counter loyaltySessionRevocationCounter(String outcome) {
+        return Counter.builder("payment.loyalty_session_revocation")
+                .description("Loyalty sign-out cutoffs read for a phone-scoped loyalty session, by outcome")
+                .tag("outcome", outcome)
+                .register(registry);
+    }
+
+    private Counter phoneProofRefusedCounter(String endpoint) {
+        return Counter.builder("payment.phone_proof.refused")
+                .description("Calls refused because the session did not prove the phone it names, by endpoint")
+                .tag("endpoint", endpoint)
+                .register(registry);
     }
 
     /** Called by the audit-integrity verifier for each row that fails HMAC checking. */

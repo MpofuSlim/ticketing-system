@@ -52,9 +52,19 @@ class PaymentControllerTest {
 
     // shopCheckout derives the customer's MSISDN from the authenticated
     // principal; tests stub a token whose `getName()` returns the customer's
-    // phone. JwtFilter does the same in prod (extractPhoneNumber claim).
-    private static final Authentication AUTH_0712345678 =
-            new UsernamePasswordAuthenticationToken("0712345678", null, java.util.List.of());
+    // phone. JwtFilter does the same in prod (extractPhoneNumber claim), and
+    // records whether the session PROVED that phone (bot-abuse review,
+    // 2026-12-16): only a proven session spends points, so this fixture is
+    // one. An unproven session is ShopCheckoutPhoneProofTest's.
+    private static final Authentication AUTH_0712345678 = provenSession("0712345678");
+
+    private static Authentication provenSession(String phone) {
+        UsernamePasswordAuthenticationToken auth =
+                new UsernamePasswordAuthenticationToken(phone, null, java.util.List.of());
+        auth.setDetails(new innbucks.paymentservice.security.PhoneProof(
+                innbucks.paymentservice.security.PhoneProof.Via.CUSTOMER_SESSION, null, null));
+        return auth;
+    }
 
     private PaymentRequest paymentFor(UUID bookingId) {
         PaymentRequest r = new PaymentRequest();

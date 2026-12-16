@@ -39,10 +39,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *   <li>/actuator/health stays anonymous (orchestrator probe path).</li>
  *   <li>/actuator/prometheus now requires a valid JWT (returns 401 without one).</li>
  *   <li>POST /payments/shop-checkout without a JWT returns 401.</li>
- *   <li>With a valid JWT, the request reaches the controller — the body-supplied
- *       msisdn is dropped and the principal's MSISDN is used instead. We don't
- *       assert success here (downstream loyalty-service is unreachable in this
- *       IT) — only that the filter chain doesn't 401 the call.</li>
+ *   <li>With a valid JWT that PROVED its phone (the Super app's session), the
+ *       request reaches the controller — the body-supplied msisdn is dropped
+ *       and the principal's MSISDN is used instead. We don't assert success
+ *       here (downstream loyalty-service is unreachable in this IT) — only
+ *       that the filter chain doesn't 401 the call.</li>
+ *   <li>A valid JWT that only NAMES a phone is refused 403 PHONE_NOT_PROVEN
+ *       (bot-abuse review, 2026-12-16).</li>
  * </ul>
  */
 class PaymentSecurityIT extends PostgresIntegrationTestBase {
@@ -216,7 +219,9 @@ class PaymentSecurityIT extends PostgresIntegrationTestBase {
         // use the token value (the body-supplied one is the attack vector
         // this PR closes). Loyalty downstream is unreachable in IT — we
         // expect a 5xx / 503-class status, NOT a 401. Anything but 401
-        // proves auth passed.
+        // proves auth passed. The token is the Super app's session, which
+        // proved its phone (roles [CUSTOMER], phoneProof true): only such a
+        // session spends points (2026-12-16).
         ShopCheckoutRequest body = new ShopCheckoutRequest();
         body.setShopId(UUID.randomUUID());
         body.setMsisdn("9999999999"); // attacker tries to redirect to someone else
@@ -225,7 +230,8 @@ class PaymentSecurityIT extends PostgresIntegrationTestBase {
 
         SecretKey key = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
         String token = Jwts.builder()
-                .claims(Map.of("phoneNumber", "0712345678"))
+                .claims(Map.of("phoneNumber", "0712345678",
+                        "roles", java.util.List.of("CUSTOMER"), "phoneProof", true))
                 .issuer("innbucks-ticketing")
                 .audience().add("innbucks-app").and()
                 .issuedAt(new Date())
@@ -243,9 +249,39 @@ class PaymentSecurityIT extends PostgresIntegrationTestBase {
                 // assertion that matters for the security contract.
                 .andExpect(result -> {
                     int s = result.getResponse().getStatus();
-                    if (s == 401) {
-                        throw new AssertionError("Expected auth to pass (any non-401 status), got 401");
+                    if (s == 401 || s == 403) {
+                        throw new AssertionError("Expected auth to pass (neither 401 nor 403), got " + s);
                     }
                 });
+    }
+
+    @Test
+    void shopCheckout_withAJwtThatOnlyNamesAPhone_is403PhoneNotProven() throws Exception {
+        // Signature-valid, carries a phone, but never proved it (no roles, no
+        // phoneProof, no phone-scoped marker): the shape that used to spend
+        // that phone's points. Refused before loyalty is called.
+        ShopCheckoutRequest body = new ShopCheckoutRequest();
+        body.setShopId(UUID.randomUUID());
+        body.setPaymentMethod(PaymentMethod.POINTS);
+        body.setPointsAmount(new BigDecimal("200"));
+
+        SecretKey key = Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8));
+        String token = Jwts.builder()
+                .claims(Map.of("phoneNumber", "0712345678", "roles", java.util.List.of("CUSTOMER")))
+                .issuer("innbucks-ticketing")
+                .audience().add("innbucks-app").and()
+                .issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + 60_000))
+                .signWith(key)
+                .compact();
+
+        mockMvc.perform(post("/payments/shop-checkout")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("403 FORBIDDEN"))
+                .andExpect(jsonPath("$.message").value("Sign in to the InnBucks app to pay with points."))
+                .andExpect(jsonPath("$.data.errorCode").value("PHONE_NOT_PROVEN"));
     }
 }
