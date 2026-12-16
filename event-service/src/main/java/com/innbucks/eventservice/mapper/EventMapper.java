@@ -65,6 +65,7 @@ public class EventMapper {
                 .salesPausedWithSeries(event.getSeriesPausedAt() != null ? Boolean.TRUE : null)
                 // Per-buyer limit (V34, TIC-53).
                 .maxTicketsPerPhone(event.getMaxTicketsPerPhone())
+                .zwgPricing(event.getZwgPricing() == null ? null : event.getZwgPricing().name())
                 // On-sale queue (V35, TIC-52): opens when sales open.
                 .queue(queueOf(event.getQueueAdmitPerMinute(), event.getSalesStartAt()))
                 .build();

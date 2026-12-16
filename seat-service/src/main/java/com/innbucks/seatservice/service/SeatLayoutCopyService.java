@@ -156,6 +156,7 @@ public class SeatLayoutCopyService {
                     .name(from.getName())
                     .description(from.getDescription())
                     .price(from.getPrice())
+                    .zwgPrice(from.getZwgPrice())
                     .totalSeats(from.getTotalSeats())
                     .availableSeats(from.getTotalSeats())
                     .deleted(false)
@@ -247,6 +248,15 @@ public class SeatLayoutCopyService {
                     .tiersAfter(PriceHistory.snapshot(savedTiers))
                     .changedAt(now)
                     .build());
+            if (to.getZwgPrice() != null) {
+                priceChangeRepository.save(SeatCategoryPriceChange.builder()
+                        .categoryId(to.getId())
+                        .eventId(targetEventId)
+                        .changeType(SeatCategoryPriceChange.ChangeType.ZWG_PRICE_CHANGED)
+                        .newPrice(to.getZwgPrice())
+                        .changedAt(now)
+                        .build());
+            }
 
             mapping.add(CopiedCategoryDTO.builder()
                     .sourceCategoryId(from.getId())

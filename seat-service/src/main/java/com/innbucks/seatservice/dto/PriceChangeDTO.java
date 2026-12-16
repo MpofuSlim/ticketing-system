@@ -25,7 +25,8 @@ public class PriceChangeDTO {
     @Schema(example = "TIERS_CHANGED",
             description = "CREATED: the category was created. PRICE_CHANGED: the full price moved. "
                     + "TIERS_CHANGED: the price tiers were replaced. FARES_CHANGED: the fares were replaced "
-                    + "(faresBefore / faresAfter).")
+                    + "(faresBefore / faresAfter). ZWG_PRICE_CHANGED: the own ZWG price was set, changed or removed "
+                    + "(TIC-180); oldPrice / newPrice are then ZWG amounts, null meaning none.")
     private String changeType;
 
     @Schema(example = "150.00", nullable = true, description = "The full price before; null on CREATED and TIERS_CHANGED.")

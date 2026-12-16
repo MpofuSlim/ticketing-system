@@ -54,4 +54,10 @@ public class CreateCategoryResponseDTO {
     private Integer availableSeats;
 
     private List<SectionSeatConfigDTO> sections;
+
+    /**
+     * The ticket type's own ZWG price (TIC-180), or null when it has none. Used
+     * only when the event sells in ZWG at the organizer's own prices.
+     */
+    private BigDecimal zwgPrice;
 }
