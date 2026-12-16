@@ -43,10 +43,20 @@ public class SeatController {
     // stops a hostile limit=999999 from forcing a large random sort server-side.
     private static final int MAX_AVAILABLE_LIMIT = 1000;
 
+    // TIC-183: both lists are public and used to return EVERY seat of a
+    // category in one answer (a category may hold 500,000), so a few parallel
+    // calls on a big category could run seat-service out of memory. They now
+    // answer one page at a time: at most MAX_PAGE_SIZE seats, and no deeper
+    // than MAX_PAGE (enough for the largest category we allow).
+    static final int MAX_PAGE_SIZE = 1000;
+    static final int MAX_PAGE = 499;
+
     private final SeatService seatService;
 
     @GetMapping
-    @Operation(summary = "List seats by category", description = "Returns all seats for a given seat category.")
+    @Operation(summary = "List seats by category", description = "Returns one page of the seats of a seat category, "
+            + "in section, then seat number order. `size` is at most 1000 (default 1000) and `page` at most 499. "
+            + "A page shorter than `size` is the last one.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -82,10 +92,14 @@ public class SeatController {
             )
     })
     public ResponseEntity<ApiResult<List<SeatResponseDTO>>> getSeatsByCategory(
-            @Parameter(description = "Seat category UUID") @RequestParam UUID categoryId
+            @Parameter(description = "Seat category UUID") @RequestParam UUID categoryId,
+            @Parameter(description = "Zero-based page (0.." + MAX_PAGE + "). Optional, default 0.")
+            @RequestParam(defaultValue = "0") @Min(0) @Max(MAX_PAGE) int page,
+            @Parameter(description = "Seats per page (1.." + MAX_PAGE_SIZE + "). Optional, default " + MAX_PAGE_SIZE + ".")
+            @RequestParam(defaultValue = "" + MAX_PAGE_SIZE) @Min(1) @Max(MAX_PAGE_SIZE) int size
     ) {
-        log.debug("GET /seats categoryId={}", categoryId);
-        List<SeatResponseDTO> result = seatService.getSeatsByCategory(categoryId);
+        log.debug("GET /seats categoryId={} page={} size={}", categoryId, page, size);
+        List<SeatResponseDTO> result = seatService.getSeatsByCategory(categoryId, page, size);
         return ResponseEntity.ok(ApiResult.ok("Seats retrieved successfully", result));
     }
 
@@ -130,11 +144,16 @@ public class SeatController {
             @Parameter(description = "Optional cap: return at most this many AVAILABLE seats, chosen at random "
                     + "(1.." + "1000). Booking-service uses it to sample a few candidates instead of pulling the "
                     + "entire pool of a large category. Omit to return every available seat, e.g. for a seat map.")
-            @RequestParam(required = false) @Min(1) @Max(MAX_AVAILABLE_LIMIT) Integer limit
+            @RequestParam(required = false) @Min(1) @Max(MAX_AVAILABLE_LIMIT) Integer limit,
+            @Parameter(description = "Without `limit`: zero-based page (0.." + MAX_PAGE + "). Optional, default 0.")
+            @RequestParam(defaultValue = "0") @Min(0) @Max(MAX_PAGE) int page,
+            @Parameter(description = "Without `limit`: seats per page (1.." + MAX_PAGE_SIZE + "). Optional, default "
+                    + MAX_PAGE_SIZE + ".")
+            @RequestParam(defaultValue = "" + MAX_PAGE_SIZE) @Min(1) @Max(MAX_PAGE_SIZE) int size
     ) {
-        log.debug("GET /seats/available categoryId={} limit={}", categoryId, limit);
+        log.debug("GET /seats/available categoryId={} limit={} page={} size={}", categoryId, limit, page, size);
         List<SeatResponseDTO> result = (limit == null)
-                ? seatService.getAvailableSeats(categoryId)
+                ? seatService.getAvailableSeatsPage(categoryId, page, size)
                 : seatService.getAvailableSeats(categoryId, limit);
         return ResponseEntity.ok(ApiResult.ok("Available seats retrieved successfully", result));
     }

@@ -23,8 +23,13 @@ public interface SeatRepository extends JpaRepository<Seat, UUID> {
     @EntityGraph(attributePaths = "category")
     List<Seat> findByCategoryId(UUID categoryId);
 
+    /** One page of a category's seats: the public list never loads a whole category (TIC-183). */
     @EntityGraph(attributePaths = "category")
-    List<Seat> findByCategoryIdAndStatus(UUID categoryId, Seat.SeatStatus status);
+    List<Seat> findByCategoryId(UUID categoryId, Pageable pageable);
+
+    /** One page of a category's seats in a status (TIC-183). */
+    @EntityGraph(attributePaths = "category")
+    List<Seat> findByCategoryIdAndStatus(UUID categoryId, Seat.SeatStatus status, Pageable pageable);
 
     /** A seat with its category, for the S2S lookup and the confirm response. */
     @EntityGraph(attributePaths = "category")

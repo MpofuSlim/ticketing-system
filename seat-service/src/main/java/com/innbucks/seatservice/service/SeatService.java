@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -52,18 +53,26 @@ public class SeatService {
         this.writeTx = TransactionPhases.readWrite(transactionManager);
     }
 
-    public List<SeatResponseDTO> getSeatsByCategory(UUID categoryId) {
-        log.debug("Fetching seats categoryId={}", categoryId);
-        return seatRepository.findByCategoryId(categoryId)
+    /** Seats are listed in a stable order so paging never skips or repeats one. */
+    private static final Sort LIST_ORDER = Sort.by("sectionLabel", "seatNumber", "id");
+
+    /**
+     * One page of a category's seats (TIC-183). Never the whole category: a
+     * category may hold 500,000 seats, and this read is public.
+     */
+    public List<SeatResponseDTO> getSeatsByCategory(UUID categoryId, int page, int size) {
+        log.debug("Fetching seats categoryId={} page={} size={}", categoryId, page, size);
+        return seatRepository.findByCategoryId(categoryId, PageRequest.of(page, size, LIST_ORDER))
                 .stream()
                 .map(this::toDTO)
                 .collect(Collectors.toList());
     }
 
-    public List<SeatResponseDTO> getAvailableSeats(UUID categoryId) {
-        log.debug("Fetching available seats categoryId={}", categoryId);
+    /** One page of a category's AVAILABLE seats, in list order (TIC-183). */
+    public List<SeatResponseDTO> getAvailableSeatsPage(UUID categoryId, int page, int size) {
+        log.debug("Fetching available seats categoryId={} page={} size={}", categoryId, page, size);
         return seatRepository
-                .findByCategoryIdAndStatus(categoryId, Seat.SeatStatus.AVAILABLE)
+                .findByCategoryIdAndStatus(categoryId, Seat.SeatStatus.AVAILABLE, PageRequest.of(page, size, LIST_ORDER))
                 .stream()
                 .map(this::toDTO)
                 .collect(Collectors.toList());
