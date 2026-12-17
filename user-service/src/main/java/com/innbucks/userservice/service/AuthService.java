@@ -164,14 +164,6 @@ public class AuthService implements ApplicationEventPublisherAware {
         }
     }
 
-    /** Counts the refusals that are not audited (an unknown identifier); null in plain unit tests. */
-    private UnauditedRefusals unauditedRefusals;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void setUnauditedRefusals(UnauditedRefusals unauditedRefusals) {
-        this.unauditedRefusals = unauditedRefusals;
-    }
-
     /** Null-safe security-metric emit — no-op when SecurityMetrics isn't wired
      *  (plain unit tests). Keeps the call sites free of repeated null checks. */
     private void sec(java.util.function.Consumer<com.innbucks.userservice.config.SecurityMetrics> op) {
@@ -189,6 +181,30 @@ public class AuthService implements ApplicationEventPublisherAware {
     @org.springframework.beans.factory.annotation.Autowired
     public void setLoginLockoutStore(LoginLockoutStore loginLockoutStore) {
         this.loginLockoutStore = loginLockoutStore;
+    }
+
+    /** FC-111: anonymous failed sign-ins reach the audit chain at most once per address and reason per window. */
+    private SignInAuditThrottle signInAuditThrottle;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSignInAuditThrottle(SignInAuditThrottle signInAuditThrottle) {
+        this.signInAuditThrottle = signInAuditThrottle;
+    }
+
+    /**
+     * Writes an ANONYMOUS sign-in refusal to the audit chain unless the
+     * per-address throttle has already recorded this reason from this address
+     * in the window (FC-111). The refusal itself, and its metric, are unchanged.
+     * Never used for a wrong password on a real account: the lock bounds those.
+     */
+    private void recordAnonymousSignInRefusal(AuditEventType type, String targetId, String reason,
+                                              java.util.Map<String, Object> metadata, AuditContext auditContext) {
+        if (signInAuditThrottle != null
+                && !signInAuditThrottle.shouldRecord(reason, auditContext == null ? null : auditContext.addressKey())) {
+            return;
+        }
+        auditService.recordFailure(type, null, AuditService.ACTOR_TYPE_ANONYMOUS,
+                targetId, AuditService.TARGET_TYPE_USER, reason, metadata, auditContext);
     }
 
     private LoginLockoutStore loginLockouts() {
@@ -227,11 +243,8 @@ public class AuthService implements ApplicationEventPublisherAware {
      * answer and audit identically.
      */
     private void refuseInactiveLogin(User user, AuditContext auditContext) {
-        auditService.recordFailure(
-                AuditEventType.AUTH_LOGIN_FAILURE,
-                null, AuditService.ACTOR_TYPE_ANONYMOUS,
-                String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
-                "account_inactive", null, auditContext);
+        recordAnonymousSignInRefusal(AuditEventType.AUTH_LOGIN_FAILURE,
+                String.valueOf(user.getId()), "account_inactive", null, auditContext);
         sec(m -> m.loginFailure("account_inactive"));
         throw new RuntimeException("Account is not active. Please contact a SUPER_ADMIN for approval.");
     }
@@ -595,15 +608,13 @@ public class AuthService implements ApplicationEventPublisherAware {
                                  AuditContext auditContext) {
         java.util.Optional<User> resolved = resolveUser(request);
         if (resolved.isEmpty()) {
-            // Unknown identifier: counted, never audited (2026-12-17). It names no
-            // account, and its target would be whatever text the caller typed, so a
-            // bot could write one chain row per request (every audited write in the
-            // service queues on the chain's head lock). A wrong password for an
-            // account that EXISTS is still audited below: the per-identifier limit
-            // bounds those, and they say which account was attacked.
-            if (unauditedRefusals != null) {
-                unauditedRefusals.count(UnauditedRefusals.Kind.LOGIN_UNKNOWN_IDENTIFIER);
-            }
+            // Unknown identifier. actor stays ANONYMOUS; target_id is
+            // the offered identifier so forensics can answer "who's
+            // probing for accounts that don't exist".
+            recordAnonymousSignInRefusal(AuditEventType.AUTH_LOGIN_FAILURE,
+                    request.getIdentifier(), "unknown_identifier",
+                    java.util.Map.of("identifier", String.valueOf(request.getIdentifier())),
+                    auditContext);
             sec(m -> m.loginFailure("unknown_identifier"));
             throw new InvalidCredentialsException();
         }
@@ -616,11 +627,8 @@ public class AuthService implements ApplicationEventPublisherAware {
         // lockout — so the password step is no oracle for which agents exist.
         if (isSupportPortalAgent(user)) {
             log.warn("Login refused — support-portal agent account userId={} (portal sign-in only)", user.getId());
-            auditService.recordFailure(
-                    AuditEventType.AUTH_LOGIN_FAILURE,
-                    null, AuditService.ACTOR_TYPE_ANONYMOUS,
-                    String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
-                    "support_portal_agent", null, auditContext);
+            recordAnonymousSignInRefusal(AuditEventType.AUTH_LOGIN_FAILURE,
+                    String.valueOf(user.getId()), "support_portal_agent", null, auditContext);
             sec(m -> m.loginFailure("support_portal_agent"));
             throw new InvalidCredentialsException();
         }
@@ -638,11 +646,8 @@ public class AuthService implements ApplicationEventPublisherAware {
         // through to the not-active check further down.
         if (!user.isActive() && !user.isApproved()) {
             log.info("Login rejected — account pending approval userId={}", user.getId());
-            auditService.recordFailure(
-                    AuditEventType.AUTH_LOGIN_FAILURE,
-                    null, AuditService.ACTOR_TYPE_ANONYMOUS,
-                    String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
-                    "account_pending_approval", null, auditContext);
+            recordAnonymousSignInRefusal(AuditEventType.AUTH_LOGIN_FAILURE,
+                    String.valueOf(user.getId()), "account_pending_approval", null, auditContext);
             sec(m -> m.loginFailure("account_pending_approval"));
             throw new AccountPendingApprovalException();
         }
@@ -666,11 +671,8 @@ public class AuthService implements ApplicationEventPublisherAware {
         if (lockout != null && lockout.lockedAt(now)) {
             log.warn("Login rejected — locked for this address userId={} lockedUntil={}",
                     user.getId(), lockout.lockedUntil());
-            auditService.recordFailure(
-                    AuditEventType.AUTH_LOGIN_REJECTED_LOCKED,
-                    null, AuditService.ACTOR_TYPE_ANONYMOUS,
-                    String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
-                    "account_locked",
+            recordAnonymousSignInRefusal(AuditEventType.AUTH_LOGIN_REJECTED_LOCKED,
+                    String.valueOf(user.getId()), "account_locked",
                     java.util.Map.of("lockedUntil", lockout.lockedUntil().toString()),
                     auditContext);
             sec(m -> m.loginFailure("account_locked"));

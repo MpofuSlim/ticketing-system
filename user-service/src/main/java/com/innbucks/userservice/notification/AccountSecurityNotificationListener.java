@@ -34,6 +34,17 @@ public class AccountSecurityNotificationListener {
         this.sms = sms;
     }
 
+    /**
+     * One lock alert per account per window (FC-111). A setter, so a listener
+     * built with {@code new} in a unit test alerts on every lock as before.
+     */
+    private AccountLockAlertGate lockAlertGate;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setLockAlertGate(AccountLockAlertGate lockAlertGate) {
+        this.lockAlertGate = lockAlertGate;
+    }
+
     // @Async hops to the notificationExecutor (see AsyncConfig) so the email
     // gateway hang we recovered from in production (Notification API HTTP 403
     // on /api/notification/email, ~39s before responding) no longer blocks the
@@ -42,6 +53,11 @@ public class AccountSecurityNotificationListener {
     @Async
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
     public void onAccountLocked(AccountLockedEvent event) {
+        // FC-111: since TIC-186 each address locks on its own, so a lock per
+        // address must not mean an email and a paid SMS per address.
+        if (lockAlertGate != null && !lockAlertGate.claim(event.userId())) {
+            return;
+        }
         String brand = event.customer() ? "InnBucks" : "InnBucks Foundry";
         String ref = "ACCOUNT-LOCKED-" + event.userId();
         String subject = brand + " account security alert";

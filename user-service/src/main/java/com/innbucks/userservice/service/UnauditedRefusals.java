@@ -13,8 +13,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The refusals of an UNAUTHENTICATED caller whose input failed before any proof
- * (an unknown identifier, an assertion whose signature never verified, a wrong
- * gate code, a sign-out of a token already signed out) are COUNTED here instead
+ * (an assertion whose signature never verified, a wrong gate code, a sign-out of a token already signed out) are COUNTED here instead
  * of being written to the audit chain (bot-abuse review, batch 3, 2026-12-17).
  *
  * <p>Why: every audit row takes {@code audit_chain_head}'s row lock
@@ -39,7 +38,6 @@ public class UnauditedRefusals {
 
     /** The closed set of (endpoint, reason) pairs, registered at zero. */
     public enum Kind {
-        LOGIN_UNKNOWN_IDENTIFIER("login", "unknown_identifier"),
         EXCHANGE_BAD_ASSERTION("exchange", "bad_assertion"),
         GATE_SIGN_IN_WRONG_CODE("gate_sign_in", "wrong_code"),
         LOGOUT_ALREADY_REVOKED("logout", "already_revoked");

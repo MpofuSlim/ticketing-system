@@ -18,7 +18,7 @@ class UnauditedRefusalsTest {
         new UnauditedRefusals().setMeterRegistry(meters);
 
         assertThat(meters.get(UnauditedRefusals.METRIC).counters()).hasSize(UnauditedRefusals.Kind.values().length);
-        for (String[] pair : new String[][]{{"login", "unknown_identifier"}, {"exchange", "bad_assertion"},
+        for (String[] pair : new String[][]{{"exchange", "bad_assertion"},
                 {"gate_sign_in", "wrong_code"}, {"logout", "already_revoked"}}) {
             assertThat(meters.get(UnauditedRefusals.METRIC).tag("endpoint", pair[0]).tag("reason", pair[1])
                     .counter().count()).isZero();
@@ -36,7 +36,7 @@ class UnauditedRefusalsTest {
 
         assertThat(meters.get(UnauditedRefusals.METRIC).tag("reason", "bad_assertion").counter().count())
                 .isEqualTo(1000);
-        assertThat(meters.get(UnauditedRefusals.METRIC).tag("reason", "unknown_identifier").counter().count())
+        assertThat(meters.get(UnauditedRefusals.METRIC).tag("reason", "wrong_code").counter().count())
                 .isZero();
     }
 
