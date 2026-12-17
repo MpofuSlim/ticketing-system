@@ -1074,6 +1074,76 @@ class AuthServiceTest {
                 any(), any());
     }
 
+    // ------------------------------------------------------------------
+    // FC-111: anonymous failed sign-ins are audited once per address and
+    // reason per window; wrong passwords on a real account always are.
+    // ------------------------------------------------------------------
+
+    private AuthService throttledService(UserRepository userRepo, PasswordEncoder encoder, AuditService audit) {
+        AuthService svc = withLockoutConfig(new AuthService(userRepo,
+                mock(TenantProfileRepository.class),
+                mock(CustomerProfileRepository.class), encoder, mock(JwtUtil.class),
+                mock(TokenRevocationService.class),
+                mock(RefreshTokenService.class),
+                mock(RefreshTokenRepository.class),
+                audit));
+        svc.setSignInAuditThrottle(new SignInAuditThrottle(java.time.Duration.ofMinutes(10), 500));
+        return svc;
+    }
+
+    @Test
+    void fc111_unknownIdentifier_fromOneAddress_isAuditedOncePerWindow_fromAnotherAddressAgain() {
+        UserRepository userRepo = mock(UserRepository.class);
+        AuditService audit = mock(AuditService.class);
+        when(userRepo.findByEmail(any())).thenReturn(Optional.empty());
+        AuthService svc = throttledService(userRepo, mock(PasswordEncoder.class), audit);
+        AuditContext first = new AuditContext("203.0.113.7", "bot", "ip:203.0.113.7");
+        AuditContext second = new AuditContext("198.51.100.9", "bot", "ip:198.51.100.9");
+
+        for (int i = 0; i < 5; i++) {
+            LoginRequestDTO req = new LoginRequestDTO();
+            req.setIdentifier("ghost" + i + "@example.com");
+            req.setPassword("anything");
+            assertThrows(AuthService.InvalidCredentialsException.class, () -> svc.login(req, null, first));
+        }
+        LoginRequestDTO other = new LoginRequestDTO();
+        other.setIdentifier("ghost@example.com");
+        other.setPassword("anything");
+        assertThrows(AuthService.InvalidCredentialsException.class, () -> svc.login(other, null, second));
+
+        // Every attempt is still refused the same way; only the rows are throttled.
+        verify(audit, org.mockito.Mockito.times(2)).recordFailure(
+                eq(AuditEventType.AUTH_LOGIN_FAILURE),
+                isNull(), eq(AuditService.ACTOR_TYPE_ANONYMOUS),
+                any(), eq(AuditService.TARGET_TYPE_USER),
+                eq("unknown_identifier"),
+                any(), any());
+    }
+
+    @Test
+    void fc111_wrongPassword_onARealAccount_isAuditedEveryTime() {
+        UserRepository userRepo = mock(UserRepository.class);
+        PasswordEncoder encoder = mock(PasswordEncoder.class);
+        AuditService audit = mock(AuditService.class);
+        User user = aliceWithAttempts(0, null);
+        when(userRepo.findByEmail("alice@example.com")).thenReturn(Optional.of(user));
+        when(encoder.matches(any(), any())).thenReturn(false);
+        AuthService svc = throttledService(userRepo, encoder, audit);
+        AuditContext ctx = new AuditContext("203.0.113.7", "bot", "ip:203.0.113.7");
+
+        for (int i = 0; i < 3; i++) {
+            assertThrows(AuthService.InvalidCredentialsException.class,
+                    () -> svc.login(loginReq("wrong"), null, ctx));
+        }
+
+        verify(audit, org.mockito.Mockito.times(3)).recordFailure(
+                eq(AuditEventType.AUTH_LOGIN_FAILURE),
+                isNull(), eq(AuditService.ACTOR_TYPE_ANONYMOUS),
+                eq("101"), eq(AuditService.TARGET_TYPE_USER),
+                eq("wrong_password"),
+                any(), any());
+    }
+
     @Test
     void login_successfulAfterPartialFailures_resetsCounter() {
         // User fat-fingered the password twice (counter=2), then got

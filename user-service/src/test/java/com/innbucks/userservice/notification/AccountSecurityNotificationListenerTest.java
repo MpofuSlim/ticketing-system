@@ -74,6 +74,33 @@ class AccountSecurityNotificationListenerTest {
         verify(sms).sendSms(eq("+263771234567"), anyString(), anyString());
     }
 
+    @Test
+    void fc111_aLockTheGateSuppresses_sendsNothing_andOneItAllows_sendsBoth() {
+        AccountLockAlertGate gate = mock(AccountLockAlertGate.class);
+        listener.setLockAlertGate(gate);
+        org.mockito.Mockito.when(gate.claim(1L)).thenReturn(false, true);
+
+        listener.onAccountLocked(event(true, "a@b.com", "+263771234567"));
+        verify(email, never()).sendEmail(anyString(), anyString(), anyString(), anyString());
+        verify(sms, never()).sendSms(anyString(), anyString(), anyString());
+
+        listener.onAccountLocked(event(true, "a@b.com", "+263771234567"));
+        verify(email).sendEmail(eq("a@b.com"), anyString(), anyString(), anyString());
+        verify(sms).sendSms(eq("+263771234567"), anyString(), anyString());
+    }
+
+    @Test
+    void fc111_otherSecurityAlerts_areNeverGated() {
+        AccountLockAlertGate gate = mock(AccountLockAlertGate.class);
+        listener.setLockAlertGate(gate);
+
+        listener.onSecurityAlert(new AccountSecurityAlertEvent(1L, "Tariro", "a@b.com", null, true,
+                AccountSecurityAlertEvent.Type.PASSWORD_CHANGED));
+
+        verify(email).sendEmail(eq("a@b.com"), anyString(), anyString(), anyString());
+        org.mockito.Mockito.verifyNoInteractions(gate);
+    }
+
     // ------------------------------------------------------------------
     // onSecurityAlert (password changed/reset, MFA on/off)
     // ------------------------------------------------------------------
