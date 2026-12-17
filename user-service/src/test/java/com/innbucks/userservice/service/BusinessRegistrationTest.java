@@ -332,41 +332,73 @@ class BusinessRegistrationTest {
     }
 
     // --- POST /auth/register/phone-code -----------------------------------------
+    //
+    // One answer for every well-formed number (2026-12-17, bot-abuse batch 5): a
+    // code only to an app customer a business can be added to, and the number's
+    // quota spent by every other request, so neither the answer nor a 429 says
+    // which kind of account (if any) the number holds.
 
     @Test
     void theCode_isSentToAnAppCustomersNumber() {
         businessRegistrations.sendCode("0779637565");
 
         verify(otp).sendBusinessRegistrationCode(PHONE);
+        verify(otp, never()).countBusinessRegistrationRequest(any());
     }
 
     @Test
-    void noCode_isSentToANumberWithNoAccount() {
+    void aNumberWithNoAccount_returnsNormally_sendsNothing_andSpendsItsQuota() {
         when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> businessRegistrations.sendCode("0779637565"))
-                .satisfies(t -> assertThat(errorCode(t)).isEqualTo(BusinessRegistrationException.PHONE_CODE_NOT_NEEDED));
+        businessRegistrations.sendCode("0779637565");
+
         verify(otp, never()).sendBusinessRegistrationCode(any());
+        verify(otp).countBusinessRegistrationRequest(PHONE);
     }
 
     @Test
-    void noCode_isSentForAnotherKindOfAccount_aStaffPhone_orARegistrationAlreadyWaiting() {
+    void anotherKindOfAccount_aStaffPhone_andARegistrationAlreadyWaiting_eachOnlySpendTheQuota() {
         when(serviceRequests.hasPending(eq(32L), anyCollection())).thenReturn(true);
-        assertThatThrownBy(() -> businessRegistrations.sendCode("0779637565"))
-                .satisfies(t -> assertThat(errorCode(t)).isEqualTo(BusinessRegistrationException.PENDING));
+        businessRegistrations.sendCode("0779637565");
 
         User merchant = User.builder().id(34L).phoneNumber(PHONE).roles(User.roleNames(User.Role.MERCHANT_ADMIN))
                 .active(true).approved(true).build();
         onPhone(merchant);
-        assertThatThrownBy(() -> businessRegistrations.sendCode("0779637565"))
-                .hasMessageContaining("Phone number already registered");
+        businessRegistrations.sendCode("0779637565");
 
         when(staffProfiles.findAllByContactPhoneIn(List.of(PHONE)))
                 .thenReturn(List.of(StaffProfile.builder().userId(27L).contactPhone(PHONE).build()));
-        assertThatThrownBy(() -> businessRegistrations.sendCode("0779637565"))
-                .hasMessageContaining("Phone number already registered");
+        businessRegistrations.sendCode("0779637565");
 
         verify(otp, never()).sendBusinessRegistrationCode(any());
+        verify(otp, org.mockito.Mockito.times(3)).countBusinessRegistrationRequest(PHONE);
+    }
+
+    @Test
+    void theQuotasRefusal_isTheSameWhetherOrNotACodeWouldGo() {
+        String refusal = "Too many OTP requests. Try again in 30 minute(s).";
+        org.mockito.Mockito.doThrow(new OtpService.OtpRateLimitException(refusal))
+                .when(otp).sendBusinessRegistrationCode(PHONE);
+        org.mockito.Mockito.doThrow(new OtpService.OtpRateLimitException(refusal))
+                .when(otp).countBusinessRegistrationRequest(PHONE);
+
+        Throwable toCustomer = org.assertj.core.api.Assertions.catchThrowable(
+                () -> businessRegistrations.sendCode("0779637565"));
+        when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.empty());
+        Throwable toNobody = org.assertj.core.api.Assertions.catchThrowable(
+                () -> businessRegistrations.sendCode("0779637565"));
+
+        assertThat(toCustomer).isInstanceOf(OtpService.OtpRateLimitException.class).hasMessage(refusal);
+        assertThat(toNobody).isInstanceOf(OtpService.OtpRateLimitException.class).hasMessage(refusal);
+    }
+
+    @Test
+    void notAPhoneNumber_isStillA400_andSpendsNothing() {
+        assertThatThrownBy(() -> businessRegistrations.sendCode("07796"))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(t -> assertThat(((ResponseStatusException) t).getStatusCode())
+                        .isEqualTo(HttpStatus.BAD_REQUEST));
+        org.mockito.Mockito.verifyNoInteractions(otp);
     }
 
     @Test

@@ -1857,10 +1857,13 @@ else.
   with no transaction open: a live scan row (scanning on, not switched off, not
   declined) under any organizer. **The answer is the same 200 for every number,
   and the number's quota is spent either way** (`OtpService.countGateSignInRequest`),
-  so neither the answer nor a 429 says whether a number is on a team. No answer
-  from event-service is 503 for everyone. Residuals, stated: a request that
-  sends a code takes as long as the SMS, and an SMS outage makes only a team
-  number's request a 502.
+  so neither the answer nor a 429 says whether a number is on a team (the cell's
+  SMS ceiling too since 2026-12-17: the count reads it, `OtpCellCeiling.peek`).
+  No answer from event-service is 503 for everyone. Residuals, stated: a
+  request that sends a code takes as long as the SMS, and an SMS outage makes
+  only a team number's request a 502 (the background send forgot-password and
+  the business code use would close both; not done for the gate, whose
+  Postgres ITs pin the synchronous send).
 - **The code is its own** (`gate-sign-in:<phone>`, 5 minutes, 3 per 10 minutes,
   3 wrong tries void it), so no other code can open a gate session and this one
   opens nothing else. A wrong, expired or never-sent code is one 400
@@ -2654,8 +2657,10 @@ and every code it asked for was an SMS we paid for.
   (`revert`), so it costs the number nothing.
 - **Every code to a phone counts**: the customer OTP, the business-registration
   and sales-agent invite codes, the gate sign-in code and a reset by phone. An
-  email reset does not (no SMS). The gate's not-on-team count sends nothing and
-  does not count.
+  email reset does not (no SMS). A count-only request (a gate number on no
+  team, a business code or a reset by phone that sends nothing) claims nothing,
+  but reads the hour (`OtpCellCeiling.peek`) and is refused alike while the
+  ceiling is reached (2026-12-17), so that 429 says nothing about the number.
 - **Refused** = the quota's own 429, "Too many OTP requests. Try again in N
   minute(s).", N = the minutes left in the hour. No client change: every caller
   already handles that answer.
@@ -3948,7 +3953,9 @@ owner's number (`not_a_customer`). Found on staging when the owner tried it.
 - **App customer, then business** (`BusinessRegistrationService`): the Foundry
   portal's `POST /auth/register` on a number whose account is exactly
   `[CUSTOMER]`, active, approved and not staff-profiled is 409
-  `phone_code_required`. `POST /auth/register/phone-code` sends a code; the same
+  `phone_code_required`. `POST /auth/register/phone-code` sends a code (and
+  answers every other number the same way without sending one: "Forgot-password
+  and the business code answer every identifier alike" below); the same
   registration with `phoneCode` then ADDS the business to that account: email,
   name (only while it is the `Customer Pending` placeholder), business flag,
   tenant profile, and one PENDING service request per service. **No role and no
@@ -3968,8 +3975,8 @@ owner's number (`not_a_customer`). Found on staging when the owner tried it.
   request, BPO held elsewhere, changed account) comes BEFORE it, so they cost no
   code.
 - **Gateway: `auth-register-phone-code-route`** (POST, exact path, IP-keyed,
-  fail-safe, the OTP rates). The register route is an exact path and
-  bearer-keyed, so the SMS endpoint needs its own.
+  fail-safe, the OTP rates). The register route is an exact path with its own
+  budget (IP-keyed since TIC-183), so the SMS endpoint needs its own.
 - **A staff member's contact phone can never become a business**, with or
   without an account on it: "Phone number already registered", the same answer
   as any taken number, so it says nothing about who is staff.
@@ -3979,6 +3986,91 @@ owner's number (`not_a_customer`). Found on staging when the owner tried it.
   session is the scoped phone-proof mint as always. Shop staff and any staff
   role stay `not_a_customer`.
   A concurrent first sign-in's unique-index loss is retried like the create race.
+
+## Forgot-password and the business code answer every identifier alike (user-service, 2026-12-17)
+
+**`POST /auth/forgot-password` and `POST /auth/register/phone-code` answer an
+identifier with no account (or one that gets no code) exactly as they answer
+one that gets a code: the same 200 and body, the same 429 (message and wait)
+on the same request, and no wait for, or failure of, the message.** Bot-abuse
+review batch 5 ("data exposure"), no ticket (owner: these batches run without
+tickets). Before: the phone-code endpoint answered four ways (409
+`phone_code_not_needed` for no account, 200 and a text for an app customer, 400
+"Phone number already registered" for any other account or a staff contact
+phone, 409 `business_registration_pending`), and forgot-password counted only
+an existing account's requests, so its 4th request in 10 minutes was a 429 only
+when the account existed. Both told anyone which numbers and emails hold an
+account. The gate code (`countGateSignInRequest`) is the model.
+
+- **Every request spends the identifier's quota.** A request that sends nothing
+  goes through `OtpService.countWithoutSending` (`countPasswordResetRequest`,
+  `countBusinessRegistrationRequest`, and the gate's count): the same key, the
+  key's lock, the same `enforceRetryQuota` (3 in 10 minutes, the stored
+  30-minute lockout, the 20-a-day cap, refusals thrown after the commit), and
+  for a phone the cell ceiling read with `OtpCellCeiling.peek` (the claim's
+  rule, nothing counted; a refusal puts the count back, as a real send's claim
+  refusal does). It never touches the key's code. **A new endpoint that answers
+  "if it exists, we sent a code" counts this way; it never returns early.**
+- **Who gets no code** (each the same answer, counted `not_sent`):
+  forgot-password: unknown, deactivated, an INVITED staff account, a
+  support-portal agent, a staff account asked for by phone; phone code: no
+  account, an account that is not a plain customer, a staff contact phone, a
+  business registration already waiting.
+- **The message leaves after the answer** (`OtpService.issueAndDeliverInBackground`,
+  on the `notificationExecutor`) for these two endpoints. The quota, the code
+  and the ceiling claim are decided on the request thread; the SMS or email goes
+  afterwards, and a failed delivery is put back exactly as before (code
+  withdrawn, count and day restored), logged and counted
+  (`user.otp.background_delivery{outcome=sent|failed}`), never answered. Before,
+  an existing account's request took as long as the SMS or email gateway, and
+  answered 502 when it failed. **Every other send keeps the synchronous
+  `issueAndDeliver`** (the customer OTP, the gate and sales-agent codes). The
+  executor runs a task on the caller's thread when its queue (100) is full: the
+  answer is then the same, only slower.
+- **Keys stay bounded.** The reset key is what a real send would use (the
+  trimmed email, or the phone as normalised, an unparseable one as typed, which
+  `/auth/otp/request` already allows). An identifier over 255 characters (the
+  `users` and `otp_retry_attempts` columns) can name no account and is answered
+  200 with nothing written. Quota rows of unknown identifiers go with the
+  nightly purge like any other (`OtpRetryAttemptPurgeJob`, idle two days).
+- **The answers.** Phone code: 200 "If this number has an InnBucks app account
+  we can add a business to, we've sent it a code. It expires in 5 minutes." for
+  every phone number (`phone_code_not_needed` is gone); 400 only for a value
+  that is not a phone number. Forgot-password's 200 is unchanged. Both 429s are
+  "Too many OTP requests. Try again in N minute(s)." for every identifier.
+- **Not closed, stated:**
+  - `POST /auth/register` still answers by kind (201 and a pending
+    registration for no account, 409 `phone_code_required` for an app customer,
+    409 `business_registration_pending`, 400 "Phone number already registered"
+    for any other account or a staff contact phone), behind its IP-keyed
+    limiter, at about the cost the phone-code endpoint had (a fresh email per
+    probe; only a no-account probe writes anything). Closing it means one 409
+    for every taken number until a code proves it, which changes sign-up for
+    organizers and merchants: the owner's call.
+  - `POST /auth/customer/register` (tier 1) answers "Phone number already
+    registered" and rides the limiter-free `/auth/**` catch-all.
+  - `POST /auth/login` answers a pending registration (`AccountPendingApproval`)
+    and a per-address lock differently from an unknown identifier, and skips
+    the password hash for an unknown one.
+  - A few milliseconds of database work still differ between the two paths of
+    these endpoints (a code row written, a few more lookups).
+- **Metrics** (registered at 0): `user.password_reset.request{outcome=sent|not_sent}`,
+  `user.business_registration.code{outcome=sent|not_sent}`,
+  `user.otp.background_delivery{outcome=sent|failed}`.
+- **Clients.** The Foundry portal's business sign-up shows the one message and
+  the code field after any 200 (it can no longer say "this number has no
+  account, register without a code"; it asks for a code only after
+  `/auth/register` answered `phone_code_required` anyway). Forgot-password may
+  now answer 429 for an identifier with no account. Partners (the POS token,
+  the partner voucher API, the support portal) are untouched.
+- **Deploy:** user-service alone, no migration. Rollback: the previous image
+  (the four answers come back).
+- Pinned by `SameAnswerForUnknownIdentifiersTest` (the real quota under the real
+  services: the same five answers for an account and for none, the daily cap,
+  the ceiling, the background send and its put-back), `BusinessRegistrationTest`,
+  `BusinessRegistrationDispatchTest` (one body for every kind of number),
+  `PasswordResetServiceTest`, `OtpServiceCellCeilingTest` and
+  `OtpCellCeilingTest` (`peek`).
 
 ## DTX device security — the phone is checked before staging's PIN login (user-service V40)
 

@@ -212,8 +212,13 @@ public class AuthController {
     static final String ADDED_TO_EXISTING_ACCOUNT_MESSAGE = "Your business was added to your InnBucks app account "
             + "and is waiting for approval. We'll email you when it's approved.";
 
-    static final String PHONE_CODE_SENT_MESSAGE =
-            "We sent a code to your phone. It expires in 5 minutes.";
+    /**
+     * The one answer for every well-formed number (2026-12-17, bot-abuse batch
+     * 5): it must not say whether a code went out, or the endpoint tells anyone
+     * which numbers hold an InnBucks app account.
+     */
+    static final String PHONE_CODE_SENT_MESSAGE = "If this number has an InnBucks app account we can add a business "
+            + "to, we've sent it a code. It expires in 5 minutes.";
 
     @PostMapping("/register/phone-code")
     @SecurityRequirements()
@@ -225,57 +230,39 @@ public class AuthController {
                     + "codes in 10 minutes (then 429 for 30 minutes) and 20 in the 24 hours from its first (then 429 "
                     + "with the wait until those 24 hours end). It is only ever good for adding a business: "
                     + "it signs nobody in.\n\n"
-                    + "Refused, sending nothing: a number with no account (409 `phone_code_not_needed`: register "
-                    + "without a code); an account that is not only a customer, or an InnBucks staff member's "
-                    + "contact phone (400 \"Phone number already registered\"); a business registration already "
-                    + "waiting on the account (409 `business_registration_pending`).")
+                    + "**The answer is the same for every phone number** (200, the message below): a code is sent "
+                    + "only when the number's account is an InnBucks app customer a business can be added to, with "
+                    + "no business registration already waiting, but the endpoint never says whether it sent one. "
+                    + "Every request spends the number's allowance either way, so a 429 says nothing either. The "
+                    + "SMS leaves after the answer: a code that does not arrive within a minute or two can be "
+                    + "asked for again. Show the message as it is, then the code field; never tell the person "
+                    + "the number has (or has no) account. Only a value that is not a phone number at all is 400.")
     @ApiResponses({
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Code sent",
-                    content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Code sent",
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
+                    description = "Accepted. A code was sent if the number can take a business; the answer is the "
+                            + "same either way",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(name = "Accepted",
                             value = """
                                     {
                                       "code": "200 OK",
-                                      "message": "We sent a code to your phone. It expires in 5 minutes.",
+                                      "message": "If this number has an InnBucks app account we can add a business to, we've sent it a code. It expires in 5 minutes.",
                                       "data": null
                                     }
                                     """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
-                    description = "Invalid phone, or the number is already registered to another kind of account",
+                    description = "The value is not a phone number",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(
-                            name = "Phone already registered", value = """
+                            name = "Not a phone number", value = """
                                     {
                                       "code": "400 BAD_REQUEST",
-                                      "message": "Phone number already registered",
+                                      "message": "Invalid phone number: 07796",
                                       "data": null
                                     }
                                     """))),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
-                    description = "No code is needed, or a registration is already waiting",
-                    content = @Content(mediaType = "application/json", examples = {
-                            @ExampleObject(name = "No account on the number", value = """
-                                    {
-                                      "code": "409 CONFLICT",
-                                      "message": "This number has no InnBucks account yet. Register without a code.",
-                                      "data": { "errorCode": "phone_code_not_needed" }
-                                    }
-                                    """),
-                            @ExampleObject(name = "Already waiting", value = """
-                                    {
-                                      "code": "409 CONFLICT",
-                                      "message": "Your business registration is already waiting for approval.",
-                                      "data": { "errorCode": "business_registration_pending" }
-                                    }
-                                    """),
-                            @ExampleObject(name = "A sales agent's portal email differs", value = """
-                                    {
-                                      "code": "409 CONFLICT",
-                                      "message": "This account already signs in to the Foundry portal with another email. Register with that email, with a new code.",
-                                      "data": { "errorCode": "email_mismatch" }
-                                    }
-                                    """)
-                    })),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
-                    description = "Too many codes for this number: 3 in 10 minutes, or 20 in 24 hours",
+                    description = "Too many codes for this number (3 in 10 minutes, or 20 in 24 hours), or the "
+                            + "cell's hourly SMS ceiling is reached: the same answer whether or not the number "
+                            + "has an account",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Too many codes", value = """
                                     {
@@ -1705,7 +1692,10 @@ public class AuthController {
 
                     **Always returns 200** with the same message whether or not the account exists — this is
                     deliberate, so the endpoint can't be used to discover which numbers/emails have accounts.
-                    A code is actually sent only when the identifier belongs to an existing user.
+                    A code is actually sent only when the identifier belongs to an existing user. Every request
+                    spends the identifier's allowance whether or not a code was sent, so the 429 below comes
+                    for any identifier, account or not, and the message leaves after the answer (a code that
+                    has not arrived within a minute or two can be asked for again).
 
                     **Staff reset by email only.** For an account holding a staff role (a platform staff
                     built-in such as `PRODUCT_MANAGER` or `CALL_CENTER_AGENT`, or any role holding a
@@ -1716,9 +1706,11 @@ public class AuthController {
                     yet redeemed) is sent nothing by ANY identifier — it sets its first password through
                     the invite link.
 
-                    **Rate limit:** shares the OTP quota — at most 3 codes per identifier per 10-minute
+                    **Rate limit:** shares the OTP quota — at most 3 requests per identifier per 10-minute
                     window, then a 30-minute lockout (HTTP 429), and at most 20 in the 24 hours from the first
-                    (HTTP 429 with the wait until those 24 hours end).
+                    (HTTP 429 with the wait until those 24 hours end). By phone, the cell's hourly SMS ceiling
+                    can also answer 429 (the wait until the hour ends). All of these count requests, not codes
+                    sent, and answer the same for every identifier.
                     """)
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200",
@@ -1731,8 +1723,25 @@ public class AuthController {
                                       "data": null
                                     }
                                     """))),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Neither phoneNumber nor email supplied"),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429", description = "OTP quota or daily limit exceeded — try again after the wait the message gives")
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = "Neither phoneNumber nor email supplied",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+                            {
+                              "code": "400 BAD_REQUEST",
+                              "message": "Provide a phone number or email to reset your password",
+                              "data": null
+                            }
+                            """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+                    description = "The identifier's quota or daily limit, or (by phone) the cell's hourly SMS "
+                            + "ceiling: try again after the wait the message gives. The same for every identifier",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+                            {
+                              "code": "429 TOO_MANY_REQUESTS",
+                              "message": "Too many OTP requests. Try again in 30 minute(s).",
+                              "data": null
+                            }
+                            """)))
     })
     public ResponseEntity<ApiResult<Void>> forgotPassword(@Valid @RequestBody ForgotPasswordRequestDTO request) {
         log.info("Forgot-password request via={}",

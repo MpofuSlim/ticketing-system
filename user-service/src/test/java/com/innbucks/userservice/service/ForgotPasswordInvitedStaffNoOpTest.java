@@ -21,7 +21,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -60,7 +59,10 @@ class ForgotPasswordInvitedStaffNoOpTest {
     void invitedSendsNothing() {
         service.requestReset(null, EMAIL);
         service.requestReset(PHONE, null);
-        verifyNoInteractions(otp);
+        // Nothing sent; each request spends its identifier's quota, as for an unknown one.
+        verify(otp).countPasswordResetRequest(EMAIL, false);
+        verify(otp).countPasswordResetRequest(PHONE, true);
+        org.mockito.Mockito.verifyNoMoreInteractions(otp);
     }
 
     @Test

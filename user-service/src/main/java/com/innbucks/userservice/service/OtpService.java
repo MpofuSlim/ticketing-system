@@ -145,6 +145,14 @@ public class OtpService {
                 .description("Code requests refused because the key already had otp.daily-send-limit codes "
                         + "in its current 24 hours")
                 .register(registry);
+        if (registry != null) {
+            this.backgroundSent = Counter.builder(BACKGROUND_DELIVERY_METRIC).tag("outcome", "sent")
+                    .description("Codes delivered off the request thread (forgot-password, business registration)")
+                    .register(registry);
+            this.backgroundFailed = Counter.builder(BACKGROUND_DELIVERY_METRIC).tag("outcome", "failed")
+                    .description("Codes whose background delivery failed and were withdrawn")
+                    .register(registry);
+        }
     }
 
     /**
@@ -217,10 +225,27 @@ public class OtpService {
     static final String BUSINESS_REGISTRATION_MESSAGE = "Your InnBucks code to add a business to your account is %s. "
             + "It expires in " + OTP_TTL.toMinutes() + " minutes. Do not share this code with anyone.";
 
-    /** Sends the business-registration code to {@code canonicalPhone} (E.164). Same quota and delivery as {@link #sendOtp}. */
+    /**
+     * Issues the business-registration code for {@code canonicalPhone} (E.164)
+     * and hands the SMS to the notification executor
+     * ({@link #issueAndDeliverInBackground}): the caller's answer never waits for,
+     * or depends on, the delivery. Same quota and ceiling as {@link #sendOtp}.
+     */
     public void sendBusinessRegistrationCode(String canonicalPhone) {
-        issueAndDeliver(BUSINESS_REGISTRATION_KEY_PREFIX + canonicalPhone,
-                code -> dispatchMessage(canonicalPhone, String.format(BUSINESS_REGISTRATION_MESSAGE, code)));
+        issueAndDeliverInBackground(BUSINESS_REGISTRATION_KEY_PREFIX + canonicalPhone,
+                code -> dispatchMessage(canonicalPhone, String.format(BUSINESS_REGISTRATION_MESSAGE, code)), true);
+    }
+
+    /**
+     * Counts a business-registration code request against the number's quota
+     * WITHOUT issuing or sending a code: the number cannot take a business (no
+     * account, another kind of account, a staff contact phone, a registration
+     * already waiting). Refused exactly as {@link #sendBusinessRegistrationCode}
+     * would be (the number's quota, its day, the cell ceiling), so the two
+     * cannot be told apart by any answer ({@link #countWithoutSending}).
+     */
+    public void countBusinessRegistrationRequest(String canonicalPhone) {
+        countWithoutSending(BUSINESS_REGISTRATION_KEY_PREFIX + canonicalPhone, true);
     }
 
     /**
@@ -294,13 +319,7 @@ public class OtpService {
      * answers cannot be told apart by the quota.
      */
     public void countGateSignInRequest(String canonicalPhone) {
-        String key = GATE_SIGN_IN_KEY_PREFIX + canonicalPhone;
-        QuotaCheck check = TransactionPhases.inTransaction(tx, () -> {
-            lockKey(key);
-            return enforceRetryQuota(key, Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS));
-        });
-        // After the commit, so a refusal that started the 30-minute lockout leaves it stored.
-        throwIfRefused(check.refusal());
+        countWithoutSending(GATE_SIGN_IN_KEY_PREFIX + canonicalPhone, true);
     }
 
     /**
@@ -323,7 +342,7 @@ public class OtpService {
      * rate-limit + single-active-OTP semantics as {@link #sendOtp}.
      */
     public void sendPasswordResetOtpToPhone(String phoneNumber) {
-        issueAndDeliver(phoneNumber, code -> dispatchResetCode(phoneNumber, code));
+        issueAndDeliverInBackground(phoneNumber, code -> dispatchResetCode(phoneNumber, code), true);
     }
 
     /**
@@ -334,7 +353,23 @@ public class OtpService {
      * notification API.
      */
     public void sendPasswordResetOtpToEmail(String email) {
-        issueAndDeliver(email, code -> sendResetEmail(email, code), false);
+        issueAndDeliverInBackground(email, code -> sendResetEmail(email, code), false);
+    }
+
+    /**
+     * Counts a forgot-password request against the identifier's quota WITHOUT
+     * issuing or sending a code: no account can be reset by it (unknown,
+     * deactivated, an INVITED staff account, a support-portal agent, a staff
+     * account asked for by phone). Refused exactly as a real reset send would
+     * be, its quota and day, and for a phone the cell ceiling, so the 429
+     * says nothing about the identifier (2026-12-17, bot-abuse batch 5).
+     *
+     * @param identifier the reset key exactly as a real send would use it (the
+     *                   trimmed email, or the phone as normalised)
+     * @param toPhone    whether a real send would have gone to a phone
+     */
+    public void countPasswordResetRequest(String identifier, boolean toPhone) {
+        countWithoutSending(identifier, toPhone);
     }
 
     // The password reset here is the Foundry portal's, so the message names Foundry, not InnBucks.
@@ -714,21 +749,7 @@ public class OtpService {
      *                reset does not.
      */
     private void issueAndDeliver(String key, Consumer<String> deliver, boolean toPhone) {
-        IssueOutcome outcome = TransactionPhases.inTransaction(tx, () -> issue(key));
-        // After the commit, so a refusal that started the 30-minute lockout leaves it stored.
-        throwIfRefused(outcome.refusal());
-        Issued issued = outcome.issued();
-        // The cell-wide ceiling, asked only for a code the number's own quota
-        // has counted: a number hammered past its quota never uses the cell's
-        // hour up. Refused: put the number's code and count back, exactly as a
-        // failed delivery does, so the refusal costs the number nothing.
-        if (toPhone && cellCeiling != null) {
-            OtpCellCeiling.Decision ceiling = cellCeiling.claim(Instant.now());
-            if (ceiling.refused()) {
-                TransactionPhases.runInTransaction(tx, () -> revert(issued));
-                throw new OtpRateLimitException(tooManyRequests(ceiling.waitMinutes()));
-            }
-        }
+        Issued issued = issueCountedAndClaimed(key, toPhone);
         try {
             deliver.accept(issued.code());
         } catch (RuntimeException deliveryFailure) {
@@ -744,6 +765,124 @@ public class OtpService {
         }
     }
 
+    /**
+     * Phase 1 and the cell ceiling, shared by every send: count the request and
+     * issue the code (committed), throw the quota's refusal once committed, then
+     * claim the code's place under the cell-wide ceiling. Refused there: put the
+     * number's code and count back, exactly as a failed delivery does, so the
+     * refusal costs the number nothing.
+     */
+    private Issued issueCountedAndClaimed(String key, boolean toPhone) {
+        IssueOutcome outcome = TransactionPhases.inTransaction(tx, () -> issue(key, true));
+        // After the commit, so a refusal that started the 30-minute lockout leaves it stored.
+        throwIfRefused(outcome.refusal());
+        Issued issued = outcome.issued();
+        // The cell-wide ceiling, asked only for a code the number's own quota
+        // has counted: a number hammered past its quota never uses the cell's
+        // hour up.
+        if (toPhone && cellCeiling != null) {
+            OtpCellCeiling.Decision ceiling = cellCeiling.claim(Instant.now());
+            if (ceiling.refused()) {
+                TransactionPhases.runInTransaction(tx, () -> revert(issued));
+                throw new OtpRateLimitException(tooManyRequests(ceiling.waitMinutes()));
+            }
+        }
+        return issued;
+    }
+
+    /** Background deliveries, by outcome. Registered at zero; null in plain unit tests. */
+    public static final String BACKGROUND_DELIVERY_METRIC = "user.otp.background_delivery";
+    private Counter backgroundSent;
+    private Counter backgroundFailed;
+
+    /**
+     * Like {@link #issueAndDeliver}, but the message leaves on the
+     * notification executor and the caller returns as soon as the code is
+     * issued (2026-12-17, bot-abuse batch 5). For the endpoints that answer the
+     * same way whether or not a code is sent (forgot-password, the business
+     * registration code): a send on the request thread made a request that
+     * sent a code take as long as the SMS or email gateway, and a failed
+     * delivery answer 502, so both the time and the status said whether the
+     * identifier had an account. Everything that decides the answer stays on
+     * the request thread: the quota, its day and the cell ceiling, refused with
+     * the same 429 {@link #countWithoutSending} gives.
+     *
+     * <p>A failed delivery is logged and counted
+     * ({@value #BACKGROUND_DELIVERY_METRIC}{@code {outcome=failed}}) and put back
+     * exactly as {@link #issueAndDeliver} puts it back, so the next request is
+     * not charged for it; the caller was already told "if it exists, a code was
+     * sent". The executor runs a task on the caller's thread when its queue is
+     * full (CallerRunsPolicy): the answer is then the same, only slower.
+     */
+    private void issueAndDeliverInBackground(String key, Consumer<String> deliver, boolean toPhone) {
+        Issued issued = issueCountedAndClaimed(key, toPhone);
+        Runnable send = () -> deliverOrPutBack(issued, deliver);
+        java.util.concurrent.Executor executor = notificationExecutor;
+        if (executor == null) {
+            send.run();
+            return;
+        }
+        try {
+            executor.execute(send);
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            log.warn("OTP delivery not queued: the notification executor refused it");
+            putBack(issued);
+            countBackground(false);
+        }
+    }
+
+    /** The background send: never throws (nobody is waiting for it). */
+    private void deliverOrPutBack(Issued issued, Consumer<String> deliver) {
+        try {
+            deliver.accept(issued.code());
+            countBackground(true);
+        } catch (RuntimeException deliveryFailure) {
+            // Never the key (a phone or an address) or the code.
+            log.warn("OTP delivery failed in the background, the code is withdrawn: {}",
+                    deliveryFailure.getClass().getSimpleName());
+            putBack(issued);
+            countBackground(false);
+        }
+    }
+
+    private void putBack(Issued issued) {
+        try {
+            TransactionPhases.runInTransaction(tx, () -> revert(issued));
+        } catch (RuntimeException revertFailure) {
+            log.error("OTP delivery failed and the issued code could not be withdrawn: {}",
+                    revertFailure.getClass().getSimpleName());
+        }
+    }
+
+    private void countBackground(boolean sent) {
+        Counter c = sent ? backgroundSent : backgroundFailed;
+        if (c != null) c.increment();
+    }
+
+    /**
+     * Counts one request against {@code key}'s quota as a real send would, and
+     * issues and sends nothing (2026-12-17, bot-abuse batch 5; the gate count
+     * before it). Every refusal a real send can meet is met here alike: the
+     * quota's lockout and day (one phase, the same rules, committed before it is
+     * thrown), and for a phone the cell-wide ceiling, read without claiming
+     * ({@link OtpCellCeiling#peek}, nothing is sent). A ceiling refusal puts the
+     * count back, as a real send's claim refusal does. So no answer, status,
+     * message or wait tells a counted request from a sent one.
+     */
+    private void countWithoutSending(String key, boolean toPhone) {
+        IssueOutcome outcome = TransactionPhases.inTransaction(tx, () -> issue(key, false));
+        // After the commit, so a refusal that started the 30-minute lockout leaves it stored.
+        throwIfRefused(outcome.refusal());
+        if (toPhone && cellCeiling != null) {
+            OtpCellCeiling.Decision ceiling = cellCeiling.peek(Instant.now());
+            if (ceiling.refused()) {
+                Issued counted = outcome.issued();
+                TransactionPhases.runInTransaction(tx, () -> revert(counted));
+                throw new OtpRateLimitException(tooManyRequests(ceiling.waitMinutes()));
+            }
+        }
+    }
+
     /** Phase 1's answer: the code issued, or the quota's refusal, thrown only once the phase has committed. */
     private record IssueOutcome(Issued issued, String refusal) {
     }
@@ -753,7 +892,7 @@ public class OtpService {
      * under the key's lock. A refusal issues nothing and is returned, so the
      * phase commits what it wrote (see {@link QuotaCheck}).
      */
-    private IssueOutcome issue(String key) {
+    private IssueOutcome issue(String key, boolean withCode) {
         // First: the counter is read below, and must be the one the previous
         // holder of the lock committed.
         lockKey(key);
@@ -763,9 +902,15 @@ public class OtpService {
         Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         // Snapshot BEFORE the quota check mutates the (same, managed) retry row.
         RetrySnapshot previousRetry = retryRepository.findByPhoneNumber(key).map(RetrySnapshot::of).orElse(null);
-        OtpSnapshot previousOtp = otpRepository.findByPhoneNumber(key).map(OtpSnapshot::of).orElse(null);
+        OtpSnapshot previousOtp = withCode
+                ? otpRepository.findByPhoneNumber(key).map(OtpSnapshot::of).orElse(null) : null;
         QuotaCheck check = enforceRetryQuota(key, now);
         if (check.refusal() != null) return new IssueOutcome(null, check.refusal());
+        if (!withCode) {
+            // Counted only: the key's code (if any) is not touched.
+            return new IssueOutcome(new Issued(key, null, null, null, previousRetry, RetrySnapshot.of(check.row())),
+                    null);
+        }
         String code = generateCode();
         String codeHash = otpHasher.hash(code);
         replaceOtp(key, now, codeHash);
@@ -784,7 +929,8 @@ public class OtpService {
         String key = issued.key();
         lockKey(key);
         otpRepository.findByPhoneNumber(key)
-                .filter(current -> issued.codeHash().equals(current.getCode()))
+                // A count-only request issued no code: there is none of its own to take back.
+                .filter(current -> issued.codeHash() != null && issued.codeHash().equals(current.getCode()))
                 .ifPresent(ours -> {
                     otpRepository.delete(ours);
                     otpRepository.flush();

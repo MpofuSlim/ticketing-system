@@ -44,6 +44,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -151,29 +153,52 @@ class BusinessRegistrationDispatchTest {
                 .andExpect(jsonPath("$.data.email").value("tariro@showtime.co.zw"));
     }
 
+    /** The one body every well-formed number gets (2026-12-17, bot-abuse batch 5). */
+    private static final String ACCEPTED = """
+            {"code":"200 OK",
+             "message":"If this number has an InnBucks app account we can add a business to, we've sent it a code. It expires in 5 minutes.",
+             "data":null}""";
+
     @Test
     void theCodeEndpoint_sendsTheCode() throws Exception {
         askForCode("0779637565").andExpect(status().isOk())
-                .andExpect(content().json("""
-                        {"code":"200 OK","message":"We sent a code to your phone. It expires in 5 minutes.","data":null}
-                        """, JsonCompareMode.STRICT));
+                .andExpect(content().json(ACCEPTED, JsonCompareMode.STRICT));
         verify(otp).sendBusinessRegistrationCode(PHONE);
     }
 
     @Test
-    void theCodeEndpoint_forANumberWithNoAccount_is409PhoneCodeNotNeeded() throws Exception {
-        when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.empty());
+    void theCodeEndpoint_answersEveryKindOfNumberAlike() throws Exception {
+        // An app customer (above), a number with no account, another kind of
+        // account, a registration already waiting: one status, one body.
+        when(serviceRequests.hasPending(eq(32L), anyCollection())).thenReturn(true);
+        askForCode("0779637565").andExpect(status().isOk())
+                .andExpect(content().json(ACCEPTED, JsonCompareMode.STRICT));
 
-        askForCode("0779637565").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.data.errorCode").value("phone_code_not_needed"));
+        User merchant = User.builder().id(34L).phoneNumber(PHONE).roles(User.roleNames(User.Role.MERCHANT_ADMIN))
+                .active(true).approved(true).build();
+        when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.of(merchant));
+        askForCode("0779637565").andExpect(status().isOk())
+                .andExpect(content().json(ACCEPTED, JsonCompareMode.STRICT));
+
+        when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.empty());
+        askForCode("0779637565").andExpect(status().isOk())
+                .andExpect(content().json(ACCEPTED, JsonCompareMode.STRICT));
+
+        verify(otp, never()).sendBusinessRegistrationCode(any());
+        verify(otp, times(3)).countBusinessRegistrationRequest(PHONE);
     }
 
     @Test
-    void theCodeEndpoint_whenAlreadyWaiting_is409() throws Exception {
-        when(serviceRequests.hasPending(eq(32L), anyCollection())).thenReturn(true);
+    void theCodeEndpoint_aNumberWithNoAccountMeetsTheSame429() throws Exception {
+        when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.empty());
+        doThrow(new OtpService.OtpRateLimitException("Too many OTP requests. Try again in 30 minute(s)."))
+                .when(otp).countBusinessRegistrationRequest(PHONE);
 
-        askForCode("0779637565").andExpect(status().isConflict())
-                .andExpect(jsonPath("$.data.errorCode").value("business_registration_pending"));
+        askForCode("0779637565").andExpect(status().isTooManyRequests())
+                .andExpect(content().json("""
+                        {"code":"429 TOO_MANY_REQUESTS",
+                         "message":"Too many OTP requests. Try again in 30 minute(s).","data":null}""",
+                        JsonCompareMode.STRICT));
     }
 
     @Test

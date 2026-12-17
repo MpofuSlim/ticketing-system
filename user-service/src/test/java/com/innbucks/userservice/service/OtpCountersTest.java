@@ -272,7 +272,9 @@ class OtpCountersTest {
 
         service.countGateSignInRequest(PHONE);
 
-        assertThat(events).containsExactly("lock otp-send:gate-sign-in:" + PHONE, "read gate-sign-in:" + PHONE);
+        // The lock, then the counter as it was (kept, to put back on a ceiling refusal), then the quota check.
+        assertThat(events).containsExactly("lock otp-send:gate-sign-in:" + PHONE,
+                "read gate-sign-in:" + PHONE, "read gate-sign-in:" + PHONE);
     }
 
     @Test

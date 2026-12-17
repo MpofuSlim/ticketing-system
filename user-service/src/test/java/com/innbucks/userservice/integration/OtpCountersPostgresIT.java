@@ -322,7 +322,10 @@ class OtpCountersPostgresIT extends PostgresIntegrationTestBase {
 
         List<String> outcomes = race(i -> {
             try {
-                otpService.sendPasswordResetOtpToPhone(phone);
+                // The customer OTP: the same quota as every code, sent on this thread
+                // (a reset's message leaves on the notification executor since
+                // 2026-12-17, so it would be counted after the race).
+                otpService.sendOtp(phone);
                 return "sent";
             } catch (OtpService.OtpRateLimitException refused) {
                 return "refused";

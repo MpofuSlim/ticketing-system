@@ -198,7 +198,7 @@ class OtpSendOutsideTransactionTest {
     }
 
     @Test
-    @DisplayName("a first-ever send that fails leaves no code and no counter behind")
+    @DisplayName("a first-ever reset send that fails leaves no code and no counter behind, and the caller is not told")
     void failedFirstSendLeavesNothing() {
         OtpRetryAttempt[] created = new OtpRetryAttempt[1];
         when(retries.save(any(OtpRetryAttempt.class))).thenAnswer(inv -> created[0] = inv.getArgument(0));
@@ -213,8 +213,10 @@ class OtpSendOutsideTransactionTest {
         org.mockito.Mockito.doThrow(new NotificationDeliveryException("down"))
                 .when(email).sendEmail(anyString(), anyString(), anyString(), anyString(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
 
-        assertThatThrownBy(() -> service.sendPasswordResetOtpToEmail(address))
-                .isInstanceOf(NotificationDeliveryException.class);
+        // A reset's message leaves off the request thread (2026-12-17): its failure
+        // never reaches the caller, whose answer must not say a code was meant.
+        org.assertj.core.api.Assertions.assertThatCode(() -> service.sendPasswordResetOtpToEmail(address))
+                .doesNotThrowAnyException();
 
         assertThat(savedOtps).hasSize(1);               // only the issued one — nothing restored
         verify(otps).delete(savedOtps.get(0));

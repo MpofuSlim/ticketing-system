@@ -19,11 +19,6 @@ public class BusinessRegistrationException extends OrganizationException {
     public static final String PHONE_CODE_INVALID = "phone_code_invalid";
     public static final String PHONE_CODE_INVALID_MESSAGE = "That code is wrong or has expired. Ask for a new one.";
 
-    /** 409: a code was asked for a number with no account; registering needs none. */
-    public static final String PHONE_CODE_NOT_NEEDED = "phone_code_not_needed";
-    public static final String PHONE_CODE_NOT_NEEDED_MESSAGE =
-            "This number has no InnBucks account yet. Register without a code.";
-
     /** 409: the business registration on this account is already waiting for approval. */
     public static final String PENDING = "business_registration_pending";
     public static final String PENDING_MESSAGE = "Your business registration is already waiting for approval.";
@@ -46,11 +41,6 @@ public class BusinessRegistrationException extends OrganizationException {
 
     public static BusinessRegistrationException phoneCodeInvalid() {
         return new BusinessRegistrationException(HttpStatus.BAD_REQUEST, PHONE_CODE_INVALID, PHONE_CODE_INVALID_MESSAGE);
-    }
-
-    public static BusinessRegistrationException phoneCodeNotNeeded() {
-        return new BusinessRegistrationException(HttpStatus.CONFLICT, PHONE_CODE_NOT_NEEDED,
-                PHONE_CODE_NOT_NEEDED_MESSAGE);
     }
 
     public static BusinessRegistrationException emailMismatch() {

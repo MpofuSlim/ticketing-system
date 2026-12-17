@@ -118,11 +118,20 @@ public class PasswordResetService {
 
     /**
      * Step 1 — send the reset OTP to whichever channel the identifier names.
-     * Silent no-op for unknown users, and for DEACTIVATED ones: a reset set
+     * No code for unknown users, and for DEACTIVATED ones: a reset set
      * while the account is off would be live the moment an administrator
      * switched it back on — a password planted for after the reactivation,
      * chosen by whoever held the phone or mailbox at the time. The caller sees
      * the same 200 either way, so the account's state is not revealed.
+     *
+     * <p><b>Every request spends the identifier's quota</b> (2026-12-17,
+     * bot-abuse batch 5): one that sends nothing is counted by
+     * {@link OtpService#countPasswordResetRequest} under the same key and rules
+     * as a real send, so a 429 (its message and wait included) says nothing
+     * about whether the identifier has an account either; before, only an
+     * existing account's 4th request was refused. A real send's message leaves
+     * off the request thread, so neither the time taken nor a delivery failure
+     * tells them apart.
      *
      * <p>Not {@code @Transactional}: every gate below is decided in a read-only
      * transaction, and the code is issued and sent AFTER it, by
@@ -132,7 +141,20 @@ public class PasswordResetService {
      */
     public void requestReset(String phoneNumber, String email) {
         Identifier id = resolveIdentifier(phoneNumber, email);
+        if (id.value().length() > MAX_IDENTIFIER_LENGTH) {
+            // Longer than any account's email or phone column: it can name no
+            // account, so the answer is the same 200 whatever, and nothing
+            // caller-chosen of that size is written as a quota key.
+            countRequest(false);
+            return;
+        }
         if (!Boolean.TRUE.equals(TransactionPhases.inTransaction(readOnlyTx, () -> mayReset(id)))) {
+            // The same quota a real send spends, so the 4th request in 10
+            // minutes (and the 21st in a day, and a request while the cell's
+            // SMS ceiling is reached) is the same 429 for an identifier with no
+            // account as for one with an account (2026-12-17, bot-abuse batch 5).
+            otpService.countPasswordResetRequest(id.value(), !id.email());
+            countRequest(false);
             return;
         }
         if (id.email()) {
@@ -140,6 +162,35 @@ public class PasswordResetService {
         } else {
             otpService.sendPasswordResetOtpToPhone(id.value());
         }
+        countRequest(true);
+    }
+
+    /**
+     * The longest identifier that can name an account: {@code users.email} and
+     * {@code users.phone_number} are {@code VARCHAR(255)}, and so is the quota
+     * row's key ({@code otp_retry_attempts.phone_number}).
+     */
+    static final int MAX_IDENTIFIER_LENGTH = 255;
+
+    /** Forgot-password requests by outcome; registered at zero. Null in plain unit tests. */
+    public static final String REQUEST_METRIC = "user.password_reset.request";
+    private io.micrometer.core.instrument.Counter requestsSent;
+    private io.micrometer.core.instrument.Counter requestsNotSent;
+
+    @Autowired(required = false)
+    void setMeterRegistry(io.micrometer.core.instrument.MeterRegistry registry) {
+        if (registry == null) return;
+        requestsSent = io.micrometer.core.instrument.Counter.builder(REQUEST_METRIC).tag("outcome", "sent")
+                .description("Forgot-password requests that issued a code").register(registry);
+        requestsNotSent = io.micrometer.core.instrument.Counter.builder(REQUEST_METRIC).tag("outcome", "not_sent")
+                .description("Forgot-password requests that only spent the identifier's quota (no account, "
+                        + "or one that never resets this way)")
+                .register(registry);
+    }
+
+    private void countRequest(boolean sent) {
+        io.micrometer.core.instrument.Counter c = sent ? requestsSent : requestsNotSent;
+        if (c != null) c.increment();
     }
 
     /**

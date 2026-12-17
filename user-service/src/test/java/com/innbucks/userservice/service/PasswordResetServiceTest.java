@@ -83,10 +83,35 @@ class PasswordResetServiceTest {
     }
 
     @Test
-    void requestReset_unknownIdentifier_isSilentNoOp() {
+    void requestReset_unknownIdentifier_sendsNothing_butSpendsItsQuota() {
+        // 2026-12-17, bot-abuse batch 5: the same quota a real send spends, so
+        // the 4th request is the same 429 whether or not the account exists.
         when(userRepository.findByPhoneNumber(PHONE)).thenReturn(Optional.empty());
         service.requestReset(PHONE, null);
+        verify(otpService).countPasswordResetRequest(PHONE, true);
+        verify(otpService, never()).sendPasswordResetOtpToPhone(any());
+        verify(otpService, never()).sendPasswordResetOtpToEmail(any());
+    }
+
+    @Test
+    void requestReset_anUnknownEmail_spendsTheEmailsQuota_notAPhones() {
+        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.empty());
+        service.requestReset(null, EMAIL);
+        verify(otpService).countPasswordResetRequest(EMAIL, false);
+    }
+
+    @Test
+    void requestReset_anUnparseablePhone_isCountedUnderItsTrimmedValue() {
+        service.requestReset("  not-a-number ", null);
+        verify(otpService).countPasswordResetRequest("not-a-number", true);
+    }
+
+    @Test
+    void requestReset_anIdentifierLongerThanAnyAccountCanHold_writesNothing() {
+        String huge = "a".repeat(250) + "@x.example";
+        service.requestReset(null, huge);
         verifyNoInteractions(otpService);
+        verify(userRepository, never()).findByEmail(any());
     }
 
     @Test
@@ -97,7 +122,8 @@ class PasswordResetServiceTest {
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(
                 User.builder().id(7L).email(EMAIL).approved(true).active(false).build()));
         service.requestReset(null, EMAIL);
-        verifyNoInteractions(otpService);
+        verify(otpService).countPasswordResetRequest(EMAIL, false);
+        verify(otpService, never()).sendPasswordResetOtpToEmail(any());
     }
 
     @Test

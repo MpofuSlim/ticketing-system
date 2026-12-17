@@ -24,7 +24,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -76,7 +75,9 @@ class PhoneResetNoOpForStaffTest {
     void requestByPhone_staff_sendsNothing() {
         account("CALL_CENTER_AGENT");
         service.requestReset(PHONE, null);
-        verifyNoInteractions(otp);
+        // Nothing sent; the request spends the number's quota, as for an unknown number.
+        verify(otp).countPasswordResetRequest(PHONE, true);
+        org.mockito.Mockito.verifyNoMoreInteractions(otp);
     }
 
     @Test
@@ -84,7 +85,9 @@ class PhoneResetNoOpForStaffTest {
     void requestByPhone_customStaffRole_sendsNothing() {
         account("CUSTOMER", "ACCOUNT_AUDITOR");
         service.requestReset(PHONE, null);
-        verifyNoInteractions(otp);
+        // Nothing sent; the request spends the number's quota, as for an unknown number.
+        verify(otp).countPasswordResetRequest(PHONE, true);
+        org.mockito.Mockito.verifyNoMoreInteractions(otp);
     }
 
     @Test

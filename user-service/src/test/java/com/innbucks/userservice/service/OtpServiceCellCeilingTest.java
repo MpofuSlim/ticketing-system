@@ -161,4 +161,44 @@ class OtpServiceCellCeilingTest {
         // three sends asked; the quota's refusal did not
         verify(ceiling, org.mockito.Mockito.times(3)).claim(any());
     }
+
+    // ---- count-only requests (2026-12-17, bot-abuse batch 5) ----------------------
+
+    @Test
+    void aCountOnlyRequestByPhone_readsTheCeilingWithoutClaiming_andIsRefusedAlike() {
+        when(ceiling.peek(any())).thenReturn(new OtpCellCeiling.Decision(OtpCellCeiling.Outcome.REFUSED, 17));
+
+        for (Runnable count : java.util.List.<Runnable>of(
+                () -> service.countGateSignInRequest(PHONE),
+                () -> service.countBusinessRegistrationRequest(PHONE),
+                () -> service.countPasswordResetRequest(PHONE, true))) {
+            assertThatThrownBy(count::run)
+                    .isInstanceOf(OtpService.OtpRateLimitException.class)
+                    .hasMessage("Too many OTP requests. Try again in 17 minute(s).");
+            // Put back, as a real send's refusal is: it cost the number nothing.
+            assertThat(storedRetry.get()).isNull();
+        }
+        verify(ceiling, never()).claim(any());
+        verifyNoInteractions(sms, whatsApp);
+    }
+
+    @Test
+    void aCountOnlyRequest_underTheCeiling_isCounted_andIssuesNoCode() {
+        when(ceiling.peek(any())).thenReturn(new OtpCellCeiling.Decision(OtpCellCeiling.Outcome.ALLOWED, 0));
+
+        service.countBusinessRegistrationRequest(PHONE);
+
+        assertThat(storedRetry.get().getAttemptCount()).isEqualTo(1);
+        assertThat(storedRetry.get().getDailySendCount()).isEqualTo(1);
+        assertThat(storedOtp.get()).isNull();
+        verify(ceiling, never()).claim(any());
+    }
+
+    @Test
+    void aCountOnlyEmailRequest_neverAsksTheCell() {
+        service.countPasswordResetRequest("someone@example.com", false);
+
+        verifyNoInteractions(ceiling);
+        assertThat(storedRetry.get().getAttemptCount()).isEqualTo(1);
+    }
 }
