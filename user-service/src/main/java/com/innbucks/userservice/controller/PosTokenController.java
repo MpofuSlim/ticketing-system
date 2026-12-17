@@ -90,7 +90,19 @@ public class PosTokenController {
                                       "data": { "errorCode": "pos_shop_not_allowed" }
                                     }
                                     """))),
-            @ApiResponse(responseCode = "429", description = "Too many requests from this address (gateway)")
+            @ApiResponse(responseCode = "429", description = """
+                    Too many requests from this address (the gateway's limiter), or, on a cell that
+                    enforces the per-key budget (`POS_KEY_EXCHANGE_BUDGET_MODE=enforce`; default `watch`
+                    refuses nothing), this key asked for more tokens than its hourly or daily budget.
+                    `Retry-After` gives the seconds until the full window ends; reuse the token you hold.""",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(
+                            name = "Key budget used up", value = """
+                                    {
+                                      "code": "429 TOO_MANY_REQUESTS",
+                                      "message": "This API key has asked for too many tokens. Reuse the token you have until it expires, and try again later.",
+                                      "data": { "errorCode": "pos_key_rate_limited", "retryAfterSeconds": 1260 }
+                                    }
+                                    """)))
     })
     public ResponseEntity<ApiResult<PosApiKeyDTOs.TokenResponse>> token(
             @RequestHeader(value = API_KEY_HEADER, required = false) String apiKey,

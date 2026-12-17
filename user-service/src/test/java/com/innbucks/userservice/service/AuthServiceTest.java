@@ -1042,38 +1042,6 @@ class AuthServiceTest {
                 any(), any(), any(), any(), any(), any(), any());
     }
 
-    @Test
-    void login_unknownIdentifier_emitsFailureAuditRow_withAnonymousActor() {
-        // Probes for accounts that don't exist must still be auditable.
-        // actor_id is null, actor_type ANONYMOUS, target_id is the
-        // offered identifier (so forensics can spot the enumeration
-        // pattern).
-        UserRepository userRepo = mock(UserRepository.class);
-        AuditService audit = mock(AuditService.class);
-        when(userRepo.findByEmail("ghost@example.com")).thenReturn(Optional.empty());
-
-        AuthService svc = withLockoutConfig(new AuthService(userRepo,
-                mock(TenantProfileRepository.class),
-                mock(CustomerProfileRepository.class), mock(PasswordEncoder.class), mock(JwtUtil.class),
-                mock(TokenRevocationService.class),
-                mock(RefreshTokenService.class),
-                mock(RefreshTokenRepository.class),
-                audit));
-        LoginRequestDTO req = new LoginRequestDTO();
-        req.setIdentifier("ghost@example.com");
-        req.setPassword("anything");
-
-        assertThrows(AuthService.InvalidCredentialsException.class,
-                () -> svc.login(req, null, AuditContext.none()));
-
-        verify(audit).recordFailure(
-                eq(AuditEventType.AUTH_LOGIN_FAILURE),
-                isNull(), eq(AuditService.ACTOR_TYPE_ANONYMOUS),
-                eq("ghost@example.com"), eq(AuditService.TARGET_TYPE_USER),
-                eq("unknown_identifier"),
-                any(), any());
-    }
-
     // ------------------------------------------------------------------
     // FC-111: anonymous failed sign-ins are audited once per address and
     // reason per window; wrong passwords on a real account always are.

@@ -126,7 +126,7 @@ class PosApiKeyRequireIpAllowListTest {
 
     @Test
     void theRefusal_rendersTheFieldInData() {
-        ResponseEntity<ApiResult<Map<String, String>>> resp = new GlobalExceptionHandler().handlePosApiKey(
+        ResponseEntity<ApiResult<Map<String, Object>>> resp = new GlobalExceptionHandler().handlePosApiKey(
                 PosApiKeyException.badRequest("pos_key_ip_allow_list_required",
                         PosApiKeyService.IP_ALLOW_LIST_REQUIRED_MESSAGE, "allowedIps"));
         assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);

@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
@@ -237,6 +238,17 @@ public class PosApiKeyService {
         return view(revoked);
     }
 
+    /**
+     * The per-key budget on exchanges (bot-abuse review, batch 3). Absent only in
+     * hand-built tests, where nothing is counted.
+     */
+    private PosKeyExchangeBudget exchangeBudget;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExchangeBudget(PosKeyExchangeBudget exchangeBudget) {
+        this.exchangeBudget = exchangeBudget;
+    }
+
     // ------------------------------------------------------------------
     // The exchange (the POS backend)
     // ------------------------------------------------------------------
@@ -244,7 +256,10 @@ public class PosApiKeyService {
     /**
      * Swap a key for a cashier access token. An unknown key, a revoked key and
      * an address outside the key's allow-list are one opaque 401; which it was
-     * goes to the log and the {@code reason} tag, never to the caller.
+     * goes to the log and the {@code reason} tag, never to the caller. A key past
+     * its exchange budget ({@link PosKeyExchangeBudget}) is counted in watch mode
+     * (the default) and refused 429 {@code pos_key_rate_limited} only where the
+     * host enforces it.
      *
      * @param requestedShop the shop the token acts for: required for a
      *        merchant-wide key that will act at a shop, and must match (or be
@@ -266,6 +281,14 @@ public class PosApiKeyService {
         }
         if (!PosIpAllowList.fromColumn(key.getAllowedIps()).allows(clientIp)) {
             throw rejected("ip_not_allowed", key);
+        }
+        // Counted only once the key, its state and the address have passed, so an
+        // unknown key never writes a counter. Watch mode (the default) never refuses.
+        if (exchangeBudget != null) {
+            PosKeyExchangeBudget.Decision budget = exchangeBudget.claim(key.getId(), Instant.now());
+            if (budget.refused()) {
+                throw PosApiKeyException.rateLimited(budget.retryAfterSeconds());
+            }
         }
 
         UUID shopId = key.getShopId();
