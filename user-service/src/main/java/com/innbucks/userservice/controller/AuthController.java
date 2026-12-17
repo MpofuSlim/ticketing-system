@@ -59,6 +59,14 @@ public class AuthController {
     private final com.innbucks.userservice.service.FederatedLoginService federatedLoginService;
     private final com.innbucks.userservice.service.BusinessRegistrationService businessRegistrationService;
 
+    /** Counts a repeated sign-out of one token, which writes no audit row (2026-12-17). */
+    private com.innbucks.userservice.service.UnauditedRefusals unauditedRefusals;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setUnauditedRefusals(com.innbucks.userservice.service.UnauditedRefusals unauditedRefusals) {
+        this.unauditedRefusals = unauditedRefusals;
+    }
+
     @PostMapping("/register")
     @SecurityRequirements()
     @Operation(summary = "Register system user",
@@ -1253,7 +1261,7 @@ public class AuthController {
                     .body(ApiResult.error(HttpStatus.BAD_REQUEST, "Missing Bearer token"));
         }
         String token = authHeader.substring(7);
-        tokenRevocationService.revoke(token);
+        boolean newlyRevoked = tokenRevocationService.revoke(token);
         // Audit attribution from the bearer's subject — the token is
         // already valid enough to reach this point (the controller
         // doesn't verify it further; revoke is idempotent).
@@ -1263,11 +1271,17 @@ public class AuthController {
         // every refresh-token family so a cached refresh token can't outlive
         // the logout. Best-effort/idempotent — safe on a null subject.
         authService.revokeSessionOnLogout(subject);
-        auditService.recordSuccess(
-                AuditEventType.AUTH_LOGOUT,
-                subject, AuditService.ACTOR_TYPE_USER,
-                subject, AuditService.TARGET_TYPE_USER,
-                null, auditContext(request));
+        if (newlyRevoked) {
+            auditService.recordSuccess(
+                    AuditEventType.AUTH_LOGOUT,
+                    subject, AuditService.ACTOR_TYPE_USER,
+                    subject, AuditService.TARGET_TYPE_USER,
+                    null, auditContext(request));
+        } else if (unauditedRefusals != null) {
+            // The same token signed out again (2026-12-17): nothing new happened,
+            // and a loop of it would otherwise write a chain row per request.
+            unauditedRefusals.count(com.innbucks.userservice.service.UnauditedRefusals.Kind.LOGOUT_ALREADY_REVOKED);
+        }
         log.info("Logout successful");
         return ResponseEntity.ok(ApiResult.ok("Logout successful", null));
     }

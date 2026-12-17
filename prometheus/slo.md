@@ -1146,3 +1146,21 @@ codes without asking it because Redis did not answer (`unavailable`).
 `over_ceiling`: read the hour's volume as above and decide whether the ceiling
 is too low for real traffic (raise it) or the host should enforce it
 (`OTP_CELL_CEILING_MODE=enforce`).
+
+### `PosKeyExchangeBudgetCrossed`
+
+**Trigger:** in the last hour a POS API key exchanged for more tokens than
+`pos-keys.exchange-budget.per-hour` (200) or `.per-day` (2000) allow
+(`user_pos_key_exchange_budget_total{outcome}`). `would_refuse`: the host runs
+the budget in `watch` mode (the default), so nothing was refused. `refused`: the
+host enforces it, and that key's backend got `429 pos_key_rate_limited`.
+
+**Action:** find the key: user-service logs `POS key exchange budget crossed`
+(watch) or `reached` (enforce) with the key id. `GET /admin/pos-keys` names the
+merchant. A real till needs about 4 tokens an hour: a partner that asks for one
+per sale is a partner to talk to (reuse the token until `expiresIn`), not a
+reason to raise the limit. A key minting thousands from addresses the merchant
+does not use is a stolen key: revoke it (`DELETE /admin/pos-keys/{id}`), issue a
+new one with an `allowedIps` list, and tell the merchant. Enforce on a host only
+once a week of `would_refuse` shows no real partner crosses the budget
+(`POS_KEY_EXCHANGE_BUDGET_MODE=enforce` in its local cell file).

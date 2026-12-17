@@ -92,7 +92,9 @@ import java.util.Set;
  *       ({@link OtpService#finalizeVerification}) — so the customer's loyalty
  *       projections activate on first sign-in without a second SMS.</li>
  *   <li><b>Every refusal is one opaque 401.</b> Which check failed is written to
- *       the audit log, never to the caller.</li>
+ *       the audit log, never to the caller, once the assertion's signature has
+ *       verified; junk before that (malformed, or signed by no configured key) is
+ *       only counted ({@link UnauditedRefusals}).</li>
  * </ul>
  *
  * <h2>The account a first login creates</h2>
@@ -176,6 +178,18 @@ public class FederatedLoginService {
         this.squattedPhones = squattedPhones;
     }
 
+    /**
+     * Counts the refusals that are not audited (an assertion whose signature never
+     * verified). A setter so the plain-{@code new} unit tests keep their
+     * construction; with none set, nothing is counted.
+     */
+    private UnauditedRefusals unauditedRefusals;
+
+    @Autowired(required = false)
+    void setUnauditedRefusals(UnauditedRefusals unauditedRefusals) {
+        this.unauditedRefusals = unauditedRefusals;
+    }
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -207,6 +221,15 @@ public class FederatedLoginService {
         try {
             verified = verifier.verify(assertion);
         } catch (AssertionInvalidException e) {
+            if (!e.signatureVerified()) {
+                // Junk anyone can send (malformed, or no configured key verifies
+                // it): counted, never written to the audit chain, whose one head
+                // lock every audited write in the service queues on.
+                if (unauditedRefusals != null) {
+                    unauditedRefusals.count(UnauditedRefusals.Kind.EXCHANGE_BAD_ASSERTION);
+                }
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, REJECTED_REASON);
+            }
             log.warn("Federated login assertion rejected: {}", e.getMessage());
             throw reject("bad_assertion", null, auditContext);
         }

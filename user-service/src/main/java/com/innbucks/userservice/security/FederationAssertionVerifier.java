@@ -143,9 +143,12 @@ public class FederationAssertionVerifier {
                 // Not this key's signature (or not an allowed algorithm): try the next one.
                 refusal = e;
             } catch (Exception e) {
-                // This key verified the signature, so the claims are what failed.
-                // Another key cannot change that.
-                throw new AssertionInvalidException("signature or claims rejected: " + e.getClass().getSimpleName());
+                // Not a signature refusal: the claims failed (this key verified the
+                // signature, and another key cannot change that), or the token was
+                // malformed before any signature was looked at. Only jjwt's claim
+                // refusals come after the signature check.
+                throw new AssertionInvalidException("signature or claims rejected: " + e.getClass().getSimpleName(),
+                        e instanceof io.jsonwebtoken.ClaimJwtException);
             }
         }
         if (claims == null) {
@@ -155,14 +158,14 @@ public class FederationAssertionVerifier {
 
         String subject = claims.getSubject();
         if (subject == null || subject.isBlank()) {
-            throw new AssertionInvalidException("no subject");
+            throw new AssertionInvalidException("no subject", true);
         }
         String jti = claims.getId();
         if (jti == null || jti.isBlank()) {
-            throw new AssertionInvalidException("no jti");
+            throw new AssertionInvalidException("no jti", true);
         }
         if (claims.getIssuedAt() == null || claims.getExpiration() == null) {
-            throw new AssertionInvalidException("iat and exp are both required");
+            throw new AssertionInvalidException("iat and exp are both required", true);
         }
         Instant issuedAt = claims.getIssuedAt().toInstant();
         Instant expiresAt = claims.getExpiration().toInstant();
@@ -170,15 +173,16 @@ public class FederationAssertionVerifier {
         // exp at or before iat is no lifetime at all; the support-portal verifier
         // refused it already, this one accepted it (fleet-contracts/assertion-verifier.json).
         if (ttl <= 0) {
-            throw new AssertionInvalidException("exp is not after iat");
+            throw new AssertionInvalidException("exp is not after iat", true);
         }
         if (ttl > maxTtlSeconds) {
-            throw new AssertionInvalidException("lifetime " + ttl + "s exceeds the permitted " + maxTtlSeconds + "s");
+            throw new AssertionInvalidException("lifetime " + ttl + "s exceeds the permitted " + maxTtlSeconds + "s",
+                    true);
         }
         // jjwt never looks at iat: a post-dated assertion would otherwise be
         // accepted with any lifetime of its choosing, measured from a future iat.
         if (issuedAt.isAfter(Instant.now().plusSeconds(CLOCK_SKEW_SECONDS))) {
-            throw new AssertionInvalidException("iat is in the future");
+            throw new AssertionInvalidException("iat is in the future", true);
         }
         return new VerifiedAssertion(subject, issuedAt, expiresAt, jti);
     }
@@ -191,10 +195,29 @@ public class FederationAssertionVerifier {
      */
     public record VerifiedAssertion(String phoneNumber, Instant assertedAt, Instant expiresAt, String jti) {}
 
-    /** Any reason an assertion was not accepted. Never shown to the caller. */
+    /**
+     * Any reason an assertion was not accepted. Never shown to the caller.
+     *
+     * <p>{@link #signatureVerified()} says whether the refusal came AFTER one of
+     * the configured keys verified the signature (a claim refused: expired, wrong
+     * issuer or audience, a lifetime too long, no jti). Only those are evidence the
+     * middleware signed it; a malformed token or a signature no key verifies is
+     * junk anyone can send, which the caller counts rather than audits.
+     */
     public static class AssertionInvalidException extends RuntimeException {
+        private final boolean signatureVerified;
+
         public AssertionInvalidException(String message) {
+            this(message, false);
+        }
+
+        public AssertionInvalidException(String message, boolean signatureVerified) {
             super(message);
+            this.signatureVerified = signatureVerified;
+        }
+
+        public boolean signatureVerified() {
+            return signatureVerified;
         }
     }
 

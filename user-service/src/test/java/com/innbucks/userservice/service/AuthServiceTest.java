@@ -1043,11 +1043,12 @@ class AuthServiceTest {
     }
 
     @Test
-    void login_unknownIdentifier_emitsFailureAuditRow_withAnonymousActor() {
-        // Probes for accounts that don't exist must still be auditable.
-        // actor_id is null, actor_type ANONYMOUS, target_id is the
-        // offered identifier (so forensics can spot the enumeration
-        // pattern).
+    void login_unknownIdentifier_isCounted_andWritesNoAuditRow() {
+        // 2026-12-17: an unknown identifier names no account, and its target
+        // would be caller-chosen text, so a bot could write one audit-chain row
+        // per request (every audited write queues on the chain's head lock). It
+        // is counted instead; a wrong password for a REAL account is still
+        // audited (login_wrongPassword_* above).
         UserRepository userRepo = mock(UserRepository.class);
         AuditService audit = mock(AuditService.class);
         when(userRepo.findByEmail("ghost@example.com")).thenReturn(Optional.empty());
@@ -1059,6 +1060,11 @@ class AuthServiceTest {
                 mock(RefreshTokenService.class),
                 mock(RefreshTokenRepository.class),
                 audit));
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        UnauditedRefusals refusals = new UnauditedRefusals();
+        refusals.setMeterRegistry(meters);
+        svc.setUnauditedRefusals(refusals);
         LoginRequestDTO req = new LoginRequestDTO();
         req.setIdentifier("ghost@example.com");
         req.setPassword("anything");
@@ -1066,12 +1072,9 @@ class AuthServiceTest {
         assertThrows(AuthService.InvalidCredentialsException.class,
                 () -> svc.login(req, null, AuditContext.none()));
 
-        verify(audit).recordFailure(
-                eq(AuditEventType.AUTH_LOGIN_FAILURE),
-                isNull(), eq(AuditService.ACTOR_TYPE_ANONYMOUS),
-                eq("ghost@example.com"), eq(AuditService.TARGET_TYPE_USER),
-                eq("unknown_identifier"),
-                any(), any());
+        org.mockito.Mockito.verifyNoInteractions(audit);
+        org.assertj.core.api.Assertions.assertThat(meters.get(UnauditedRefusals.METRIC).tag("endpoint", "login")
+                .tag("reason", "unknown_identifier").counter().count()).isEqualTo(1.0);
     }
 
     @Test

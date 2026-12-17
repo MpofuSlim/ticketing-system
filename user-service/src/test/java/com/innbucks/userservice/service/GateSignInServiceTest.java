@@ -161,9 +161,12 @@ class GateSignInServiceTest {
     // ---- POST /auth/gate/sign-in ----------------------------------------
 
     @Test
-    @DisplayName("a wrong (or never sent) code is 400 code_invalid, audited, and mints nothing")
+    @DisplayName("a wrong (or never sent) code is 400 code_invalid, counted but never audited, and mints nothing")
     void signIn_wrongCode_isRefused() {
         when(otpService.verifyGateSignInCode(PHONE, "000000")).thenReturn(false);
+        UnauditedRefusals refusals = new UnauditedRefusals();
+        refusals.setMeterRegistry(meters);
+        service.setUnauditedRefusals(refusals);
 
         assertThatThrownBy(() -> service.signIn(PHONE, "000000", "device-1", AuditContext.none()))
                 .isInstanceOf(GateSignInException.class)
@@ -172,10 +175,10 @@ class GateSignInServiceTest {
                     assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
                     assertThat(ex.getErrorCode()).isEqualTo("code_invalid");
                 });
-        verify(auditService).recordFailure(eq(AuditEventType.AUTH_GATE_SIGN_IN_REJECTED), eq(PHONE), anyString(),
-                eq(PHONE), anyString(), eq("wrong_code"), any(), any());
-        verifyNoInteractions(authService, userRepository);
+        verifyNoInteractions(auditService, authService, userRepository);
         assertThat(count(GateSignInService.SIGN_IN_METRIC, "rejected")).isEqualTo(1.0);
+        assertThat(meters.get(UnauditedRefusals.METRIC).tag("endpoint", "gate_sign_in").tag("reason", "wrong_code")
+                .counter().count()).isEqualTo(1.0);
     }
 
     @Test

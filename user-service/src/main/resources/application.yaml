@@ -356,6 +356,14 @@ support:
 # Keys already issued are never refused or changed, and the exchange is the same.
 pos-keys:
   require-ip-allow-list: ${POS_KEYS_REQUIRE_IP_ALLOW_LIST:false}
+  # Per-KEY budget on POST /auth/pos/token (PosKeyExchangeBudget, 2026-12-17). A till
+  # needs one token every ~15 minutes; a key minting thousands is a stolen key.
+  # watch (default) refuses nothing and counts would_refuse; enforce answers
+  # 429 pos_key_rate_limited with Retry-After. A limit of 0 switches that window off.
+  exchange-budget:
+    per-hour: ${POS_KEY_EXCHANGE_BUDGET_PER_HOUR:200}
+    per-day: ${POS_KEY_EXCHANGE_BUDGET_PER_DAY:2000}
+    mode: ${POS_KEY_EXCHANGE_BUDGET_MODE:watch}
 
 whatsapp:
   base-url: ${WHATSAPP_GATEWAY_URL:http://localhost:8089}

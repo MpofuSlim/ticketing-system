@@ -90,6 +90,14 @@ public class GateSignInService {
     /** TIC-186; with none set (plain unit tests) a squatted number is refused as before. */
     private SquattedPhoneRelease squattedPhones;
 
+    /** Counts the wrong-code refusals, which are not audited; null in plain unit tests. */
+    private UnauditedRefusals unauditedRefusals;
+
+    @Autowired(required = false)
+    void setUnauditedRefusals(UnauditedRefusals unauditedRefusals) {
+        this.unauditedRefusals = unauditedRefusals;
+    }
+
     @Autowired(required = false)
     void setSquattedPhoneRelease(SquattedPhoneRelease squattedPhones) {
         this.squattedPhones = squattedPhones;
@@ -183,7 +191,14 @@ public class GateSignInService {
         // Committed on its own, so a wrong guess counts toward the three that
         // void the code whatever happens next.
         if (!otpService.verifyGateSignInCode(phone, code)) {
-            throw reject("wrong_code", phone, auditContext);
+            // Before any proof, on a number the caller chose: counted, never
+            // audited (2026-12-17). The number's own three-try limit bounds the
+            // guesses; the audit chain's one head lock must not be a bot's to queue.
+            signInOutcomes.get("rejected").increment();
+            if (unauditedRefusals != null) {
+                unauditedRefusals.count(UnauditedRefusals.Kind.GATE_SIGN_IN_WRONG_CODE);
+            }
+            throw GateSignInException.codeInvalid();
         }
         try {
             return TransactionPhases.inTransaction(tx, () -> signInOnce(phone, deviceId, auditContext));

@@ -70,6 +70,15 @@ class TokenRevocationServiceTest {
     }
 
     @Test
+    void revoke_saysWhetherThisCallRevokedIt_soARepeatedSignOutWritesNoAuditRow() {
+        org.assertj.core.api.Assertions.assertThat(service.revoke("tok")).isTrue();
+
+        when(revokedTokenRepository.existsByTokenHash(any())).thenReturn(true);
+        org.assertj.core.api.Assertions.assertThat(service.revoke("tok")).isFalse();
+        verify(revokedTokenRepository, times(1)).save(any());
+    }
+
+    @Test
     void revoke_succeeds_whenRedisPublishThrows() {
         // Fail-open on the logout side: a Redis outage must NOT fail the logout.
         // Postgres is the source of truth; downstream still has the TTL backstop.

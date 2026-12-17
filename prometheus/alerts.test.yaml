@@ -465,3 +465,24 @@ tests:
       - eval_time: 7m
         alertname: OtpCellCeilingRefusing
         exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'user_pos_key_exchange_budget_total{job="user-service",instance="user-service:8081",outcome="would_refuse"}'
+        values: '0x5 1x20'
+      - series: 'user_pos_key_exchange_budget_total{job="user-service",instance="user-service:8081",outcome="allowed"}'
+        values: '0+50x25'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: PosKeyExchangeBudgetCrossed
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: PosKeyExchangeBudgetCrossed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              outcome: would_refuse
+            exp_annotations:
+              summary: "A POS API key asked for more tokens than its budget (would_refuse)"
+              description: "In the last hour a POS key's token exchanges passed its hourly or daily budget (pos-keys.exchange-budget). would_refuse: watch mode, nothing refused. refused: the host enforces it and the till got 429 pos_key_rate_limited."
+              runbook: "prometheus/slo.md#poskeyexchangebudgetcrossed"

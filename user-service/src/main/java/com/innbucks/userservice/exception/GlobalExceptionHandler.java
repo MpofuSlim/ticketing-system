@@ -329,17 +329,21 @@ public class GlobalExceptionHandler {
 
     /** POS API key refusals (V51): issue, revoke and the key-for-token exchange. */
     @ExceptionHandler(PosApiKeyException.class)
-    public ResponseEntity<ApiResult<Map<String, String>>> handlePosApiKey(PosApiKeyException ex) {
+    public ResponseEntity<ApiResult<Map<String, Object>>> handlePosApiKey(PosApiKeyException ex) {
         log.info("POS API key request refused status={} errorCode={}",
                 ex.getStatus().value(), ex.getErrorCode());
-        Map<String, String> data = new LinkedHashMap<>();
+        Map<String, Object> data = new LinkedHashMap<>();
         data.put("errorCode", ex.getErrorCode());
         if (ex.getField() != null) {
             data.put("field", ex.getField());
         }
-        return ResponseEntity.status(ex.getStatus())
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .body(ApiResult.of(ex.getStatus(), ex.getMessage(), data));
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(ex.getStatus())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store");
+        if (ex.getRetryAfterSeconds() != null) {
+            data.put("retryAfterSeconds", ex.getRetryAfterSeconds());
+            response.header(HttpHeaders.RETRY_AFTER, Long.toString(ex.getRetryAfterSeconds()));
+        }
+        return response.body(ApiResult.of(ex.getStatus(), ex.getMessage(), data));
     }
 
     /** The support portal's token exchange (FC-61). Same shape as the POS key's. */

@@ -156,13 +156,43 @@ class FederatedLoginServiceTest {
     // ------------------------------------------------------------------
 
     @Test
-    @DisplayName("a bad assertion is an opaque 401, audited as bad_assertion, before Redis or the DB are touched")
-    void badAssertion_isOpaque401() {
-        ResponseStatusException ex = statusOf(() -> service(true).exchange("not.a.jws", null, CTX));
+    @DisplayName("junk (malformed, or signed by no configured key) is an opaque 401, COUNTED and never audited")
+    void junkAssertion_isOpaque401_countedNotAudited() throws Exception {
+        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        UnauditedRefusals refusals = new UnauditedRefusals();
+        refusals.setMeterRegistry(meters);
+        FederatedLoginService service = service(true);
+        service.setUnauditedRefusals(refusals);
+        KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
+        gen.initialize(2048);
+        String signedByAStranger = FederationAssertionVerifierTest.assertion(gen.generateKeyPair().getPrivate(),
+                PHONE, ISSUER, AUDIENCE, Instant.now(), 60, "j-stranger");
 
-        assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
-        assertThat(ex.getReason()).isEqualTo(FederatedLoginService.REJECTED_REASON);
-        verify(auditService).recordFailure(eq(AuditEventType.AUTH_FEDERATED_LOGIN_REJECTED), isNull(), any(),
+        for (String junk : List.of("not.a.jws", "~~~", signedByAStranger)) {
+            ResponseStatusException ex = statusOf(() -> service.exchange(junk, null, CTX));
+            assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            assertThat(ex.getReason()).isEqualTo(FederatedLoginService.REJECTED_REASON);
+        }
+        verifyNoInteractions(auditService, redis, userRepository, authService);
+        assertThat(meters.get(UnauditedRefusals.METRIC).tag("endpoint", "exchange").tag("reason", "bad_assertion")
+                .counter().count()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("an assertion OUR key signed but whose claims fail (expired, wrong audience) is still audited")
+    void signedButRefusedAssertion_isStillAudited() {
+        String expired = FederationAssertionVerifierTest.assertion(keyPair.getPrivate(), PHONE, ISSUER, AUDIENCE,
+                Instant.now().minusSeconds(3600), 60, "j-expired");
+        String otherAudience = FederationAssertionVerifierTest.assertion(keyPair.getPrivate(), PHONE, ISSUER,
+                "innbucks-loyalty", Instant.now(), 60, "j-aud");
+
+        for (String signed : List.of(expired, otherAudience)) {
+            ResponseStatusException ex = statusOf(() -> service(true).exchange(signed, null, CTX));
+            assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        verify(auditService, org.mockito.Mockito.times(2)).recordFailure(
+                eq(AuditEventType.AUTH_FEDERATED_LOGIN_REJECTED), isNull(), any(),
                 isNull(), any(), eq("bad_assertion"), any(), eq(CTX));
         verifyNoInteractions(redis, userRepository, authService);
     }

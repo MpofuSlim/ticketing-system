@@ -164,6 +164,14 @@ public class AuthService implements ApplicationEventPublisherAware {
         }
     }
 
+    /** Counts the refusals that are not audited (an unknown identifier); null in plain unit tests. */
+    private UnauditedRefusals unauditedRefusals;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setUnauditedRefusals(UnauditedRefusals unauditedRefusals) {
+        this.unauditedRefusals = unauditedRefusals;
+    }
+
     /** Null-safe security-metric emit — no-op when SecurityMetrics isn't wired
      *  (plain unit tests). Keeps the call sites free of repeated null checks. */
     private void sec(java.util.function.Consumer<com.innbucks.userservice.config.SecurityMetrics> op) {
@@ -587,16 +595,15 @@ public class AuthService implements ApplicationEventPublisherAware {
                                  AuditContext auditContext) {
         java.util.Optional<User> resolved = resolveUser(request);
         if (resolved.isEmpty()) {
-            // Unknown identifier. actor stays ANONYMOUS; target_id is
-            // the offered identifier so forensics can answer "who's
-            // probing for accounts that don't exist".
-            auditService.recordFailure(
-                    AuditEventType.AUTH_LOGIN_FAILURE,
-                    null, AuditService.ACTOR_TYPE_ANONYMOUS,
-                    request.getIdentifier(), AuditService.TARGET_TYPE_USER,
-                    "unknown_identifier",
-                    java.util.Map.of("identifier", String.valueOf(request.getIdentifier())),
-                    auditContext);
+            // Unknown identifier: counted, never audited (2026-12-17). It names no
+            // account, and its target would be whatever text the caller typed, so a
+            // bot could write one chain row per request (every audited write in the
+            // service queues on the chain's head lock). A wrong password for an
+            // account that EXISTS is still audited below: the per-identifier limit
+            // bounds those, and they say which account was attacked.
+            if (unauditedRefusals != null) {
+                unauditedRefusals.count(UnauditedRefusals.Kind.LOGIN_UNKNOWN_IDENTIFIER);
+            }
             sec(m -> m.loginFailure("unknown_identifier"));
             throw new InvalidCredentialsException();
         }

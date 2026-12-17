@@ -1173,3 +1173,13 @@ groups:
           summary: "SMS codes passed the cell-wide ceiling unchecked"
           description: "In the last hour user-service sent codes past its hourly ceiling in watch mode (over_ceiling), or could not ask Redis (unavailable) and sent anyway."
           runbook: "prometheus/slo.md#otpcellceilingcrossed"
+
+      - alert: PosKeyExchangeBudgetCrossed
+        expr: sum by (outcome) (increase(user_pos_key_exchange_budget_total{outcome=~"would_refuse|refused"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A POS API key asked for more tokens than its budget ({{ $labels.outcome }})"
+          description: "In the last hour a POS key's token exchanges passed its hourly or daily budget (pos-keys.exchange-budget). would_refuse: watch mode, nothing refused. refused: the host enforces it and the till got 429 pos_key_rate_limited."
+          runbook: "prometheus/slo.md#poskeyexchangebudgetcrossed"

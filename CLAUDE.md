@@ -402,7 +402,9 @@ bucket, and each request stored up to 8 KB of caller-chosen text as two Redis
 key names (a few thousand requests a second filled the cell's Redis), with
 every live token sitting in Redis and its AOF in the clear. A real token with
 `=` or `~` appended still verifies in jjwt, so the shape check also stops one
-token buying a bucket per suffix.
+token buying a bucket per suffix. (Since 2026-12-17 every `JwtUtil` refuses
+those suffixes too: "POS key exchanges are budgeted, junk sign-ins write no
+audit rows, and tokens have one spelling".)
 
 - **`auth-register-route` is keyed by address** (`preAuthIpKeyResolver`): a
   registering caller has no token, so sign-ups were unlimited, each a 16 MB
@@ -872,14 +874,14 @@ ticket. Why: on 2026-12-08 loyalty's `RegistrationAssertionVerifier` lacked the
 future-`iat` rule user-service's verifier had, and no test noticed. "Change them
 together" in a comment is not a check; the contract is.
 
-- **The families (version 1) and their hashes** (SHA-256 of the file with every
+- **The families and their hashes** (SHA-256 of the file with every
   CR byte removed, so a CRLF checkout hashes the same):
 
-  | File | Cases | SHA-256 |
-  |---|---|---|
-  | `jwt-verification.json` | 22 tokens + 8 PEM shapes | `29d69d6b1ffe20abad9f624fe66ea2fbfc7cc3ccd3886a3716c26dd1920b0690` |
-  | `assertion-verifier.json` | 34 assertions + 8 PEM shapes, per profile | `42a46951a341619bf677dfd355e96054b0a5c2b705c7f294e2992e3e521e150a` |
-  | `sms-text-sanitizer.json` | 26 input → output | `14f01b4b7265ed8292655135a082cb7d782bb6f40313cd74a893785659a1644f` |
+  | File | Version | Cases | SHA-256 |
+  |---|---|---|---|
+  | `jwt-verification.json` | 2 (2026-12-17: one spelling) | 36 tokens + 8 PEM shapes | `4ca2b447ebaf3065f7789ab660ebf8712a93fef2d04da80a8d824e7081047a4c` |
+  | `assertion-verifier.json` | 1 | 34 assertions + 8 PEM shapes, per profile | `42a46951a341619bf677dfd355e96054b0a5c2b705c7f294e2992e3e521e150a` |
+  | `sms-text-sanitizer.json` | 1 | 26 input → output | `14f01b4b7265ed8292655135a082cb7d782bb6f40313cd74a893785659a1644f` |
 
 - **The runners in this repo:** `security/JwtFleetContractTest` in booking,
   event, seat, user and payment (api-gateway verifies no token);
@@ -1320,6 +1322,9 @@ what enforcing a check would refuse.
     sign-out cutoff (`loyalty_session_access_revocation_total{outcome=~"failed|unavailable"}`),
     or payment-service could not read one
     (`payment_loyalty_session_revocation_total{outcome="unavailable"}`).
+  - `PosKeyExchangeBudgetCrossed`: a POS key passed its exchange budget in the
+    last hour (`user_pos_key_exchange_budget_total{outcome=~"would_refuse|refused"}`,
+    2026-12-17).
 - **Every series is registered at 0** in its service, so `increase()` sees the
   first event. The annotations carry no `$value`, so the promtool tests compare
   them exactly.
@@ -1874,7 +1879,9 @@ else.
   true); false = 404 on both.
 - Metrics: `user.gate_sign_in.code{outcome=sent|not_on_team|unavailable}`,
   `user.gate_sign_in.sign_in{outcome=signed_in|rejected}`. Audit
-  `AUTH_GATE_SIGN_IN_SUCCESS` / `_REJECTED`.
+  `AUTH_GATE_SIGN_IN_SUCCESS` / `_REJECTED`; a wrong code writes no row since
+  2026-12-17 (counted on `security.audit.skipped{endpoint=gate_sign_in}`), a
+  deactivated account still does.
 - **Known, pre-existing:** `/auth/logout` with a gate session signs the account
   out everywhere, the Super app included (it does that for every session).
 - **Deploy order:** event-service, booking-service, user-service, api-gateway.
@@ -2632,6 +2639,164 @@ and every code it asked for was an SMS we paid for.
   `OtpCellCeilingRedisIT` (the script on a real Redis) and the ceiling cases in
   `prometheus/alerts.test.yaml`.
 
+## POS key exchanges are budgeted, junk sign-ins write no audit rows, and tokens have one spelling (2026-12-17)
+
+**Bot-abuse review, batch 3 (limits). No ticket (owner decision, 2026-12-16: these
+batches run without tickets). Owner decision, 2026-12-16: staging only, and
+partners (GAAP's POS cloud, the bank's support portal) must see no change, so
+any new refusal a partner could meet ships in WATCH mode with a per-host enforce
+switch.** Three changes, user-service plus every `JwtUtil`.
+
+### 1. A per-key budget on `POST /auth/pos/token` (`PosKeyExchangeBudget`)
+
+- **Why:** a till needs one 15-minute token every ~15 minutes (4 an hour, 96 a
+  day). Nothing bounded a key: the gateway's limiter is per ADDRESS, and a
+  stolen key is used from wherever the thief likes, minting cashier tokens for
+  every shop of the merchant.
+- **The numbers:** `pos-keys.exchange-budget.per-hour` (`POS_KEY_EXCHANGE_BUDGET_PER_HOUR`,
+  200) and `.per-day` (`POS_KEY_EXCHANGE_BUDGET_PER_DAY`, 2000) per key, in the
+  clock hour and the UTC day. 200 an hour is 50 tills (or a merchant-wide key
+  serving 50 shops) each refreshing every 15 minutes, or one backend asking more
+  than three times a minute; 2000 a day is about 20 tills' worth. A first
+  setting, not a measurement: read a week of `would_refuse` before enforcing.
+  0 switches a window off; both 0 = `off`.
+- **`pos-keys.exchange-budget.mode`** (`POS_KEY_EXCHANGE_BUDGET_MODE`): `watch`
+  (default: every exchange goes through, past a limit counts `would_refuse`) or
+  `enforce` (429 `pos_key_rate_limited`, `Retry-After` and
+  `data.retryAfterSeconds` = seconds until the full window ends, no token
+  minted). Anything else fails the start. **Never change the shipped default**:
+  `PosKeyExchangeBudgetTest.theShippedDefault_isWatch`.
+- **Counted only after the key, its state, the merchant suspension and the
+  address passed**, so an unknown key, a revoked one or a wrong address never
+  writes a counter. A shop refusal after that does count (the key was used).
+- **Redis:** `pos:xchg:h:<key id>:<epoch hour>` (TTL 2 h) and
+  `pos:xchg:d:<key id>:<epoch day>` (TTL 2 d), one Lua script that counts both
+  and sets each TTL in the same call (the noeviction rule; a stray key with no
+  TTL is given one). Keyed by the key's ID, never the key or its hash. In enforce
+  a refusal counts nothing. Redis not answering lets the exchange through
+  (`unavailable`): a Redis outage must not stop every till.
+- **Metric** `user.pos_key.exchange_budget{outcome=allowed|refused|would_refuse|unavailable|off}`
+  (Prometheus `user_pos_key_exchange_budget_total`), every outcome registered at
+  0. Alert `PosKeyExchangeBudgetCrossed` (ticket, `abuse-controls`) on any
+  `would_refuse` or `refused` in an hour; runbook
+  `prometheus/slo.md#poskeyexchangebudgetcrossed`.
+- **Client-visible:** nothing while `watch`. In `enforce`, a new 429 on
+  `/auth/pos/token` (Swagger documents it). Tell GAAP before a host enforces.
+- **The support portal's exchange needs nothing new**: it already has a
+  portal-wide daily ceiling (`SUPPORT_PORTAL_DAILY_TOKEN_LIMIT`), and its key
+  is one per portal.
+
+### 2. Junk sign-ins are counted, never audited (`UnauditedRefusals`)
+
+- **Why:** every audit row takes `audit_chain_head`'s row lock, so every audited
+  write in user-service (logins, role changes, the REQUIRED audits that refuse a
+  change when they cannot be written) queues behind every other. A refusal an
+  anonymous caller can cause for free, with input of its choosing, let a bot
+  flood the chain and slow all of them.
+- **The rule:** an audit write reachable by an UNAUTHENTICATED caller whose
+  input failed before any proof (no valid signature, no known account, no right
+  code, nothing new happened) is a counter instead. A refusal AFTER a proof keeps
+  its row (a correctly signed assertion replayed or expired, a deactivated
+  account, a wrong password for an account that exists): those are bounded by
+  the proof or by per-account limits, and they are what forensics needs. No
+  REQUIRED audit changed.
+- **The inventory (2026-12-17), each decided:**
+  - `/auth/login`, unknown identifier (`AUTH_LOGIN_FAILURE unknown_identifier`,
+    whose target was the text the caller typed): **counted, no row**.
+  - `/auth/login`, a known account (wrong password, locked, pending,
+    inactive, support-portal agent, invite pending): **kept**; the
+    per-identifier limit and the per-(account, address) lockout bound them.
+  - `/auth/exchange`, an assertion no configured key verified, or malformed
+    (`bad_assertion`): **counted, no row**. Verified but refused on a claim
+    (expired, wrong issuer or audience, lifetime, `iat` ahead), `unnormalisable_phone`,
+    `replay`, `not_a_customer`, `account_inactive`: **kept**.
+    `FederationAssertionVerifier.AssertionInvalidException.signatureVerified()`
+    tells them apart (true only for jjwt's `ClaimJwtException` and the checks
+    after parsing).
+  - `/auth/gate/sign-in`, wrong or never-sent code: **counted, no row** (the
+    number's three tries bound the guesses). `account_inactive` after a right
+    code: **kept**.
+  - `/auth/logout`, the same token signed out again (`AUTH_LOGOUT` per
+    request, the route has no limiter): **counted, no row**; the first sign-out
+    of a token keeps its row (`TokenRevocationService.revoke` now says whether
+    it revoked). A junk token never reached the audit (revoke throws first).
+  - `/auth/refresh` and `/auth/organization-context`: reuse or device mismatch
+    need a real stored refresh token, inactive and MFA refusals a real account:
+    **kept**. An unknown refresh token was never audited.
+  - Internal token failures (`AUTH_INTERNAL_TOKEN_FAILURE`): **kept**; the
+    paths are edge-denied (`user-internal-deny`), so only an in-cluster caller
+    reaches them, and `InternalTokenProbing` alerts on them.
+  - DTX partner keys (`DEVICE_SECURITY_PARTNER_KEY_FAILURE`): **kept**, already
+    throttled (one per address per window, 100 per window in all, FC-86).
+  - Staff and sales-agent invite replays: **kept**; they need a real (spent)
+    invite token.
+  - Support portal: a wrong key or address was never audited; a bad note after
+    the key passed is **kept** (the key is the proof). USSD refusals come after
+    the USSD key: **kept**. `AUTHZ_DENIED` needs a signed-in caller: **kept**.
+- **Metric** `security.audit.skipped{endpoint,reason}` (Prometheus
+  `security_audit_skipped_total`): `login/unknown_identifier`,
+  `exchange/bad_assertion`, `gate_sign_in/wrong_code`, `logout/already_revoked`,
+  all registered at 0, plus at most one WARN line per pair a minute with the
+  count since the last (never what was sent). `security.auth.login.failure{reason=unknown_identifier}`
+  and `user.gate_sign_in.sign_in{outcome=rejected}` still count as before.
+- **A new unauthenticated refusal** decides the same way: before a proof,
+  `UnauditedRefusals.count` with a new `Kind`; after, an audit row.
+- **Client-visible:** nothing. Every answer is unchanged.
+
+### 3. A token has one spelling, fleet-wide (`fleet-contracts/jwt-verification.json` v2)
+
+- **Why:** jjwt 0.13.0 accepted a valid token with `~`, `=` or `+/` appended,
+  or with the unused low bits of its last character set (measured: 6 of the new
+  contract cases were accepted before the change), so one token had any number
+  of spellings: a separate logout-denylist hash (`auth:revoked:*`, so a signed-out
+  token came back under another spelling), a separate gateway limiter bucket,
+  and a separate `AUTH_LOGOUT` row each.
+- **The rule, before anything is parsed, in every `JwtUtil`** (booking, event,
+  seat, user, payment, and InnRewards' loyalty): `hasOneSpelling` = at most
+  `MAX_TOKEN_LENGTH` (8192) characters, `[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`,
+  and each segment canonical (length mod 4 never 1; the last character's unused
+  low bits zero). Refused as `MalformedJwtException`, the same clean "invalid
+  token" (`isTokenValid` false, the filter's 401 `INVALID_TOKEN`) as any other
+  malformed token. A null or empty token keeps its old path. Every token jjwt
+  mints is canonical; the largest we mint (a SUPER_ADMIN's, every permission)
+  is well under half the limit (`JwtUtilTest.theLargestTokenWeMint_*`).
+- **The contract** gained 14 cases (suffixes, a prefix, a fourth segment, the
+  last character spelled differently, a 6,900-character token accepted and a
+  9,000-character one refused) and three token fields in the runner
+  (`append` / `prepend`, `signatureTail`, `padClaimChars`), the runner copied
+  identically into all six. InnRewards carries the identical file and hash.
+- **Client-visible:** none for a client that sends the token it was given. A
+  client that adds characters to its bearer now gets 401 everywhere.
+- The gateway's `RateLimiterConfig.wellFormedBearer` (three segments, 4096) is
+  unchanged: it only picks a limiter key.
+
+### Deploy order and rollback
+
+- **user-service** (the budget, the audit changes, its `JwtUtil`), then
+  booking, event, seat and payment in any order, and InnRewards' loyalty-service
+  (its own PR, same contract file and hash). No migration, no new cell key (the
+  budget's defaults live in `application.yaml`). Then `git pull` and
+  `./scripts/apply-monitoring.sh` with no `ALERT_*` variables for the alert.
+- **Rollback:** the previous image of any service. The budget's Redis keys
+  expire on their own (two hours, two days). A rolled-back `JwtUtil` accepts the
+  other spellings again; a rolled-back user-service audits junk again.
+- **Production:** watch mode only; set `POS_KEY_EXCHANGE_BUDGET_MODE=enforce` on
+  a host only after a week of `would_refuse` reads zero for real partners, and
+  after GAAP has been told.
+
+### Tests
+
+`PosKeyExchangeBudgetTest`, `PosKeyExchangeBudgetRedisIT` (the script on a real
+Redis: each window, TTLs, a stray healed, watch counting on, one key's budget
+apart from another's), `PosApiKeyExchangeBudgetWiringTest` (only a passing key
+is counted; enforce = 429 with `Retry-After` and no token; watch issues),
+`UnauditedRefusalsTest`, `AuthControllerLogoutAuditTest`, the changed cases in
+`AuthServiceTest` (`login_unknownIdentifier_isCounted_andWritesNoAuditRow`),
+`FederatedLoginServiceTest` (junk counted; signed but refused still audited),
+`GateSignInServiceTest` and `TokenRevocationServiceTest`; the alert case in
+`prometheus/alerts.test.yaml`; every `JwtFleetContractTest` (version 2) and
+`JwtUtilTest` (user-service).
+
 ## The sign-in limiter's keys have a fixed size (user-service, TIC-183)
 
 **`LoginRateLimiter` keys its per-identifier bucket on the SHA-256 of the
@@ -2795,6 +2960,9 @@ Loyalty needed no change.
   endpoints ride `user-admin-route`.
 - **Rotation:** issue the new key, let the partner switch, then revoke the old
   one. A merchant can hold several live keys.
+- **Each key's exchanges are budgeted** (2026-12-17, `PosKeyExchangeBudget`):
+  200 an hour and 2000 a day per key, WATCH by default. See "POS key exchanges
+  are budgeted, junk sign-ins write no audit rows, and tokens have one spelling".
 
 ## The bank's support portal signs agents in (user-service V58, FC-61)
 
@@ -3670,7 +3838,10 @@ no further change and cannot tell how the customer proved themselves.
   `phoneVerified`/`phoneVerifiedAt` and calls `loyaltyServiceClient.promoteUserByPhone`
   (best-effort), so loyalty projections activate on first sign-in without an SMS.
 - **Every refusal is one opaque `401 "Assertion rejected"`**; which check failed
-  goes to the audit log as `AUTH_FEDERATED_LOGIN_REJECTED` with a `failure_reason`.
+  goes to the audit log as `AUTH_FEDERATED_LOGIN_REJECTED` with a `failure_reason`,
+  **once a configured key has verified the signature** (2026-12-17). Junk before
+  that (malformed, or signed by no configured key) is counted on
+  `security.audit.skipped{endpoint=exchange,reason=bad_assertion}` and writes no row.
   Off by default = **404**; enabled with a blank key = **503** plus a
   HALF-PROVISIONED boot ERROR (`FederationProvisioningCheck`). Env:
   `AUTH_FEDERATION_ENABLED` / `_PUBLIC_KEY` / `_PREVIOUS_PUBLIC_KEY` / `_ISSUER` /

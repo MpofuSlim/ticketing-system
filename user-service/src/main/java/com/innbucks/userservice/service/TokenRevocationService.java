@@ -43,14 +43,18 @@ public class TokenRevocationService {
     private final StringRedisTemplate redis;
 
     @Transactional
-    public void revoke(String token) {
+    /**
+     * Denylists the token. Returns true when this call revoked it, false when it
+     * was already revoked (a repeated sign-out, which records nothing new).
+     */
+    public boolean revoke(String token) {
         if (!jwtUtil.isTokenValid(token)) {
             throw new RuntimeException("Cannot revoke an invalid or expired token");
         }
         String hash = hash(token);
         if (revokedTokenRepository.existsByTokenHash(hash)) {
             log.debug("Token already revoked, skipping");
-            return;
+            return false;
         }
         RevokedToken entry = RevokedToken.builder()
                 .tokenHash(hash)
@@ -76,6 +80,7 @@ public class TokenRevocationService {
                         + "downstream relies on access-token TTL until it expires", entry.getSubject(), ex);
             }
         }
+        return true;
     }
 
     public boolean isRevoked(String token) {

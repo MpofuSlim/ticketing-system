@@ -44,6 +44,33 @@ class JwtUtilTest {
     }
 
     @Test
+    void theLargestTokenWeMint_hasOneSpelling_andFitsTheLengthLimit() {
+        // A SUPER_ADMIN's token spells out every permission (the wildcard is
+        // expanded at mint) and carries every scope claim: the one-spelling rule
+        // (fleet-contracts/jwt-verification.json, version 2) must never refuse it.
+        String token = jwtUtil.generateToken("platform.owner.with.a.long.address@innbucks.co.zw",
+                java.util.List.of("SUPER_ADMIN", "EVENT_ORGANIZER", "MERCHANT_ADMIN", "CUSTOMER"),
+                PermissionCatalog.concrete(), java.util.List.of("ticketing", "loyalty", "marketplace"),
+                4, true, "+263771234567", java.util.UUID.randomUUID(), java.util.UUID.randomUUID(),
+                "Tawanda", "Middle", "Mpofu", 42L, "ZW", java.util.UUID.randomUUID(), java.util.UUID.randomUUID(),
+                false, null, "ZW", false);
+
+        assertTrue(JwtUtil.hasOneSpelling(token));
+        assertTrue(token.length() < JwtUtil.MAX_TOKEN_LENGTH / 2, "length " + token.length());
+        assertTrue(jwtUtil.isTokenValid(token));
+        assertTrue(jwtUtil.isTokenValid(jwtUtil.generateRefreshToken("user@example.com")));
+    }
+
+    @Test
+    void oneTokenHasOneSpelling_suffixesAndOtherSpellingsAreRefused() {
+        String token = jwtUtil.generateToken("user@example.com", "CUSTOMER", 1, false);
+        for (String other : new String[]{token + "~", token + "=", token + "==", token + "+/", token + ".",
+                token + " ", " " + token, token.replace('.', ',')}) {
+            assertFalse(jwtUtil.isTokenValid(other), other.substring(Math.max(0, other.length() - 3)));
+        }
+    }
+
+    @Test
     void isTokenValid_returnsFalseForGarbage() {
         assertFalse(jwtUtil.isTokenValid("not-a-jwt"));
     }
