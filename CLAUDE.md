@@ -2393,6 +2393,47 @@ staff address.
   back only as an emergency, and re-invite the INVITED accounts after rolling
   forward.
 
+## One lock alert per account, and anonymous sign-in failures throttled on the audit chain (user-service, FC-111)
+
+**An account gets at most one "account locked" email and SMS in any 30
+minutes, and an anonymous failed sign-in reaches the audit chain at most once
+per address and reason every 10 minutes** (owner decisions, 2026-12-17; bot
+hardening batch 7).
+
+- **Why the lock alert needed it.** Since TIC-186 a wrong password locks one
+  (account, address) pair, so each new address that reaches 7 wrong passwords
+  locks again. Each lock emailed and texted the owner, so anyone holding many
+  addresses (an IPv6 /48 is 65,536) could send any named account, the
+  platform owner's included, a paid SMS per address. The account-wide lock
+  before TIC-186 gave one alert per 30 minutes at most; this restores that.
+- **`AccountLockAlertGate`**: one `SET NX PX` on `auth:lockalert:<userId>`
+  (`security.lockout.alert-window`, PT30M), checked first in
+  `AccountSecurityNotificationListener.onAccountLocked`. The key carries its
+  TTL in the same command. Redis not answering SENDS the alert: a missed real
+  lock is worse than a duplicate. `user.account_lock_alert{outcome=sent|suppressed|unavailable}`,
+  registered at 0. The lock itself, its audit rows and the 429 are unchanged;
+  only the message is skipped. Password, MFA and deactivation alerts are never
+  gated.
+- **`SignInAuditThrottle`** (the `PartnerKeyAuditThrottle` shape, FC-86): per
+  replica, fixed windows (`auth.signin-audit.window`, PT10M), one row per
+  (reason, `AuditContext.addressKey`) and at most
+  `auth.signin-audit.max-per-window` (500) in all. It covers the refusals an
+  anonymous caller can repeat for free: `unknown_identifier`,
+  `support_portal_agent`, `account_pending_approval`, `account_inactive` and
+  `AUTH_LOGIN_REJECTED_LOCKED`. Every refusal still answers the same and is
+  still counted on `security.auth.login.failure`;
+  `user.signin_audit{outcome=recorded|suppressed}` says what reached the chain.
+- **A wrong password on a real account is never throttled**: the lock bounds
+  it (7 per address per 30 minutes) and those rows are the evidence of a
+  guessing attack on that account. A new anonymous sign-in refusal goes through
+  `AuthService.recordAnonymousSignInRefusal`, never a bare `recordFailure`.
+- **Not reached, stated:** MFA-step and refresh refusals (they need a token we
+  issued); a restart costs at most one more row per source.
+- **Deploy:** user-service alone, no migration. Rollback is a clean
+  `set image`.
+- Pinned by `AccountLockAlertGateTest`, `SignInAuditThrottleTest`, the FC-111
+  cases in `AccountSecurityNotificationListenerTest` and `AuthServiceTest`.
+
 ## Every wrong reset code is counted (user-service, FC-88)
 
 **A password-reset code dies after three wrong guesses, whatever the reset
