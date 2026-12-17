@@ -693,6 +693,25 @@ bookings failing at once points at the database (connectivity, pool,
 paying customer is never blocked by it: confirm honours a lapsed hold that is
 still PENDING.
 
+### `EcocashChargeUnqueryable`
+
+**Trigger:** payment-service parked an EcoCash charge IN_DOUBT
+(`payment_payments_ecocash_resolution_total{outcome="unqueryable_parked"}`):
+the payment's stored phone number (or correlator) cannot be spliced into
+EcoCash's status query, so no answer can ever come for it, and its prompt's
+deadline has passed. The charge was sent with that same value, so EcoCash may
+have prompted the phone and taken the money. The order's one payment slot stays
+held (IN_DOUBT counts as active) until it is settled. New charges cannot get
+here: since batch 4 the number is a canonical `+263…` mobile before it is sent
+or stored. `PaymentStaleInDoubt` pages on the same row later.
+
+**Action:** payment-service logs `UNQUERYABLE CHARGE parked IN_DOUBT` with the
+payment reference and `clientCorrelator`. Look the charge up in EcoCash's
+merchant records by that correlator (or the payment reference). Paid: confirm
+the order by hand and set the row `SUCCEEDED` with EcoCash's reference. Not
+paid (or refused): set it `FAILED`, which frees the order's slot. The row's
+journal (`payment_event`) says what happened.
+
 ### `PaynowPaymentNeedsOperator`
 
 **Trigger:** `payment_payments_paynow_resolution_total` moved with one of the
@@ -1164,3 +1183,129 @@ does not use is a stolen key: revoke it (`DELETE /admin/pos-keys/{id}`), issue a
 new one with an `allowedIps` list, and tell the merchant. Enforce on a host only
 once a week of `would_refuse` shows no real partner crosses the budget
 (`POS_KEY_EXCHANGE_BUDGET_MODE=enforce` in its local cell file).
+
+
+### `LoyaltyMessagesSuppressed`
+
+**Trigger:** for 30 minutes loyalty-service's customer-message guard has dropped
+more than 10 messages an hour of one `kind` (`voucher`, `voucher_notice`,
+`points`, `guest_checkout`, `tenant_member`) for one `reason`
+(`loyalty_message_suppressed_total{reason,kind}`):
+`recipient_budget` (one phone got `LOYALTY_MESSAGES_RECIPIENT_BUDGET`, 20, in the
+window), `merchant_budget` (one merchant caused
+`LOYALTY_MESSAGES_MERCHANT_BUDGET`, 10000) or `not_local_mobile` (recipients
+that are not this cell's mobiles). The earn, voucher or transfer behind each
+message went ahead; only the SMS or WhatsApp was not sent.
+
+**Action:** the guard logs at DEBUG only, so start from the series. A
+`recipient_budget` or `merchant_budget` run is someone making us message one
+phone (or through one merchant) over and over: find the till or account in
+loyalty-service's issuance and transfer logs for the same window
+(`LoyaltyIssuanceLimitCrossed` above), and revoke the key or hold the phone.
+`not_local_mobile` with `kind="voucher"` means vouchers whose holders were never
+told their codes: a partner or till typing foreign numbers. Support can resend a
+code once the recipient is right. Raise a budget only for a real merchant's
+real volume, in the host's local cell file. `LOYALTY_MESSAGES_LOCAL_MOBILE_ONLY=false`
+is the rollback lever, never a fix.
+
+### `LoyaltyMessageBudgetUnavailable`
+
+**Trigger:** for 10 minutes loyalty-service could not ask Redis for the message
+budgets (`loyalty_message_budget_unavailable_total{kind}`) and sent every
+message unchecked: the guard fails open, because a message is not a safety key.
+
+**Action:** check Redis first (`RedisDown`, `RedisRefusingWrites`,
+`RedisMemoryHigh`). Nothing needs cleaning up afterwards: the budget keys carry
+their own TTL. While it lasts, watch `OutboundSmsFlood` and the notification
+API's bill: nothing bounds a bot making us text one phone.
+
+### `LoyaltyVoucherCodeDropped`
+
+**Trigger:** loyalty-service's voucher delivery queue (`voucherDeliveryExecutor`,
+1000 tasks, voucher codes only) was full and dropped at least one voucher code
+message in the last 10 minutes
+(`loyalty_notify_rejected_total{executor="voucher_delivery"}`). It pages: each
+drop is a voucher, often one a customer paid for, whose holder never got the
+code.
+
+**Action:**
+1. Find the drops: loyalty-service logs one WARN per dropped task naming the
+   executor (`voucher_delivery`). `kubectl -n ticketing logs deploy/loyalty-service --since=30m | grep -i 'voucher_delivery'`.
+2. Find what filled the queue: a bulk voucher issue or list upload of thousands
+   of rows, or the notification API answering slowly (each send waits on it).
+   `OutboundMessageFlood` and the notification API's own status say which.
+3. Resend the codes once the queue has drained: the vouchers issued in the
+   window are in `vouchers` (`SELECT id, assignee_phone, created_at FROM vouchers WHERE created_at > now() - interval '1 hour' ORDER BY created_at;`,
+   loyalty_service); support resends a code from the support console. Never
+   read a code out of the database to a caller.
+
+### `LoyaltyLegacyVoucherSignatureAccepted`
+
+**Trigger:** for a whole day, vouchers signed with the old placeholder secret
+have kept being redeemed (`loyalty_voucher_legacy_signature_total{outcome="accepted"}`).
+`VoucherSignatureRekeyJob` re-signs every such voucher within hours of a deploy
+(`outcome="resigned"`), so after a day none should be left.
+
+**Action:** check the job ran: loyalty-service logs "none left on the
+placeholder secret" when it has nothing left to do. If it did, a voucher is
+being redeemed whose row was written with the placeholder after the re-sign:
+someone with database write access, or a restore of an old backup. Find it in
+the redeem logs and treat it as a fraud question. If the job is off
+(`LOYALTY_VOUCHER_REKEY_ENABLED=false`) or failing, fix that first. Only once
+`accepted` stays flat, set `LOYALTY_VOUCHER_ACCEPT_LEGACY_SIGNATURE=false` in the
+host's local cell file (one restart).
+
+### `LoyaltyLookupLimitCrossed`
+
+**Trigger:** for 15 minutes a caller's customer lookups by phone have kept
+crossing its hourly or daily budget
+(`loyalty_lookup_limit_total{caller,lookup,outcome}`). `caller` is `pos_key`
+(a till's API key, watch by default), `staff` (a Foundry portal account,
+enforced by default) or `support` (the bank's support portal, watch by
+default). `would_refuse`: counted, nothing refused. `refused`: the caller got
+`429 LOOKUP_LIMIT_EXCEEDED`.
+
+**Action:** loyalty-service logs the breach once an hour per caller with a
+hashed reference (`Lookup budget`); the key id or account comes from the POS
+key or user tables. A POS key or staff account testing thousands of numbers is
+enumerating customers: revoke the key, or deactivate the account. A partner
+whose real traffic crosses the watch budget is a reason to raise it on that
+host (`LOYALTY_LOOKUPS_POS_KEY_PER_HOUR`), never to enforce it without a POS
+guide update.
+
+### `LoyaltyQrLimitCrossed`
+
+**Trigger:** for 15 minutes QR codes have kept being issued past the cap on
+unused, unexpired codes per issuer
+(`loyalty_qr_limit_total{check="live",caller,outcome}`). `till` (a merchant QR,
+watch by default) or `customer` (a Super app transfer QR, enforced). TTL clamps
+(`check="ttl"`) are left out: they refuse nothing.
+
+**Action:** `SELECT issued_by, count(*) FROM qr_tokens WHERE used_at IS NULL AND expires_at > now() GROUP BY 1 ORDER BY 2 DESC LIMIT 10;`
+(loyalty_service) names the issuers. A till issuing hundreds of codes nobody
+scans is a broken integration or a script: talk to the merchant, or revoke the
+key. Enforce on tills (`LOYALTY_QR_TILL_LIMITS=enforce`) only with a POS guide
+update.
+
+### `LoyaltyQrGuessing`
+
+**Trigger:** for 15 minutes callers have kept consuming QR tokens that do not
+exist past their hourly evidence budget (`LOYALTY_QR_MISS_EVIDENCE_PER_HOUR`,
+20), so those misses are answered 404 with no fraud row
+(`loyalty_qr_consume_miss_total{outcome="not_recorded"}`). A till scanning real
+codes almost never misses; this is guessing.
+
+**Action:** the misses within the budget are fraud rows:
+`SELECT caller_phone, merchant_id, count(*) FROM fraud_attempts WHERE reason = 'QR_NOT_FOUND' AND created_at > now() - interval '1 hour' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 10;`
+(loyalty_service). Revoke the till's key or hold the phone behind it.
+
+### `LoyaltyLookupBudgetUnavailable`
+
+**Trigger:** for 10 minutes loyalty-service could not ask Redis for the
+per-caller lookup budgets (`loyalty_lookup_budget_unavailable_total{caller}`) or
+the QR-miss evidence budget (`loyalty_qr_consume_miss_total{outcome="unchecked"}`).
+Both fail open: every lookup went ahead and every miss was recorded.
+
+**Action:** check Redis first (`RedisDown`, `RedisRefusingWrites`,
+`RedisMemoryHigh`). The budget keys carry their own TTL; nothing to clean up.
+While it lasts, nothing bounds how many numbers one key can test.

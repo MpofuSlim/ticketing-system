@@ -244,11 +244,20 @@ public class PaynowPaymentService {
         }
         String phone = null;
         if (PHONE_RAILS.contains(rail)) {
-            phone = localPhone(msisdn);
-            if (phone == null) {
-                throw new InvalidPaymentRequestException(
-                        label + " needs a Zimbabwean phone number on the booking", 400);
+            // One canonical +263… spelling, checked BEFORE the hold, the ledger
+            // row and the wire: it is what the prompt goes to, what
+            // customer_msisdn stores and what the per-number cap counts. The
+            // booking's phone is checked here like a payer number (batch 4 of
+            // the bot-abuse review); a lenient digit strip used to let any nine
+            // digits through.
+            String canonical = PayerPhones.canonical(msisdn);
+            if (canonical == null) {
+                metrics.incPaynowStart(rail.name(), "bad_payer_phone");
+                throw new InvalidPaymentRequestException(payerPhone != null
+                        ? PayerPhones.INVALID_MESSAGE : PayerPhones.orderPhoneInvalidMessage("booking"), 400);
             }
+            msisdn = canonical;
+            phone = localPhone(msisdn);
             if (rail == PaymentRail.ONEMONEY && PAYNOW_TEST_NUMBERS.contains(phone)
                     && !properties.isTestNumbersAllowed()) {
                 // A test-mode integration reports these PAID with no money

@@ -582,10 +582,10 @@ public class PaymentController {
                                               "data": null
                                             }
                                             """),
-                                    @ExampleObject(name = "ONEMONEY / OMARI: the booking's phone is not a Zimbabwean number", value = """
+                                    @ExampleObject(name = "ECOCASH / ONEMONEY / OMARI with no payerPhone: the order's phone is not a Zimbabwean mobile — ask for payerPhone (a marketplace or voucher order reads \"on this order\")", value = """
                                             {
                                               "code": "400 BAD_REQUEST",
-                                              "message": "O'mari needs a Zimbabwean phone number on the booking",
+                                              "message": "The phone number on this booking is not a Zimbabwean mobile number. Enter the number to pay from as a Zimbabwean mobile number, like 0771234567.",
                                               "data": null
                                             }
                                             """)

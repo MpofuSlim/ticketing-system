@@ -75,7 +75,8 @@ class EcocashPaymentServiceTest {
     private final EcocashProperties properties = new EcocashProperties();
     private final OrderGatewayRegistry gateways = mock(OrderGatewayRegistry.class);
     private final CodePaymentResolutionService resolution = mock(CodePaymentResolutionService.class);
-    private final PaymentMetrics metrics = new PaymentMetrics(new SimpleMeterRegistry());
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final PaymentMetrics metrics = new PaymentMetrics(registry);
 
     private final EcocashPaymentService service = new EcocashPaymentService(
             records, client, properties, gateways, resolution, metrics);
@@ -887,5 +888,143 @@ class EcocashPaymentServiceTest {
                 .isEqualTo("EcoCash declined the payment. Try again in 1 minute, or pay with an InnBucks code.");
         assertThat(EcocashPaymentService.EcocashDeclinedException.message("Wrong PIN", 119))
                 .isEqualTo("EcoCash: Wrong PIN. Try again in 2 minutes, or pay with an InnBucks code.");
+    }
+
+    // -- the payer number: one canonical Zimbabwean mobile, checked before anything is held --
+
+    private OrderGateway gatewayWithPhone(OrderType type, String phone) {
+        OrderGateway gateway = mock(OrderGateway.class);
+        when(gateways.forType(type)).thenReturn(gateway);
+        when(gateway.fetch(anyString())).thenReturn(new OrderSnapshot(
+                "MKT-7Q2K9", 300, "USD", phone, "PINKRUN26", "Market order", true));
+        return gateway;
+    }
+
+    @Test
+    @DisplayName("batch 4: an order phone typed with spaces is prompted, stored and capped as +263…")
+    void startCharge_orderPhoneAsTyped_isCanonicalised() {
+        properties.setNotifyUrl("https://x.example/foundry/payments/ecocash/notify");
+        when(client.canStartCharge()).thenReturn(true);
+        gatewayWithPhone(OrderType.MARKETPLACE, " 0777 222 093 ");
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
+
+        assertThat(service.startCharge(OrderType.MARKETPLACE, "MKT-7Q2K9").failed()).isFalse();
+
+        verify(client).charge(anyString(), eq("+263777222093"), anyLong(), anyString(), anyString(), anyString());
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
+                d -> "+263777222093".equals(d.getCustomerMsisdn())));
+    }
+
+    @Test
+    @DisplayName("batch 4: an order phone that is not a Zimbabwean mobile is 400 before the hold, the row and the wire")
+    void startCharge_orderPhoneNotAZimbabweanMobile_is400_andHoldsNothing() {
+        properties.setNotifyUrl("https://x.example/foundry/payments/ecocash/notify");
+        when(client.canStartCharge()).thenReturn(true);
+        for (String typed : List.of("+254712345678", "0242 123 456", "077-CALL-ME", "00263777222093")) {
+            OrderGateway gateway = gatewayWithPhone(OrderType.LOYALTY_VOUCHER, typed);
+
+            assertThatThrownBy(() -> service.startCharge(OrderType.LOYALTY_VOUCHER, "VCH-7Q2K9"))
+                    .as(typed)
+                    .isInstanceOf(InvalidPaymentRequestException.class)
+                    .hasMessage("The phone number on this order is not a Zimbabwean mobile number. "
+                            + "Enter the number to pay from as a Zimbabwean mobile number, like 0771234567.")
+                    .extracting("statusCode").isEqualTo(400);
+            verify(gateway, never()).extendHold(anyString(), any(Instant.class));
+        }
+        verify(records, never()).recentEcocashCharges(any(), any());
+        verify(records, never()).openPendingUnderCap(any(), any());
+        verify(client, never()).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
+        assertThat(meter("bad_payer_phone")).isEqualTo(4.0);
+    }
+
+    @Test
+    @DisplayName("batch 4: a payer number in another spelling is sent as +263…; one that is not a mobile is 400")
+    void startCharge_payerPhone_isCanonicalisedOrRefused() {
+        properties.setNotifyUrl("https://x.example/foundry/payments/ecocash/notify");
+        when(client.canStartCharge()).thenReturn(true);
+        payableGateway();
+        when(records.openPendingUnderCap(any(), any(Payment.class))).thenReturn(openEcocashRow(null));
+        when(client.charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString()))
+                .thenReturn(status(EcocashChargeStatus.Outcome.PENDING, "0.0", "3.00", "USD"));
+
+        service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString(), "078 123 4567");
+        verify(client).charge(anyString(), eq("+263781234567"), anyLong(), anyString(), anyString(), anyString());
+
+        assertThatThrownBy(() -> service.startCharge(OrderType.BOOKING, UUID.randomUUID().toString(), "12345"))
+                .isInstanceOf(InvalidPaymentRequestException.class)
+                .hasMessage(PayerPhones.INVALID_MESSAGE)
+                .extracting("statusCode").isEqualTo(400);
+        verify(client).charge(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString());
+    }
+
+    // -- a row the client refuses to query --
+
+    private static EcocashChargeStatus unqueryable() {
+        return new EcocashChargeStatus(EcocashChargeStatus.Outcome.UNKNOWN,
+                EcocashChargeStatus.UNQUERYABLE, null, null, null, null);
+    }
+
+    @Test
+    @DisplayName("batch 4: an unqueryable charge waits while its prompt may be live, and is never closed")
+    void resolve_unqueryableBeforeDeadline_waits() {
+        Payment p = openEcocashRow(Instant.now().plus(Duration.ofMinutes(3)));
+        p.setCustomerMsisdn("0777 222 093");
+        when(client.query(p.getCustomerMsisdn(), CORRELATOR)).thenReturn(unqueryable());
+
+        assertThat(service.resolveOpenCharge(p)).isEqualTo(EcocashCheckOutcome.PENDING);
+
+        verify(records, never()).markInDoubt(any(), anyString());
+        verify(records, never()).markExpired(any(), anyString());
+        verify(records, never()).markFailed(any(), anyString(), anyString());
+        assertThat(resolutionMeter("unqueryable")).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("batch 4: past its deadline an unqueryable charge is parked IN_DOUBT for an operator, never closed")
+    void resolve_unqueryablePastDeadline_parksInDoubt() {
+        Payment p = openEcocashRow(Instant.now().minus(Duration.ofMinutes(10)));
+        p.setCustomerMsisdn("0777 222 093");
+        when(client.query(p.getCustomerMsisdn(), CORRELATOR)).thenReturn(unqueryable());
+
+        assertThat(service.resolveOpenCharge(p)).isEqualTo(EcocashCheckOutcome.PENDING);
+
+        verify(records).markInDoubt(eq(p.getId()), contains("clientCorrelator " + CORRELATOR));
+        verify(records, never()).markExpired(any(), anyString());
+        verify(records, never()).markFailed(any(), anyString(), anyString());
+        assertThat(resolutionMeter("unqueryable_parked")).isEqualTo(1.0);
+    }
+
+    @Test
+    @DisplayName("an UNKNOWN that EcoCash itself answered is still never parked or closed")
+    void resolve_unknownFromEcocash_isNotTreatedAsUnqueryable() {
+        Payment p = openEcocashRow(Instant.now().minus(Duration.ofHours(3)));
+        when(client.query(p.getCustomerMsisdn(), CORRELATOR))
+                .thenReturn(new EcocashChargeStatus(EcocashChargeStatus.Outcome.UNKNOWN,
+                        "unparseable body", null, null, null, null));
+
+        service.resolveOpenCharge(p);
+
+        verify(records, never()).markInDoubt(any(), anyString());
+    }
+
+    @Test
+    @DisplayName("the alerted EcoCash resolutions exist at 0 before the first one")
+    void alertedResolutions_areRegisteredAtZero() {
+        for (String outcome : PaymentMetrics.ECOCASH_ALERTED_RESOLUTIONS) {
+            assertThat(resolutionMeter(outcome)).as(outcome).isZero();
+        }
+    }
+
+    private double meter(String outcome) {
+        var c = registry.find("payment.payments.ecocash_charge").tag("outcome", outcome).counter();
+        return c == null ? 0 : c.count();
+    }
+
+    private double resolutionMeter(String outcome) {
+        var c = registry.find("payment.payments.ecocash_resolution").tag("outcome", outcome).counter();
+        assertThat(c).as("payment.payments.ecocash_resolution{outcome=%s}", outcome).isNotNull();
+        return c.count();
     }
 }

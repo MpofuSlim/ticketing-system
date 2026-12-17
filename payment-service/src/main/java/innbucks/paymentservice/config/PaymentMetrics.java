@@ -67,7 +67,21 @@ public class PaymentMetrics {
         for (String outcome : LOYALTY_SESSION_REVOCATION_OUTCOMES) {
             loyaltySessionRevocationCounter(outcome);
         }
+        // The EcoCash resolutions an alert reads (EcocashChargeUnqueryable),
+        // registered at 0 so the first one is visible to increase().
+        for (String outcome : ECOCASH_ALERTED_RESOLUTIONS) {
+            ecocashResolutionCounter(outcome);
+        }
     }
+
+    /**
+     * {@code payment.payments.ecocash_resolution} outcomes an alert reads: a
+     * charge the client refuses to query, waiting ({@code unqueryable}) or
+     * parked IN_DOUBT for an operator past its deadline
+     * ({@code unqueryable_parked}).
+     */
+    public static final java.util.List<String> ECOCASH_ALERTED_RESOLUTIONS =
+            java.util.List.of("unqueryable", "unqueryable_parked");
 
     /**
      * The endpoints that spend the caller's own points or money and so refuse
@@ -237,18 +251,22 @@ public class PaymentMetrics {
      * Outcome of each Query resolution pass over a TOKEN_ISSUED EcoCash row
      * (poller, customer-triggered instant check, or webhook trigger).
      * outcome={paid, paid_unconfirmed, failed, expired, still_pending,
-     * not_found_pending, echo_mismatch, unknown, error}. `paid` is the
+     * not_found_pending, echo_mismatch, unknown, unqueryable,
+     * unqueryable_parked, error}. `paid` is the
      * conversion signal; `failed` the rejection rate; `echo_mismatch` is
      * page-NOW territory (parked IN_DOUBT); a sustained `unknown`/`error`
      * drip means the status contract broke WHILE customer money may be
      * waiting. Rows behind `unknown` are deliberately never auto-expired.
      */
     public void incEcocashResolution(String outcome) {
-        Counter.builder("payment.payments.ecocash_resolution")
+        ecocashResolutionCounter(outcome).increment();
+    }
+
+    private Counter ecocashResolutionCounter(String outcome) {
+        return Counter.builder("payment.payments.ecocash_resolution")
                 .description("Query resolutions of TOKEN_ISSUED EcoCash payments, by outcome")
                 .tag("outcome", outcome)
-                .register(registry)
-                .increment();
+                .register(registry);
     }
 
     /**

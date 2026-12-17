@@ -478,6 +478,14 @@ class EcocashEipClientContractTest {
         EcocashEipClient client = newClient(wireMock.baseUrl());
         EcocashChargeStatus status = client.query(MSISDN, "../../etc/passwd");
         assertThat(status.outcome()).isEqualTo(EcocashChargeStatus.Outcome.UNKNOWN);
+        assertThat(status.unqueryable()).isTrue();
+        wireMock.verify(0, getRequestedFor(urlMatching("/payment/v1/.*")));
+
+        // A stored phone with spaces (an order phone kept as typed, before
+        // batch 4) is never spliced into the path either; the answer says so,
+        // which is what lets the resolver park the row for an operator.
+        EcocashChargeStatus spaced = client.query("0777 222 093", CORRELATOR);
+        assertThat(spaced.unqueryable()).isTrue();
         wireMock.verify(0, getRequestedFor(urlMatching("/payment/v1/.*")));
     }
 
