@@ -122,13 +122,51 @@ public class OtpCellCeiling {
         }
         if (result == null) return count(new Decision(Outcome.UNAVAILABLE, 0));
         if (result < 0) {
-            Instant hourEnds = Instant.ofEpochSecond((hour + 1) * 3600);
-            long wait = Math.max(1, (Duration.between(now, hourEnds).toSeconds() + 59) / 60);
+            long wait = waitUntilHourEnds(now, hour);
             log.warn("OTP cell ceiling reached: {} codes this hour, refusing for {} minute(s)", perHour, wait);
             return count(new Decision(Outcome.REFUSED, wait));
         }
         if (!enforce && result > perHour) return count(new Decision(Outcome.OVER_CEILING, 0));
         return count(new Decision(Outcome.ALLOWED, 0));
+    }
+
+    /**
+     * Would a code to a phone be refused right now? Reads the hour's count and
+     * changes nothing (2026-12-17, bot-abuse batch 5). Asked where a request is
+     * answered as though a code were sent but none is ({@code OtpService}'s
+     * count-only paths: a number on no gate team, a number that cannot take a
+     * business, an unknown forgot-password identifier), so that while the
+     * ceiling is reached every number meets the same 429 with the same wait,
+     * whether or not a code would have gone to it. The same rule as
+     * {@link #claim}: refused only in enforce mode, at or past the ceiling; off,
+     * watch mode and an unanswering Redis never refuse. Not counted on
+     * {@value #METRIC}: no code is involved.
+     */
+    public Decision peek(Instant now) {
+        if (perHour <= 0 || !enforce) return new Decision(Outcome.OFF, 0);
+        long hour = now.getEpochSecond() / 3600;
+        String current;
+        try {
+            current = redis.opsForValue().get(KEY_PREFIX + hour);
+        } catch (RuntimeException e) {
+            log.warn("OTP cell ceiling unavailable for a count-only request: {}", e.getClass().getSimpleName());
+            return new Decision(Outcome.UNAVAILABLE, 0);
+        }
+        long count;
+        try {
+            count = current == null ? 0 : Long.parseLong(current.trim());
+        } catch (NumberFormatException e) {
+            return new Decision(Outcome.UNAVAILABLE, 0);
+        }
+        if (count >= perHour) {
+            return new Decision(Outcome.REFUSED, waitUntilHourEnds(now, hour));
+        }
+        return new Decision(Outcome.ALLOWED, 0);
+    }
+
+    private static long waitUntilHourEnds(Instant now, long hour) {
+        Instant hourEnds = Instant.ofEpochSecond((hour + 1) * 3600);
+        return Math.max(1, (Duration.between(now, hourEnds).toSeconds() + 59) / 60);
     }
 
     private Decision count(Decision d) {

@@ -118,4 +118,51 @@ class OtpCellCeilingTest {
         ceiling.claim(HALF_PAST);
         assertThat(registry.get(OtpCellCeiling.METRIC).tag("outcome", "refused").counter().count()).isEqualTo(1);
     }
+
+    // ---- peek: the count-only paths (2026-12-17, bot-abuse batch 5) -----------------
+
+    @SuppressWarnings("unchecked")
+    private static StringRedisTemplate hourHolds(String count) {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        org.springframework.data.redis.core.ValueOperations<String, String> ops =
+                mock(org.springframework.data.redis.core.ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(ops);
+        when(ops.get("otp:cell:" + HALF_PAST.getEpochSecond() / 3600)).thenReturn(count);
+        return redis;
+    }
+
+    @Test
+    void peek_atTheCeiling_refusesWithTheSameWaitAClaimGives_andCountsNothing() {
+        StringRedisTemplate redis = hourHolds("1000");
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        OtpCellCeiling ceiling = new OtpCellCeiling(1000, "enforce", redis);
+        ceiling.setMeterRegistry(registry);
+
+        OtpCellCeiling.Decision d = ceiling.peek(HALF_PAST);
+
+        assertThat(d.refused()).isTrue();
+        assertThat(d.waitMinutes()).isEqualTo(30);
+        // Never the claim script, and no code counted on the metric.
+        verify(redis, org.mockito.Mockito.never()).execute(any(RedisScript.class), anyList(), anyString(), anyString());
+        assertThat(registry.get(OtpCellCeiling.METRIC).tag("outcome", "refused").counter().count()).isZero();
+    }
+
+    @Test
+    void peek_underTheCeiling_orAnEmptyHour_isAllowed() {
+        assertThat(new OtpCellCeiling(1000, "enforce", hourHolds("999")).peek(HALF_PAST).refused()).isFalse();
+        assertThat(new OtpCellCeiling(1000, "enforce", hourHolds(null)).peek(HALF_PAST).refused()).isFalse();
+    }
+
+    @Test
+    void peek_neverRefusesInWatchMode_whenOff_orWhenRedisCannotAnswer() {
+        assertThat(new OtpCellCeiling(1000, "watch", hourHolds("5000")).peek(HALF_PAST).refused()).isFalse();
+        StringRedisTemplate off = mock(StringRedisTemplate.class);
+        assertThat(new OtpCellCeiling(0, "enforce", off).peek(HALF_PAST).refused()).isFalse();
+        verifyNoInteractions(off);
+
+        StringRedisTemplate down = mock(StringRedisTemplate.class);
+        when(down.opsForValue()).thenThrow(new RedisConnectionFailureException("down"));
+        assertThat(new OtpCellCeiling(1000, "enforce", down).peek(HALF_PAST).outcome())
+                .isEqualTo(OtpCellCeiling.Outcome.UNAVAILABLE);
+    }
 }

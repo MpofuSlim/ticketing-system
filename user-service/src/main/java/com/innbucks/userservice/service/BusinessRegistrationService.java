@@ -102,35 +102,66 @@ public class BusinessRegistrationService {
     }
 
     /**
-     * {@code POST /auth/register/phone-code}: sends the code that proves the
-     * phone, but only to a number whose account can take a business and has no
-     * business registration already waiting.
+     * {@code POST /auth/register/phone-code}. Sends the code that proves the
+     * phone only to a number whose account can take a business and has no
+     * business registration already waiting; for every other well-formed
+     * number it only spends that number's quota. The caller is answered the
+     * same way either way (2026-12-17, bot-abuse batch 5): the same 200, the
+     * same 429 when the quota, its day or the cell's SMS ceiling refuses, and
+     * no wait for the SMS (it leaves off the request thread). Before, the four
+     * answers (no account, an app customer, another kind of account, a
+     * registration waiting) told anyone which kind of account a number held.
+     *
+     * @throws OtpService.OtpRateLimitException the number's quota, its day or the cell ceiling (429)
+     * @throws ResponseStatusException 400 for a number that is not a phone number at all
      */
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void sendCode(String rawPhone) {
         String phone = MsisdnValidator.normalizeToE164(rawPhone, deploymentCountry)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "Invalid phone number: " + rawPhone));
-        if (isStaffContactPhone(phone)) {
-            log.warn("Business registration code refused: a staff contact phone phone={}", MsisdnMasking.mask(phone));
-            throw alreadyRegistered();
+        String notEligible = whyNoCode(phone);
+        if (notEligible == null) {
+            // No transaction open: OtpService commits the code, then hands the SMS on.
+            otpService.sendBusinessRegistrationCode(phone);
+            count(true);
+            log.info("Business registration code sent phone={}", MsisdnMasking.mask(phone));
+            return;
         }
+        // The same quota a real send spends, so a 429 says nothing either.
+        otpService.countBusinessRegistrationRequest(phone);
+        count(false);
+        log.info("Business registration code not sent ({}) phone={}", notEligible, MsisdnMasking.mask(phone));
+    }
+
+    /** Why no code goes to {@code phone}, for the log only; null = send one. */
+    private String whyNoCode(String phone) {
+        if (isStaffContactPhone(phone)) return "staff_contact_phone";
         Optional<User> onPhone = userRepository.findByPhoneNumber(phone);
-        if (onPhone.isEmpty()) {
-            throw BusinessRegistrationException.phoneCodeNotNeeded();
-        }
-        User account = onPhone.get();
-        if (!isCustomerOnly(account)) {
-            log.info("Business registration code refused: the account is not a plain customer phone={}",
-                    MsisdnMasking.mask(phone));
-            throw alreadyRegistered();
-        }
-        if (serviceRequestService.hasPending(account.getId(), allBundles())) {
-            throw BusinessRegistrationException.pending();
-        }
-        // No transaction open: OtpService commits the code, then sends.
-        otpService.sendBusinessRegistrationCode(phone);
-        log.info("Business registration code sent phone={}", MsisdnMasking.mask(phone));
+        if (onPhone.isEmpty()) return "no_account";
+        if (!isCustomerOnly(onPhone.get())) return "not_a_plain_customer";
+        if (serviceRequestService.hasPending(onPhone.get().getId(), allBundles())) return "registration_waiting";
+        return null;
+    }
+
+    /** {@code POST /auth/register/phone-code} requests by outcome; registered at zero. */
+    public static final String CODE_METRIC = "user.business_registration.code";
+    private io.micrometer.core.instrument.Counter codesSent;
+    private io.micrometer.core.instrument.Counter codesNotSent;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setMeterRegistry(io.micrometer.core.instrument.MeterRegistry registry) {
+        if (registry == null) return;
+        codesSent = io.micrometer.core.instrument.Counter.builder(CODE_METRIC).tag("outcome", "sent")
+                .description("Business-registration codes issued to an app customer's number").register(registry);
+        codesNotSent = io.micrometer.core.instrument.Counter.builder(CODE_METRIC).tag("outcome", "not_sent")
+                .description("Business-registration code requests that only spent the number's quota")
+                .register(registry);
+    }
+
+    private void count(boolean sent) {
+        io.micrometer.core.instrument.Counter c = sent ? codesSent : codesNotSent;
+        if (c != null) c.increment();
     }
 
     /**

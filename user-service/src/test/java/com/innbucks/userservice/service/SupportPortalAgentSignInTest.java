@@ -122,7 +122,10 @@ class SupportPortalAgentSignInTest {
     void forgotPassword_sendsNothing() {
         resets.requestReset(null, AGENT_EMAIL);
         resets.requestReset(null, LINKED_EMAIL);
-        verifyNoInteractions(otp);
+        // Nothing issued or sent; each request spends its address's quota, as for an unknown address.
+        verify(otp).countPasswordResetRequest(AGENT_EMAIL, false);
+        verify(otp).countPasswordResetRequest(LINKED_EMAIL, false);
+        org.mockito.Mockito.verifyNoMoreInteractions(otp);
     }
 
     @Test
