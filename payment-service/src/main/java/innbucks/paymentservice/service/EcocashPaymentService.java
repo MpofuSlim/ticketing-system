@@ -276,12 +276,7 @@ public class EcocashPaymentService {
                     noun, orderRef, currency, EcocashCurrencies.SUPPORTED);
             throw new CurrencyNotAcceptedException("EcoCash", currency);
         }
-        String customerMsisdn = payerPhone != null ? payerPhone : snapshot.payerMsisdn();
-        if (customerMsisdn == null || customerMsisdn.isBlank()) {
-            throw new InvalidPaymentRequestException(
-                    capitalize(noun) + " has no payer phone number — create the " + noun
-                            + " with a phone number, or send payerPhone, before paying", 400);
-        }
+        String customerMsisdn = payerMsisdn(payerPhone, snapshot.payerMsisdn(), noun);
         requirePromptRoomFor(customerMsisdn);
 
         // Product hold must outlive the prompt BEFORE any ledger write or
@@ -371,6 +366,39 @@ public class EcocashPaymentService {
                 .failed(false)
                 .promptExpiresAt(promptExpiresAt)
                 .build();
+    }
+
+    /**
+     * The number the PIN prompt goes to, as {@code +263…}: the payer number
+     * when one was sent, else the order's phone. Marketplace and voucher orders
+     * keep the payer phone as it was typed, so the order's phone is checked
+     * here, BEFORE the hold, the ledger row and the wire (batch 4 of the
+     * bot-abuse review). One canonical spelling is what the charge sends, what
+     * {@code customer_msisdn} stores and what the Query is later keyed by, so a
+     * stored number can never be one the poller refuses to query.
+     */
+    private String payerMsisdn(String payerPhone, String orderPhone, String noun) {
+        if (payerPhone != null) {
+            String canonical = PayerPhones.canonical(payerPhone);
+            if (canonical == null) {
+                metrics.incEcocashCharge("bad_payer_phone");
+                throw new InvalidPaymentRequestException(PayerPhones.INVALID_MESSAGE, 400);
+            }
+            return canonical;
+        }
+        if (orderPhone == null || orderPhone.isBlank()) {
+            throw new InvalidPaymentRequestException(
+                    capitalize(noun) + " has no payer phone number — create the " + noun
+                            + " with a phone number, or send payerPhone, before paying", 400);
+        }
+        String canonical = PayerPhones.canonical(orderPhone);
+        if (canonical == null) {
+            metrics.incEcocashCharge("bad_payer_phone");
+            log.info("[ecocash] charge refused: the {}'s phone {} is not a Zimbabwean mobile",
+                    noun, MsisdnMasking.mask(orderPhone));
+            throw new InvalidPaymentRequestException(PayerPhones.orderPhoneInvalidMessage(noun), 400);
+        }
+        return canonical;
     }
 
     /**
@@ -576,10 +604,7 @@ public class EcocashPaymentService {
                 // flight at the moment of this read. Past our deadline +
                 // grace the prompt itself is long dead: expire locally, the
                 // code rail's "still New" rule.
-                Instant deadline = (p.getCodeExpiresAt() == null
-                        ? p.getCreatedAt().plus(ecocashProperties.getChargeTtl())
-                        : p.getCodeExpiresAt())
-                        .plus(PROMPT_EXPIRY_GRACE);
+                Instant deadline = promptDeadline(p);
                 if (Instant.now().isAfter(deadline)) {
                     paymentRecordService.markExpired(p.getId(),
                             "Prompt deadline passed and EcoCash still reports "
@@ -594,10 +619,7 @@ public class EcocashPaymentService {
                 // Normal for a beat after issuing; later it is the
                 // crash-before-call signature. Past the deadline + grace it
                 // is the positive "no charge exists" answer — free the slot.
-                Instant deadline = (p.getCodeExpiresAt() == null
-                        ? p.getCreatedAt().plus(ecocashProperties.getChargeTtl())
-                        : p.getCodeExpiresAt())
-                        .plus(PROMPT_EXPIRY_GRACE);
+                Instant deadline = promptDeadline(p);
                 if (Instant.now().isAfter(deadline)) {
                     paymentRecordService.markExpired(p.getId(),
                             "Prompt deadline passed and EcoCash reports no such transaction — "
@@ -609,6 +631,9 @@ public class EcocashPaymentService {
                 return EcocashCheckOutcome.PENDING;
             }
             case UNKNOWN -> {
+                if (status.unqueryable()) {
+                    return onUnqueryable(p);
+                }
                 // NEVER guess. The customer may have paid; expiring would
                 // free the slot and invite a double charge. The row stays put
                 // and the metric drips — sustained unknowns are an operator
@@ -620,6 +645,46 @@ public class EcocashPaymentService {
             }
         }
         return EcocashCheckOutcome.PENDING;
+    }
+
+    /**
+     * A row the client refuses to query: its stored phone number (or
+     * correlator) is not one we may splice into the Query's path. No answer
+     * from EcoCash can ever come for it, so left TOKEN_ISSUED it would hold
+     * the order's ONE payment slot, and a turn of every poll pass, for ever.
+     *
+     * <p>It is NOT closed: the charge was sent with that same value and no
+     * shape check, so EcoCash may have prompted the phone and taken the money.
+     * Past the prompt's deadline + grace (when no approval can still be in
+     * flight on a live prompt) it is parked IN_DOUBT for an operator, who looks
+     * the charge up in EcoCash's merchant records by its correlator and closes
+     * it or confirms the order. Before the deadline it waits. New rows cannot
+     * get here: a charge sends and stores the canonical {@code +263…} number
+     * ({@link #payerMsisdn}); this is for rows written before that rule.
+     */
+    private EcocashCheckOutcome onUnqueryable(Payment p) {
+        if (!Instant.now().isAfter(promptDeadline(p))) {
+            metrics.incEcocashResolution("unqueryable");
+            return EcocashCheckOutcome.PENDING;
+        }
+        log.error("[ecocash] UNQUERYABLE CHARGE parked IN_DOUBT for an operator paymentReference={} "
+                        + "clientCorrelator={} orderType={} orderRef={} — look it up in EcoCash's records",
+                p.getPaymentReference(), p.getEcocashClientCorrelator(), p.getOrderType(), p.getOrderRef());
+        paymentRecordService.markInDoubt(p.getId(),
+                "EcoCash cannot be asked about this charge: the stored phone number or correlator is not one "
+                        + "we may send on a status query. The charge was sent with it, so EcoCash may have "
+                        + "taken the money. Operator: look the charge up in EcoCash's records by clientCorrelator "
+                        + p.getEcocashClientCorrelator() + ", then confirm the order or close the payment.");
+        metrics.incEcocashResolution("unqueryable_parked");
+        return EcocashCheckOutcome.PENDING;
+    }
+
+    /** The prompt's last instant an approval can still confirm: the deadline plus the grace. */
+    private Instant promptDeadline(Payment p) {
+        return (p.getCodeExpiresAt() == null
+                ? p.getCreatedAt().plus(ecocashProperties.getChargeTtl())
+                : p.getCodeExpiresAt())
+                .plus(PROMPT_EXPIRY_GRACE);
     }
 
     /**

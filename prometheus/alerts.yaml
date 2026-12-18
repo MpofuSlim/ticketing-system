@@ -960,6 +960,21 @@ groups:
           description: "{{ $value | humanize }} payment rows past the reconciliation threshold in IN_DOUBT over 15m — the upstream outcome is unclassifiable and money MAY have left the customer."
           runbook: "prometheus/slo.md#paymentstaleindoubt"
 
+      # An EcoCash charge the poller cannot ask about (its stored phone number
+      # or correlator is out of shape), parked IN_DOUBT past its prompt's
+      # deadline: EcoCash may have taken the money, and only an operator can
+      # tell. Registered at 0. New charges cannot get here (batch 4: the number
+      # is canonical before it is sent or stored).
+      - alert: EcocashChargeUnqueryable
+        expr: sum(increase(payment_payments_ecocash_resolution_total{outcome="unqueryable_parked"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "An EcoCash charge was parked for an operator: it cannot be queried"
+          description: "payment-service parked an EcoCash charge IN_DOUBT in the last hour because its stored phone number or correlator cannot be sent on a status query. The charge was sent, so EcoCash may have taken the money; the order's payment slot stays held until an operator settles it."
+          runbook: "prometheus/slo.md#ecocashchargeunqueryable"
+
       # payment.payments.paynow_resolution: Paynow money that moved where no
       # automatic step may follow it (owner's decision, 2026-11-25). Paid on a
       # payment we had already closed; refunded or disputed after the booking
@@ -1183,3 +1198,101 @@ groups:
           summary: "A POS API key asked for more tokens than its budget ({{ $labels.outcome }})"
           description: "In the last hour a POS key's token exchanges passed its hourly or daily budget (pos-keys.exchange-budget). would_refuse: watch mode, nothing refused. refused: the host enforces it and the till got 429 pos_key_rate_limited."
           runbook: "prometheus/slo.md#poskeyexchangebudgetcrossed"
+
+      # Batches 2 and 3 of the bot-abuse review (InnRewards, 2026-12-16/17):
+      # the customer-message guard, the voucher delivery queue, the legacy
+      # voucher signature, and the per-caller lookup and QR limits. Names and
+      # labels are the ones loyalty-service registers (CustomerMessageGuard,
+      # AsyncConfig, VoucherService, LookupBudget, QrLimits); every series is
+      # registered at 0 there.
+
+      - alert: LoyaltyMessagesSuppressed
+        expr: sum by (reason, kind) (increase(loyalty_message_suppressed_total[1h])) > 10
+        for: 30m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Loyalty keeps dropping {{ $labels.kind }} messages ({{ $labels.reason }})"
+          description: "For 30 minutes loyalty-service has dropped more than 10 customer messages an hour of this kind for this reason: a recipient or merchant over its message budget, or recipients that are not local mobiles. The action behind each message went ahead; only the SMS or WhatsApp was not sent."
+          runbook: "prometheus/slo.md#loyaltymessagessuppressed"
+
+      - alert: LoyaltyMessageBudgetUnavailable
+        expr: sum by (kind) (increase(loyalty_message_budget_unavailable_total[10m])) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Loyalty sends {{ $labels.kind }} messages without its budgets"
+          description: "For 10 minutes loyalty-service could not ask Redis for the message budgets and sent every message unchecked (fail open). Nothing bounds what one phone or one merchant can make us send until Redis answers."
+          runbook: "prometheus/slo.md#loyaltymessagebudgetunavailable"
+
+      # A dropped voucher-code message is a customer who paid for, or was given,
+      # a voucher and never got its code. Pages: the queue holds 1000, so a drop
+      # means a burst nothing else should cause.
+      - alert: LoyaltyVoucherCodeDropped
+        expr: sum(increase(loyalty_notify_rejected_total{executor="voucher_delivery"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "Voucher codes were dropped before they were sent"
+          description: "loyalty-service's voucher delivery queue was full and dropped at least one voucher code message in the last 10 minutes. The vouchers exist; their holders were not told their codes."
+          runbook: "prometheus/slo.md#loyaltyvouchercodedropped"
+
+      # Re-signing finishes within hours of a deploy, so acceptances right after
+      # it are expected and never fire this. Acceptances that keep coming (at
+      # least one in every 6 hours, for a whole day) mean a voucher was missed,
+      # or a row was written with the public placeholder secret.
+      - alert: LoyaltyLegacyVoucherSignatureAccepted
+        expr: sum(increase(loyalty_voucher_legacy_signature_total{outcome="accepted"}[6h])) > 0
+        for: 24h
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Vouchers are still redeemed on the old placeholder signature"
+          description: "For a whole day, vouchers signed with the placeholder secret have kept being accepted. Re-signing should have finished: find the vouchers before setting LOYALTY_VOUCHER_ACCEPT_LEGACY_SIGNATURE=false."
+          runbook: "prometheus/slo.md#loyaltylegacyvouchersignatureaccepted"
+
+      - alert: LoyaltyLookupLimitCrossed
+        expr: sum by (caller, lookup, outcome) (rate(loyalty_lookup_limit_total{outcome=~"would_refuse|refused"}[5m])) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A {{ $labels.caller }} caller keeps passing its lookup budget ({{ $labels.lookup }}, {{ $labels.outcome }})"
+          description: "For 15 minutes, customer lookups by phone have kept crossing the caller's hourly or daily budget. would_refuse: watch mode, nothing refused. refused: the host enforces it and the caller got 429 LOOKUP_LIMIT_EXCEEDED."
+          runbook: "prometheus/slo.md#loyaltylookuplimitcrossed"
+
+      - alert: LoyaltyQrLimitCrossed
+        expr: sum by (caller, outcome) (rate(loyalty_qr_limit_total{check="live"}[5m])) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A {{ $labels.caller }} issuer keeps hitting the live-QR cap ({{ $labels.outcome }})"
+          description: "For 15 minutes, QR codes have kept being issued past the cap on unused, unexpired codes per issuer. would_refuse: watch mode, nothing refused. refused: the caller got 429 QR_LIMIT_REACHED."
+          runbook: "prometheus/slo.md#loyaltyqrlimitcrossed"
+
+      - alert: LoyaltyQrGuessing
+        expr: sum(rate(loyalty_qr_consume_miss_total{outcome="not_recorded"}[5m])) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Someone keeps scanning QR codes that do not exist"
+          description: "For 15 minutes, callers have kept consuming unknown QR tokens past their hourly evidence budget, so further misses are answered 404 without a fraud row. That is guessing, not a till scanning real codes."
+          runbook: "prometheus/slo.md#loyaltyqrguessing"
+
+      - alert: LoyaltyLookupBudgetUnavailable
+        expr: |
+          (sum(increase(loyalty_lookup_budget_unavailable_total[10m])) or vector(0))
+            +
+          (sum(increase(loyalty_qr_consume_miss_total{outcome="unchecked"}[10m])) or vector(0))
+            > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Loyalty's lookup and QR-miss budgets cannot be checked"
+          description: "For 10 minutes loyalty-service could not ask Redis for the per-caller lookup budgets or the QR-miss evidence budget, and let every lookup through and recorded every miss (fail open)."
+          runbook: "prometheus/slo.md#loyaltylookupbudgetunavailable"

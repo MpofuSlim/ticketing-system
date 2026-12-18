@@ -42,6 +42,18 @@ public record EcocashChargeStatus(
     }
 
     /**
+     * The {@code rawStatus} of the UNKNOWN the client answers, without calling
+     * EcoCash, for a row whose stored phone number or correlator is out of
+     * shape for the Query's path. No answer can ever come for such a row.
+     */
+    public static final String UNQUERYABLE = "unqueryable";
+
+    /** Whether this is the client's own "cannot ask" answer ({@link #UNQUERYABLE}). */
+    public boolean unqueryable() {
+        return outcome == Outcome.UNKNOWN && UNQUERYABLE.equals(rawStatus);
+    }
+
+    /**
      * Classified {@code transactionOperationStatus}. The still-pending set is
      * deliberately open-ended (the PDF names both "PENDING SUBSCRIBER
      * VALIDATION" and "CHARGED" as initial states): anything that is not

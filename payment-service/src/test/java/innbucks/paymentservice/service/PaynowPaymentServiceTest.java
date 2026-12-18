@@ -31,6 +31,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -751,6 +752,51 @@ class PaynowPaymentServiceTest {
         service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString(), "+263719876543");
         verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
                 d -> d.getPaymentRail() == PaymentRail.PAYNOW_CARD && "+263712345678".equals(d.getCustomerMsisdn())));
+    }
+
+    @Test
+    @DisplayName("batch 4: a booking phone that is not a Zimbabwean mobile is 400 on OneMoney and O'mari, nothing held or sent")
+    void start_bookingPhoneNotAMobile_is400() {
+        for (PaymentRail rail : List.of(PaymentRail.ONEMONEY, PaymentRail.OMARI)) {
+            for (String typed : List.of("+27821234567", "0242123456", "242123456")) {
+                OrderGateway gateway = payableBooking(typed);
+                assertThatThrownBy(() -> service.start(rail, OrderType.BOOKING, UUID.randomUUID().toString()))
+                        .as(rail + " " + typed)
+                        .isInstanceOfSatisfying(InvalidPaymentRequestException.class, e -> {
+                            assertThat(e.getStatusCode()).isEqualTo(400);
+                            assertThat(e.getMessage()).isEqualTo("The phone number on this booking is not a "
+                                    + "Zimbabwean mobile number. Enter the number to pay from as a Zimbabwean "
+                                    + "mobile number, like 0771234567.");
+                        });
+                verify(gateway, never()).extendHold(anyString(), any());
+            }
+        }
+        verify(records, never()).openPendingUnderCap(any(), any());
+        verify(client, never()).initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(),
+                anyString(), anyString());
+        assertThat(starts("ONEMONEY", "bad_payer_phone")).isEqualTo(3);
+        assertThat(starts("OMARI", "bad_payer_phone")).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("batch 4: the booking phone is stored and capped as +263…; the card keeps the booking's phone as it is")
+    void start_bookingPhone_canonicalOnWalletRailsOnly() {
+        payableBooking("0719876543");
+        when(client.initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new PaynowInitiation(null, POLL, "9530", null, null, null));
+
+        service.start(PaymentRail.ONEMONEY, OrderType.BOOKING, UUID.randomUUID().toString());
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
+                d -> d.getPaymentRail() == PaymentRail.ONEMONEY && "+263719876543".equals(d.getCustomerMsisdn())));
+        verify(client).initiateExpress(anyString(), anyString(), anyLong(), anyString(), anyString(), eq("onemoney"),
+                eq("0719876543"));
+
+        when(client.initiateWeb(anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(new PaynowInitiation("https://www.paynow.co.zw/payment/link/x", POLL, "9531",
+                        null, null, null));
+        service.start(PaymentRail.PAYNOW_CARD, OrderType.BOOKING, UUID.randomUUID().toString());
+        verify(records).openPendingUnderCap(any(), org.mockito.ArgumentMatchers.argThat(
+                d -> d.getPaymentRail() == PaymentRail.PAYNOW_CARD && "0719876543".equals(d.getCustomerMsisdn())));
     }
 
     @Test

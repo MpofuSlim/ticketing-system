@@ -486,3 +486,234 @@ tests:
               summary: "A POS API key asked for more tokens than its budget (would_refuse)"
               description: "In the last hour a POS key's token exchanges passed its hourly or daily budget (pos-keys.exchange-budget). would_refuse: watch mode, nothing refused. refused: the host enforces it and the till got 429 pos_key_rate_limited."
               runbook: "prometheus/slo.md#poskeyexchangebudgetcrossed"
+
+  # Batch 4: the loyalty metrics of batches 2 and 3, and the unqueryable
+  # EcoCash charge. A steady drip of suppressed messages tickets once it has
+  # lasted 30 minutes; a few an hour never does.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_message_suppressed_total{job="loyalty-service",instance="loyalty-service:8086",reason="recipient_budget",kind="voucher_notice"}'
+        values: '0+1x120'
+      - series: 'loyalty_message_suppressed_total{job="loyalty-service",instance="loyalty-service:8086",reason="not_local_mobile",kind="points"}'
+        values: '0+0.05x120'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoyaltyMessagesSuppressed
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LoyaltyMessagesSuppressed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              reason: recipient_budget
+              kind: voucher_notice
+            exp_annotations:
+              summary: "Loyalty keeps dropping voucher_notice messages (recipient_budget)"
+              description: "For 30 minutes loyalty-service has dropped more than 10 customer messages an hour of this kind for this reason: a recipient or merchant over its message budget, or recipients that are not local mobiles. The action behind each message went ahead; only the SMS or WhatsApp was not sent."
+              runbook: "prometheus/slo.md#loyaltymessagessuppressed"
+
+  # Redis not answering the message budget for 10 minutes tickets; a blip does not.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_message_budget_unavailable_total{job="loyalty-service",instance="loyalty-service:8086",kind="points"}'
+        values: '0x5 0+3x30'
+      - series: 'loyalty_message_budget_unavailable_total{job="loyalty-service",instance="loyalty-service:8086",kind="voucher"}'
+        values: '0x5 2x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyMessageBudgetUnavailable
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoyaltyMessageBudgetUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              kind: points
+            exp_annotations:
+              summary: "Loyalty sends points messages without its budgets"
+              description: "For 10 minutes loyalty-service could not ask Redis for the message budgets and sent every message unchecked (fail open). Nothing bounds what one phone or one merchant can make us send until Redis answers."
+              runbook: "prometheus/slo.md#loyaltymessagebudgetunavailable"
+
+  # One dropped voucher code pages at once; the notification queue's drops do not.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_notify_rejected_total{job="loyalty-service",instance="loyalty-service:8086",executor="voucher_delivery"}'
+        values: '0x5 1x20'
+      - series: 'loyalty_notify_rejected_total{job="loyalty-service",instance="loyalty-service:8086",executor="notification"}'
+        values: '0+5x25'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoyaltyVoucherCodeDropped
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: LoyaltyVoucherCodeDropped
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "Voucher codes were dropped before they were sent"
+              description: "loyalty-service's voucher delivery queue was full and dropped at least one voucher code message in the last 10 minutes. The vouchers exist; their holders were not told their codes."
+              runbook: "prometheus/slo.md#loyaltyvouchercodedropped"
+      - eval_time: 20m
+        alertname: LoyaltyVoucherCodeDropped
+        exp_alerts: []
+
+  # Legacy signatures accepted right after the deploy (before the re-sign job
+  # finishes) never fire; acceptances that keep coming for a day do.
+  - interval: 1h
+    input_series:
+      - series: 'loyalty_voucher_legacy_signature_total{job="loyalty-service",instance="loyalty-service:8086",outcome="accepted"}'
+        values: '0+1x40'
+      - series: 'loyalty_voucher_legacy_signature_total{job="loyalty-service",instance="loyalty-service:8086",outcome="resigned"}'
+        values: '0 500x40'
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: LoyaltyLegacyVoucherSignatureAccepted
+        exp_alerts: []
+      - eval_time: 32h
+        alertname: LoyaltyLegacyVoucherSignatureAccepted
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Vouchers are still redeemed on the old placeholder signature"
+              description: "For a whole day, vouchers signed with the placeholder secret have kept being accepted. Re-signing should have finished: find the vouchers before setting LOYALTY_VOUCHER_ACCEPT_LEGACY_SIGNATURE=false."
+              runbook: "prometheus/slo.md#loyaltylegacyvouchersignatureaccepted"
+
+  - interval: 1h
+    input_series:
+      - series: 'loyalty_voucher_legacy_signature_total{job="loyalty-service",instance="loyalty-service:8086",outcome="accepted"}'
+        values: '0 3 7 7x37'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: LoyaltyLegacyVoucherSignatureAccepted
+        exp_alerts: []
+      - eval_time: 36h
+        alertname: LoyaltyLegacyVoucherSignatureAccepted
+        exp_alerts: []
+
+  # Lookups past the budget for 15 minutes ticket; one burst does not.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_lookup_limit_total{job="loyalty-service",instance="loyalty-service:8086",caller="pos_key",lookup="balance_lookup",outcome="would_refuse"}'
+        values: '0+2x40'
+      - series: 'loyalty_lookup_limit_total{job="loyalty-service",instance="loyalty-service:8086",caller="staff",lookup="report_user_by_phone",outcome="refused"}'
+        values: '0x5 4x35'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyLookupLimitCrossed
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoyaltyLookupLimitCrossed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              caller: pos_key
+              lookup: balance_lookup
+              outcome: would_refuse
+            exp_annotations:
+              summary: "A pos_key caller keeps passing its lookup budget (balance_lookup, would_refuse)"
+              description: "For 15 minutes, customer lookups by phone have kept crossing the caller's hourly or daily budget. would_refuse: watch mode, nothing refused. refused: the host enforces it and the caller got 429 LOOKUP_LIMIT_EXCEEDED."
+              runbook: "prometheus/slo.md#loyaltylookuplimitcrossed"
+
+  # The live-QR cap tickets when it keeps being hit; TTL clamps never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_qr_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="live",caller="till",outcome="would_refuse"}'
+        values: '0+1x40'
+      - series: 'loyalty_qr_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="ttl",caller="customer",outcome="clamped"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyQrLimitCrossed
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoyaltyQrLimitCrossed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              caller: till
+              outcome: would_refuse
+            exp_annotations:
+              summary: "A till issuer keeps hitting the live-QR cap (would_refuse)"
+              description: "For 15 minutes, QR codes have kept being issued past the cap on unused, unexpired codes per issuer. would_refuse: watch mode, nothing refused. refused: the caller got 429 QR_LIMIT_REACHED."
+              runbook: "prometheus/slo.md#loyaltyqrlimitcrossed"
+
+  # Misses past the evidence budget for 15 minutes ticket; recorded misses alone do not.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_qr_consume_miss_total{job="loyalty-service",instance="loyalty-service:8086",outcome="not_recorded"}'
+        values: '0+3x40'
+      - series: 'loyalty_qr_consume_miss_total{job="loyalty-service",instance="loyalty-service:8086",outcome="recorded"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyQrGuessing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoyaltyQrGuessing
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Someone keeps scanning QR codes that do not exist"
+              description: "For 15 minutes, callers have kept consuming unknown QR tokens past their hourly evidence budget, so further misses are answered 404 without a fraud row. That is guessing, not a till scanning real codes."
+              runbook: "prometheus/slo.md#loyaltyqrguessing"
+      - eval_time: 25m
+        alertname: LoyaltyLookupBudgetUnavailable
+        exp_alerts: []
+
+  # An unchecked QR miss alone fires the budget-unavailable ticket.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_qr_consume_miss_total{job="loyalty-service",instance="loyalty-service:8086",outcome="unchecked"}'
+        values: '0x5 0+1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyLookupBudgetUnavailable
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoyaltyLookupBudgetUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Loyalty's lookup and QR-miss budgets cannot be checked"
+              description: "For 10 minutes loyalty-service could not ask Redis for the per-caller lookup budgets or the QR-miss evidence budget, and let every lookup through and recorded every miss (fail open)."
+              runbook: "prometheus/slo.md#loyaltylookupbudgetunavailable"
+
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_lookup_budget_unavailable_total{job="loyalty-service",instance="loyalty-service:8086",caller="staff"}'
+        values: '0x5 0+2x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoyaltyLookupBudgetUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Loyalty's lookup and QR-miss budgets cannot be checked"
+              description: "For 10 minutes loyalty-service could not ask Redis for the per-caller lookup budgets or the QR-miss evidence budget, and let every lookup through and recorded every miss (fail open)."
+              runbook: "prometheus/slo.md#loyaltylookupbudgetunavailable"
+
+  # A parked unqueryable EcoCash charge tickets; one still waiting does not.
+  - interval: 1m
+    input_series:
+      - series: 'payment_payments_ecocash_resolution_total{job="payment-service",instance="payment-service:8085",outcome="unqueryable_parked"}'
+        values: '0x5 1x20'
+      - series: 'payment_payments_ecocash_resolution_total{job="payment-service",instance="payment-service:8085",outcome="unqueryable"}'
+        values: '0+1x25'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: EcocashChargeUnqueryable
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: EcocashChargeUnqueryable
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "An EcoCash charge was parked for an operator: it cannot be queried"
+              description: "payment-service parked an EcoCash charge IN_DOUBT in the last hour because its stored phone number or correlator cannot be sent on a status query. The charge was sent, so EcoCash may have taken the money; the order's payment slot stays held until an operator settles it."
+              runbook: "prometheus/slo.md#ecocashchargeunqueryable"

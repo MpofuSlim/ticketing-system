@@ -24,6 +24,15 @@ public final class PayerPhones {
     }
 
     /**
+     * Said when no payer number was sent and the order's own phone cannot be a
+     * Zimbabwean mobile (marketplace and voucher orders keep the phone as it
+     * was typed). The app answers it by asking for {@code payerPhone}.
+     */
+    public static String orderPhoneInvalidMessage(String noun) {
+        return "The phone number on this " + noun + " is not a Zimbabwean mobile number. " + INVALID_MESSAGE;
+    }
+
+    /**
      * A Zimbabwean mobile number in any spelling ({@code 0771234567},
      * {@code 263771234567}, {@code +263 77 123 4567}, {@code 771234567}) as
      * {@code +263771234567}; null when it is not one. Every wallet number we

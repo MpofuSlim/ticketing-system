@@ -1325,6 +1325,25 @@ what enforcing a check would refuse.
   - `PosKeyExchangeBudgetCrossed`: a POS key passed its exchange budget in the
     last hour (`user_pos_key_exchange_budget_total{outcome=~"would_refuse|refused"}`,
     2026-12-17).
+  - **Batch 4 (2026-12-17), the InnRewards counters of batches 2 and 3**
+    (names and labels read from loyalty-service: `CustomerMessageGuard`,
+    `AsyncConfig`, `VoucherService`, `LookupBudget`, `QrLimits`):
+    `LoyaltyMessagesSuppressed` (more than 10 an hour of one `reason`/`kind`
+    of `loyalty_message_suppressed_total`, for 30 minutes),
+    `LoyaltyMessageBudgetUnavailable` (`loyalty_message_budget_unavailable_total`
+    for 10 minutes), **`LoyaltyVoucherCodeDropped` (a PAGE: any
+    `loyalty_notify_rejected_total{executor="voucher_delivery"}` in 10
+    minutes, a voucher whose holder never got the code)**,
+    `LoyaltyLegacyVoucherSignatureAccepted` (`loyalty_voucher_legacy_signature_total{outcome="accepted"}`
+    in every 6 hours for a whole day: the burst right after a deploy, before the
+    re-sign job finishes, never fires it), `LoyaltyLookupLimitCrossed`
+    (`would_refuse`/`refused` of `loyalty_lookup_limit_total` for 15 minutes),
+    `LoyaltyQrLimitCrossed` (`loyalty_qr_limit_total{check="live"}` for 15
+    minutes; TTL clamps refuse nothing and are left out), `LoyaltyQrGuessing`
+    (`loyalty_qr_consume_miss_total{outcome="not_recorded"}` for 15 minutes) and
+    `LoyaltyLookupBudgetUnavailable` (`loyalty_lookup_budget_unavailable_total`
+    or the `unchecked` QR misses, for 10 minutes). Whether the dropped-code
+    alert should text is the owner's call; it pages until then.
 - **Every series is registered at 0** in its service, so `increase()` sees the
   first event. The annotations carry no `$value`, so the promtool tests compare
   them exactly.
@@ -5559,6 +5578,63 @@ what a client sends or reads.
   `EcocashPaymentServiceTest.startCharge_capFullAtTheInsert_is429_andPromptsNothing`
   and each module's `AuditDeferredWriteTest`.
 
+## The payer number is checked, and an unqueryable EcoCash charge goes to an operator (payment-service, 2026-12-17)
+
+**Every wallet charge (ECOCASH, ONEMONEY, OMARI) prompts a canonical Zimbabwean
+mobile (`+2637…`), checked BEFORE the hold, the ledger row and the wire, whether
+it came as `payerPhone` or from the order.** Bot-abuse review batch 4, no ticket
+(owner: these batches run without tickets). Marketplace and voucher orders keep
+the payer phone as it was typed, and EcoCash sent it on unchecked: the charge
+went out with whatever was stored, and the status Query refuses to splice an
+out-of-shape number into its path, so such a row came back UNKNOWN on every
+pass, never closed, and held the order's ONE payment slot for ever.
+
+- **The order's phone** goes through `PayerPhones.canonical` (TIC-151's rule)
+  when no `payerPhone` was sent (`EcocashPaymentService.payerMsisdn`;
+  `PaynowPaymentService.start` on its two phone rails). Not a Zimbabwean mobile:
+  `400` "The phone number on this booking|order is not a Zimbabwean mobile
+  number. Enter the number to pay from as a Zimbabwean mobile number, like
+  0771234567." (`PayerPhones.orderPhoneInvalidMessage`), so the app asks for
+  `payerPhone`. Counted on `payment.payments.ecocash_charge{outcome=bad_payer_phone}`
+  / `payment.payments.paynow_start{rail,outcome=bad_payer_phone}`.
+- **The canonical form is what is sent, stored (`customer_msisdn`), counted by
+  the per-number cap and later queried**, so a new charge can never be one the
+  poller refuses to ask about. The Paynow card keeps the booking's phone as it
+  is (it prompts no phone).
+- **What a client sees:** only orders whose phone could never be prompted
+  change: EcoCash used to send the charge and answer EcoCash's refusal (or
+  leave the row stuck); Paynow's phone rails answered "<method> needs a
+  Zimbabwean phone number on the booking" and accepted any nine digits. A
+  booking's phone is already canonical (booking-service validates it), so
+  Ticketize web and the Super app see nothing new. Partners never call
+  `POST /payments`.
+- **The pollers' order was already fair** (TIC-184, `findPollDue`, least
+  recently checked first, `poll_checked_at` stamped before the rail is asked),
+  so a stuck row no longer starved newer ones; this change takes it out of the
+  poll.
+- **A row the client refuses to query** (`EcocashChargeStatus.unqueryable()`:
+  the client's own UNKNOWN, `rawStatus` `unqueryable`) waits while its prompt can
+  be live, then, past the deadline + grace, is **parked IN_DOUBT for an
+  operator, never closed** (`EcocashPaymentService.onUnqueryable`). It cannot be
+  closed: the charge was sent with that same value and no shape check, so
+  EcoCash may have prompted the phone and taken the money. IN_DOUBT still holds
+  the order's slot (by design: money may have moved), but leaves the poll, names
+  itself in an ERROR log with its correlator, and is counted
+  `payment.payments.ecocash_resolution{outcome=unqueryable|unqueryable_parked}`
+  (registered at 0). Alert `EcocashChargeUnqueryable` (ticket);
+  `PaymentStaleInDoubt` pages on the same row later. Only rows written before
+  this change can get there. **An UNKNOWN that EcoCash itself answered is never
+  parked or closed** (the never-guess rule is unchanged).
+- **Deploy:** payment-service alone, no migration; then `apply-monitoring.sh`
+  for the alert. Rollback is a clean `set image` (an order phone is then sent
+  as typed again; a row already parked stays IN_DOUBT for its operator).
+- Pinned by the batch-4 cases in `EcocashPaymentServiceTest` and
+  `PaynowPaymentServiceTest`, `EcocashPayerPhoneWireTest` (real client against
+  WireMock: a bad order phone sends nothing, a spaced one is sent canonical),
+  the unqueryable case in `EcocashEipClientContractTest`, the Swagger check in
+  `PaymentControllerTest`, and the `EcocashChargeUnqueryable` case in
+  `prometheus/alerts.test.yaml`.
+
 ## A per-buyer ticket limit for high-demand events (event-service V34, TIC-53)
 
 **InnBucks staff can cap how many tickets one buyer may hold or buy for an
@@ -9420,6 +9496,9 @@ reach their own WhatsApp.
   and the hold is checked before).
 - **No new exposure:** `POST /bookings` already takes any phone, and the
   per-number limits bound how often one number can be prompted.
+- **Since batch 4 (2026-12-17) the ORDER's phone is checked the same way**
+  when no `payerPhone` is sent, before anything is held ("The payer number is
+  checked, and an unqueryable EcoCash charge goes to an operator").
 - No migration, payment-service only. Pinned by `PayerPhonesTest`, the
   `payerPhone` cases in `EcocashPaymentServiceTest`, `PaynowPaymentServiceTest`
   and `PaynowPaymentControllerTest`, and the Swagger example check in

@@ -303,7 +303,7 @@ public class EcocashEipClient {
             // Never splice an out-of-shape value into a request path.
             log.error("ecocash query refused: stored correlator/msisdn out of shape correlator={}", clientCorrelator);
             return new EcocashChargeStatus(EcocashChargeStatus.Outcome.UNKNOWN,
-                    "unqueryable", null, null, null, null);
+                    EcocashChargeStatus.UNQUERYABLE, null, null, null, null);
         }
         Supplier<EcocashChargeStatus> call = () -> doQuery(msisdn, clientCorrelator);
         Supplier<EcocashChargeStatus> decorated = CircuitBreaker.decorateSupplier(
