@@ -717,3 +717,622 @@ tests:
               summary: "An EcoCash charge was parked for an operator: it cannot be queried"
               description: "payment-service parked an EcoCash charge IN_DOUBT in the last hour because its stored phone number or correlator cannot be sent on a status query. The charge was sent, so EcoCash may have taken the money; the order's payment slot stays held until an operator settles it."
               runbook: "prometheus/slo.md#ecocashchargeunqueryable"
+
+  # Batches 4 and 6: with every series registered at 0 (and the top-issuer
+  # job never refreshed), none of their alerts fires.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_db_lock_refused_total{job="loyalty-service",instance="loyalty-service:8086",cause="lock_timeout"}'
+        values: '0x200'
+      - series: 'loyalty_db_lock_refused_total{job="loyalty-service",instance="loyalty-service:8086",cause="deadlock"}'
+        values: '0x200'
+      - series: 'loyalty_export_total{job="loyalty-service",instance="loyalty-service:8086",export="transactions",outcome="failed"}'
+        values: '0x200'
+      - series: 'loyalty_sweep_pages_total{job="loyalty-service",instance="loyalty-service:8086",sweep="voucher_expiry",outcome="failed"}'
+        values: '0x200'
+      - series: 'loyalty_sweep_pages_total{job="loyalty-service",instance="loyalty-service:8086",sweep="voucher_expiry",outcome="capped"}'
+        values: '0x200'
+      - series: 'loyalty_voucher_order_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="caller",caller="staff",outcome="refused"}'
+        values: '0x200'
+      - series: 'loyalty_voucher_order_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="payer",caller="pos_key",outcome="would_refuse"}'
+        values: '0x200'
+      - series: 'loyalty_voucher_refusal_evidence_total{job="loyalty-service",instance="loyalty-service:8086",reason="expired",outcome="not_recorded"}'
+        values: '0x200'
+      - series: 'loyalty_kill_switch_total{job="loyalty-service",instance="loyalty-service:8086",gate="tenant_suspended",outcome="would_refuse"}'
+        values: '0x200'
+      - series: 'loyalty_kill_switch_off{job="loyalty-service",instance="loyalty-service:8086",switch="transfers"}'
+        values: '0x200'
+      - series: 'loyalty_production_test_feature{job="loyalty-service",instance="loyalty-service:8086",feature="public_test"}'
+        values: '0x200'
+      - series: 'loyalty_voucher_action_limit_total{job="loyalty-service",instance="loyalty-service:8086",action="revoke",caller="staff",outcome="would_refuse"}'
+        values: '0x200'
+      - series: 'loyalty_voucher_action_limit_unavailable_total{job="loyalty-service",instance="loyalty-service:8086",action="revoke"}'
+        values: '0x200'
+      - series: 'loyalty_voucher_paid_revoked_total{job="loyalty-service",instance="loyalty-service:8086",caller="staff"}'
+        values: '0x200'
+      - series: 'loyalty_http_refused_total{job="loyalty-service",instance="loyalty-service:8086",status="403",code="403 FORBIDDEN"}'
+        values: '0x200'
+      - series: 'loyalty_issuance_top_points{job="loyalty-service",instance="loyalty-service:8086",scope="merchant",window="1h",rank="1"}'
+        values: '0x200'
+      - series: 'loyalty_issuance_top_points{job="loyalty-service",instance="loyalty-service:8086",scope="shop",window="1h",rank="1"}'
+        values: '0x200'
+      - series: 'loyalty_issuance_top_refreshed{job="loyalty-service",instance="loyalty-service:8086"}'
+        values: '0x200'
+      - series: 'loyalty_voucher_guard_locked_total{job="loyalty-service",instance="loyalty-service:8086",kind="staff"}'
+        values: '0x200'
+      - series: 'loyalty_voucher_guard_locked_total{job="loyalty-service",instance="loyalty-service:8086",kind="phone"}'
+        values: '0x200'
+      - series: 'loyalty_session_rejected_total{job="loyalty-service",instance="loyalty-service:8086",reason="reuse_detected"}'
+        values: '0x200'
+      - series: 'loyalty_presence_code_total{job="loyalty-service",instance="loyalty-service:8086",outcome="locked"}'
+        values: '0x200'
+    alert_rule_test:
+      - eval_time: 190m
+        alertname: LoyaltyLockWaitsRefused
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyExportFailed
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltySweepPageFailed
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltySweepBacklog
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyVoucherOrderLimitCrossed
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyVoucherRefusalFlood
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyKillSwitchWouldRefuse
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyRuntimeSwitchOff
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyStagingFeatureOnProduction
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyVoucherActionLimitCrossed
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyVoucherActionLimitUnavailable
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyPaidVouchersRevoked
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyRefusalsHigh
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyTopIssuerHigh
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyTopIssuersStale
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyStaffVoucherGuessLock
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyVoucherGuessLockWave
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltySessionReuse
+        exp_alerts: []
+      - eval_time: 190m
+        alertname: LoyaltyPresenceCodeLocked
+        exp_alerts: []
+
+  # More than 5 refused lock waits in 5 minutes tickets.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_db_lock_refused_total{job="loyalty-service",instance="loyalty-service:8086",cause="lock_timeout"}'
+        values: '0x5 3+3x15'
+      - series: 'loyalty_db_lock_refused_total{job="loyalty-service",instance="loyalty-service:8086",cause="deadlock"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoyaltyLockWaitsRefused
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoyaltyLockWaitsRefused
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Loyalty keeps answering 503 TRY_AGAIN on refused lock waits"
+              description: "More than 5 requests in 5 minutes were answered 503 TRY_AGAIN because a database lock wait was refused (lock_timeout, deadlock or serialization failure). Nothing was written; callers were told to retry. A burst on one wallet is contention; a steady stream is a slow query holding locks or a bot hammering one row."
+              runbook: "prometheus/slo.md#loyaltylockwaitsrefused"
+
+  # A few refused lock waits (contention on one wallet) do not.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_db_lock_refused_total{job="loyalty-service",instance="loyalty-service:8086",cause="serialization"}'
+        values: '0x5 1 2 3x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyLockWaitsRefused
+        exp_alerts: []
+
+  # A failed export tickets for 30 minutes; completed exports never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_export_total{job="loyalty-service",instance="loyalty-service:8086",export="transactions",outcome="failed"}'
+        values: '0x5 1x40'
+      - series: 'loyalty_export_total{job="loyalty-service",instance="loyalty-service:8086",export="vouchers",outcome="completed"}'
+        values: '0+1x45'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyaltyExportFailed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoyaltyExportFailed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              export: transactions
+            exp_annotations:
+              summary: "A loyalty transactions CSV export failed part way"
+              description: "A CSV export failed after its first row in the last 30 minutes: the file the client downloaded is cut short and looks complete. Tell whoever ran it to export again."
+              runbook: "prometheus/slo.md#loyaltyexportfailed"
+      - eval_time: 40m
+        alertname: LoyaltyExportFailed
+        exp_alerts: []
+
+  # A failed sweep page tickets for an hour; committed pages never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_sweep_pages_total{job="loyalty-service",instance="loyalty-service:8086",sweep="voucher_expiry",outcome="failed"}'
+        values: '0x5 1x80'
+      - series: 'loyalty_sweep_pages_total{job="loyalty-service",instance="loyalty-service:8086",sweep="voucher_expiry",outcome="done"}'
+        values: '0+5x85'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyaltySweepPageFailed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoyaltySweepPageFailed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              sweep: voucher_expiry
+            exp_annotations:
+              summary: "A page of the loyalty voucher_expiry sweep failed"
+              description: "A page of the paged voucher_expiry sweep rolled back in the last hour. Its rows are tried again on the next run; a page that fails every run never moves."
+              runbook: "prometheus/slo.md#loyaltysweeppagefailed"
+      - eval_time: 75m
+        alertname: LoyaltySweepPageFailed
+        exp_alerts: []
+
+  # Hourly runs capped three times in a row ticket; one capped run (the
+  # catch-up after an outage) never does.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_sweep_pages_total{job="loyalty-service",instance="loyalty-service:8086",sweep="pending_heal",outcome="capped"}'
+        values: '0x60 1x60 2x60 3x60'
+      - series: 'loyalty_sweep_pages_total{job="loyalty-service",instance="loyalty-service:8086",sweep="voucher_expiry",outcome="capped"}'
+        values: '0x60 1x200'
+    alert_rule_test:
+      - eval_time: 150m
+        alertname: LoyaltySweepBacklog
+        exp_alerts: []
+      - eval_time: 185m
+        alertname: LoyaltySweepBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              sweep: pending_heal
+            exp_annotations:
+              summary: "The loyalty pending_heal sweep keeps stopping at its page cap"
+              description: "Run after run, the pending_heal sweep has stopped at its page cap with rows left. The backlog is not draining: vouchers past their date are not marked EXPIRED, or pending users are neither healed nor aged out, until it does."
+              runbook: "prometheus/slo.md#loyaltysweepbacklog"
+
+  # Orders past the unpaid-order cap for 15 minutes ticket; one refusal does not.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_voucher_order_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="payer",caller="pos_key",outcome="would_refuse"}'
+        values: '0+1x40'
+      - series: 'loyalty_voucher_order_limit_total{job="loyalty-service",instance="loyalty-service:8086",check="caller",caller="staff",outcome="refused"}'
+        values: '0x5 1x35'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyVoucherOrderLimitCrossed
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoyaltyVoucherOrderLimitCrossed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              check: payer
+              caller: pos_key
+              outcome: would_refuse
+            exp_annotations:
+              summary: "A pos_key caller keeps passing the unpaid voucher order cap (payer, would_refuse)"
+              description: "For 15 minutes, voucher purchase orders have kept being created past the cap on unpaid orders per creating account (check=caller) or per payer phone (check=payer). would_refuse: watch mode (POS keys), nothing refused. refused: the caller got 429 VOUCHER_ORDER_LIMIT_REACHED."
+              runbook: "prometheus/slo.md#loyaltyvoucherorderlimitcrossed"
+
+  # Refusals past the evidence budget for 15 minutes ticket; recorded ones never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_voucher_refusal_evidence_total{job="loyalty-service",instance="loyalty-service:8086",reason="already_redeemed",outcome="not_recorded"}'
+        values: '0+2x40'
+      - series: 'loyalty_voucher_refusal_evidence_total{job="loyalty-service",instance="loyalty-service:8086",reason="expired",outcome="recorded"}'
+        values: '0+5x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyVoucherRefusalFlood
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoyaltyVoucherRefusalFlood
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              reason: already_redeemed
+            exp_annotations:
+              summary: "Someone keeps redeeming already_redeemed vouchers past the evidence budget"
+              description: "For 15 minutes, callers have kept redeeming vouchers that are expired, revoked or already redeemed past their hourly evidence budget, so further refusals write no redemption or fraud row. One spent code replayed over and over is a script, not a till."
+              runbook: "prometheus/slo.md#loyaltyvoucherrefusalflood"
+
+  # A partner using a closed shop for half an hour tickets; one would-refuse,
+  # and refusals of people (not partners), never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_kill_switch_total{job="loyalty-service",instance="loyalty-service:8086",gate="shop_inactive",outcome="would_refuse"}'
+        values: '0+1x60'
+      - series: 'loyalty_kill_switch_total{job="loyalty-service",instance="loyalty-service:8086",gate="merchant_inactive",outcome="would_refuse"}'
+        values: '0x5 1x55'
+      - series: 'loyalty_kill_switch_total{job="loyalty-service",instance="loyalty-service:8086",gate="tenant_suspended",outcome="refused"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoyaltyKillSwitchWouldRefuse
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LoyaltyKillSwitchWouldRefuse
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              gate: shop_inactive
+            exp_annotations:
+              summary: "A partner keeps using a closed loyalty place (shop_inactive)"
+              description: "For 30 minutes a partner caller (a POS key's till, the partner voucher API or the bank's support portal) has kept moving value in a suspended tenant, at an inactive merchant or at an inactive shop. Partner mode is watch: it was let through. Decide before enforcing: reopen the place, or tell the partner."
+              runbook: "prometheus/slo.md#loyaltykillswitchwouldrefuse"
+
+  # A switch OFF for a day tickets; one pulled for a few hours does not.
+  - interval: 5m
+    input_series:
+      - series: 'loyalty_kill_switch_off{job="loyalty-service",instance="loyalty-service:8086",switch="transfers"}'
+        values: '0x11 1x360'
+      - series: 'loyalty_kill_switch_off{job="loyalty-service",instance="loyalty-service:8086",switch="adjustments"}'
+        values: '1x36 0x336'
+      - series: 'loyalty_kill_switch_off{job="loyalty-service",instance="loyalty-service:8086",switch="exports"}'
+        values: '0x372'
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: LoyaltyRuntimeSwitchOff
+        exp_alerts: []
+      - eval_time: 26h
+        alertname: LoyaltyRuntimeSwitchOff
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              switch: transfers
+            exp_annotations:
+              summary: "The loyalty transfers switch has been OFF for a day"
+              description: "The runtime off-switch transfers has been OFF for 24 hours and refuses everyone (customer messages are skipped). If the abuse it was pulled for is over, turn it back on; if not, say why in the switch's history."
+              runbook: "prometheus/slo.md#loyaltyruntimeswitchoff"
+
+  # A staging-only feature on production for an hour tickets.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_production_test_feature{job="loyalty-service",instance="loyalty-service:8086",feature="public_test"}'
+        values: '1x90'
+      - series: 'loyalty_production_test_feature{job="loyalty-service",instance="loyalty-service:8086",feature="simulated_funding"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoyaltyStagingFeatureOnProduction
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LoyaltyStagingFeatureOnProduction
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              feature: public_test
+            exp_annotations:
+              summary: "Production loyalty runs the staging-only public_test by opt-in"
+              description: "loyalty-service on a LOYALTY_PRODUCTION=true cell has run the staging-only feature public_test for an hour, allowed by its *_PRODUCTION_ALLOWED opt-in. Each of these moves value or opens accounts without proof: clear the opt-in as soon as it is no longer needed."
+              runbook: "prometheus/slo.md#loyaltystagingfeatureonproduction"
+
+  # An operator past the revoke cap tickets for an hour.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_voucher_action_limit_total{job="loyalty-service",instance="loyalty-service:8086",action="revoke",caller="staff",outcome="refused"}'
+        values: '0x5 1x30'
+      - series: 'loyalty_voucher_action_limit_total{job="loyalty-service",instance="loyalty-service:8086",action="transfer",caller="pos_key",outcome="would_refuse"}'
+        values: '0x35'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyaltyVoucherActionLimitCrossed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoyaltyVoucherActionLimitCrossed
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              action: revoke
+              caller: staff
+              outcome: refused
+            exp_annotations:
+              summary: "A staff operator passed the voucher revoke cap (refused)"
+              description: "In the last hour an operator revoked or transferred more customer vouchers than the per-operator cap. would_refuse: watch mode, nothing refused. refused: the operator got 429 REVOKE_LIMIT_EXCEEDED or TRANSFER_LIMIT_EXCEEDED."
+              runbook: "prometheus/slo.md#loyaltyvoucheractionlimitcrossed"
+
+  # Revokes without their cap check for 15 minutes ticket; one does not.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_voucher_action_limit_unavailable_total{job="loyalty-service",instance="loyalty-service:8086",action="revoke"}'
+        values: '0+1x40'
+      - series: 'loyalty_voucher_action_limit_unavailable_total{job="loyalty-service",instance="loyalty-service:8086",action="transfer"}'
+        values: '0x5 1x35'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyVoucherActionLimitUnavailable
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoyaltyVoucherActionLimitUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              action: revoke
+            exp_annotations:
+              summary: "Staff voucher revokes run without their cap"
+              description: "For 15 minutes, staff voucher revokes have kept going ahead with no cap check because Redis could not answer (fail open). Nothing bounds how many vouchers one operator moves until Redis is back."
+              runbook: "prometheus/slo.md#loyaltyvoucheractionlimitunavailable"
+
+  # More than 5 paid vouchers revoked in an hour tickets; 3 do not.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_voucher_paid_revoked_total{job="loyalty-service",instance="loyalty-service:8086",caller="staff"}'
+        values: '0x5 1+1x40'
+      - series: 'loyalty_voucher_paid_revoked_total{job="loyalty-service",instance="loyalty-service:8086",caller="pos_key"}'
+        values: '0x5 3x40'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyaltyPaidVouchersRevoked
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoyaltyPaidVouchersRevoked
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              caller: staff
+            exp_annotations:
+              summary: "More than 5 paid vouchers were revoked in an hour (staff)"
+              description: "More than 5 vouchers that a customer paid for were revoked while they still held value in the last hour, by staff operators. Each holder was told. Revoking a paid voucher is not refused (the owner's open decision), so this is the only check on it."
+              runbook: "prometheus/slo.md#loyaltypaidvouchersrevoked"
+
+  # More than 200 of one 403 or 429 code in 10 minutes tickets; fewer, or
+  # other statuses, never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_http_refused_total{job="loyalty-service",instance="loyalty-service:8086",status="429",code="LOOKUP_LIMIT_EXCEEDED"}'
+        values: '0+30x20'
+      - series: 'loyalty_http_refused_total{job="loyalty-service",instance="loyalty-service:8086",status="403",code="403 FORBIDDEN"}'
+        values: '0+10x20'
+      - series: 'loyalty_http_refused_total{job="loyalty-service",instance="loyalty-service:8086",status="400",code="SHOP_INACTIVE"}'
+        values: '0+50x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoyaltyRefusalsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              status: "429"
+              code: LOOKUP_LIMIT_EXCEEDED
+            exp_annotations:
+              summary: "Loyalty refused more than 200 requests in 10 minutes with 429 LOOKUP_LIMIT_EXCEEDED"
+              description: "loyalty-service answered more than 200 requests in 10 minutes with the same refusal. A 403 run is something walking ids or endpoints it may not use; a 429 run is a caller stuck on a limit. The access log names the caller on every refused line."
+              runbook: "prometheus/slo.md#loyaltyrefusalshigh"
+
+  # A merchant past a quarter of its daily budget in one hour pages, naming
+  # it; a shop under its threshold and the 24-hour window never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_issuance_top_points{job="loyalty-service",instance="loyalty-service:8086",scope="merchant",window="1h",rank="1"}'
+        values: '6000000x30'
+      - series: 'loyalty_issuance_top_subject{job="loyalty-service",instance="loyalty-service:8086",scope="merchant",window="1h",rank="1",id="m-1"}'
+        values: '1x30'
+      - series: 'loyalty_issuance_top_points{job="loyalty-service",instance="loyalty-service:8086",scope="shop",window="1h",rank="1"}'
+        values: '400000x30'
+      - series: 'loyalty_issuance_top_subject{job="loyalty-service",instance="loyalty-service:8086",scope="shop",window="1h",rank="1",id="s-9"}'
+        values: '1x30'
+      - series: 'loyalty_issuance_top_points{job="loyalty-service",instance="loyalty-service:8086",scope="merchant",window="24h",rank="1"}'
+        values: '19000000x30'
+      - series: 'loyalty_issuance_top_subject{job="loyalty-service",instance="loyalty-service:8086",scope="merchant",window="24h",rank="1",id="m-1"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyaltyTopIssuerHigh
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoyaltyTopIssuerHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: loyalty-service
+              instance: loyalty-service:8086
+              scope: merchant
+              window: 1h
+              rank: "1"
+              id: m-1
+            exp_annotations:
+              summary: "One merchant issued 6M points in the last hour"
+              description: "The merchant m-1 issued more than a quarter of a day's issuance budget in one hour. The budgets run in watch mode, so nothing has stopped it: a bot or a leaked till key minting points."
+              runbook: "prometheus/slo.md#loyaltytopissuerhigh"
+
+  # A shop past its threshold pages; rank 2 is never read.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_issuance_top_points{job="loyalty-service",instance="loyalty-service:8086",scope="shop",window="1h",rank="1"}'
+        values: '600000x30'
+      - series: 'loyalty_issuance_top_subject{job="loyalty-service",instance="loyalty-service:8086",scope="shop",window="1h",rank="1",id="s-9"}'
+        values: '1x30'
+      - series: 'loyalty_issuance_top_points{job="loyalty-service",instance="loyalty-service:8086",scope="shop",window="1h",rank="2"}'
+        values: '550000x30'
+      - series: 'loyalty_issuance_top_subject{job="loyalty-service",instance="loyalty-service:8086",scope="shop",window="1h",rank="2",id="s-4"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltyTopIssuerHigh
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: loyalty-service
+              instance: loyalty-service:8086
+              scope: shop
+              window: 1h
+              rank: "1"
+              id: s-9
+            exp_annotations:
+              summary: "One shop issued 600k points in the last hour"
+              description: "The shop s-9 issued more than a quarter of a day's issuance budget in one hour. The budgets run in watch mode, so nothing has stopped it: a bot or a leaked till key minting points."
+              runbook: "prometheus/slo.md#loyaltytopissuerhigh"
+
+  # Top issuers frozen for 15 minutes ticket; refreshing every minute, or
+  # never refreshed (the job switched off), never does.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_issuance_top_refreshed{job="loyalty-service",instance="loyalty-service:8086"}'
+        values: '0x4 300x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoyaltyTopIssuersStale
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LoyaltyTopIssuersStale
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Loyalty's top-issuer series have not refreshed for 15 minutes"
+              description: "IssuanceTopJob refreshes the top issuers every 5 minutes and has not done so for more than 15: the series are frozen, and LoyaltyTopIssuerHigh cannot see a merchant or shop that starts minting now."
+              runbook: "prometheus/slo.md#loyaltytopissuersstale"
+
+  # A healthy refresh keeps the age under a minute.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_issuance_top_refreshed{job="loyalty-service",instance="loyalty-service:8086"}'
+        values: '0+60x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: LoyaltyTopIssuersStale
+        exp_alerts: []
+
+  # One staff identity locked tickets for 30 minutes; phone locks never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_voucher_guard_locked_total{job="loyalty-service",instance="loyalty-service:8086",kind="staff"}'
+        values: '0x5 1x40'
+      - series: 'loyalty_voucher_guard_locked_total{job="loyalty-service",instance="loyalty-service:8086",kind="phone"}'
+        values: '0+1x45'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoyaltyStaffVoucherGuessLock
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LoyaltyStaffVoucherGuessLock
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "A till or staff account was locked out of voucher redeems"
+              description: "In the last 30 minutes a staff identity (a till key or a cashier or admin account) entered enough unknown voucher codes to be locked out of redeeming. A till being used to guess codes, or a cashier fighting a bad code."
+              runbook: "prometheus/slo.md#loyaltystaffvoucherguesslock"
+      - eval_time: 40m
+        alertname: LoyaltyStaffVoucherGuessLock
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoyaltyVoucherGuessLockWave
+        exp_alerts: []
+
+  # More than 20 lockouts in 15 minutes pages.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_voucher_guard_locked_total{job="loyalty-service",instance="loyalty-service:8086",kind="phone"}'
+        values: '0+2x30'
+      - series: 'loyalty_voucher_guard_locked_total{job="loyalty-service",instance="loyalty-service:8086",kind="user"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoyaltyVoucherGuessLockWave
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "More than 20 voucher-guess lockouts in 15 minutes"
+              description: "More than 20 callers were locked out of voucher redeems for unknown codes in 15 minutes. One guesser is one lock; this many is a campaign across many phones or accounts guessing voucher codes."
+              runbook: "prometheus/slo.md#loyaltyvoucherguesslockwave"
+
+  # Three reused loyalty refresh tokens in 10 minutes page; one (an app
+  # double-submit) and ordinary expiries never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_session_rejected_total{job="loyalty-service",instance="loyalty-service:8086",reason="reuse_detected"}'
+        values: '0x5 1 2 3x20'
+      - series: 'loyalty_session_rejected_total{job="loyalty-service",instance="loyalty-service:8086",reason="expired"}'
+        values: '0+10x25'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoyaltySessionReuse
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LoyaltySessionReuse
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "Loyalty refresh-token replay detected"
+              description: "More than 2 loyalty refresh tokens already spent were presented again in 10 minutes: a stolen or leaked loyalty session is being replayed. Each chain was revoked."
+              runbook: "prometheus/slo.md#loyaltysessionreuse"
+
+  # One reuse alone never texts.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_session_rejected_total{job="loyalty-service",instance="loyalty-service:8086",reason="reuse_detected"}'
+        values: '0x5 1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoyaltySessionReuse
+        exp_alerts: []
+
+  # Attempts refused while locked out, more than 5 in 15 minutes, ticket;
+  # three do not, and other outcomes never do.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_presence_code_total{job="loyalty-service",instance="loyalty-service:8086",outcome="locked"}'
+        values: '0x5 1+1x20'
+      - series: 'loyalty_presence_code_total{job="loyalty-service",instance="loyalty-service:8086",outcome="refused"}'
+        values: '0+5x25'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoyaltyPresenceCodeLocked
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Tills keep trying customer presence codes while locked out"
+              description: "More than 5 presence-code attempts in 15 minutes were refused because the till, or every till at its outlet, was locked out after wrong codes. A till guessing customers' presence codes, or a till stuck retrying one."
+              runbook: "prometheus/slo.md#loyaltypresencecodelocked"
+
+  # Three locked attempts do not ticket.
+  - interval: 1m
+    input_series:
+      - series: 'loyalty_presence_code_total{job="loyalty-service",instance="loyalty-service:8086",outcome="locked"}'
+        values: '0x5 1 2 3x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoyaltyPresenceCodeLocked
+        exp_alerts: []

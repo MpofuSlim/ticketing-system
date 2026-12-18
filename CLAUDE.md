@@ -1344,9 +1344,44 @@ what enforcing a check would refuse.
     `LoyaltyLookupBudgetUnavailable` (`loyalty_lookup_budget_unavailable_total`
     or the `unchecked` QR misses, for 10 minutes). Whether the dropped-code
     alert should text is the owner's call; it pages until then.
+  - **InnRewards batches 4 and 6 (2026-12-18)** (names, labels and meter types
+    read from loyalty-service: `GlobalExceptionHandler`, `ExportGate`,
+    `LoyaltyMetrics`, `VoucherOrderLimits`, `RefusalEvidenceBudget`,
+    `KillSwitches`, `ProductionInterlocks`, `VoucherActionLimits`,
+    `RefusalMetrics`, `IssuanceTopJob`). Tickets: `LoyaltyLockWaitsRefused`
+    (more than 5 `loyalty_db_lock_refused_total` in 5 minutes),
+    `LoyaltyExportFailed` (an export cut short, 30 minutes),
+    `LoyaltySweepPageFailed` (a failed sweep page, 1 hour),
+    `LoyaltySweepBacklog` (a sweep capped in three hourly runs in a row; one
+    capped catch-up run never fires), `LoyaltyVoucherOrderLimitCrossed` and
+    `LoyaltyVoucherRefusalFlood` (15 minutes), `LoyaltyKillSwitchWouldRefuse`
+    (a partner using a closed tenant, merchant or shop for 30 minutes),
+    `LoyaltyRuntimeSwitchOff` (`loyalty_kill_switch_off` for 24 hours),
+    `LoyaltyStagingFeatureOnProduction` (`loyalty_production_test_feature` for
+    an hour), `LoyaltyVoucherActionLimitCrossed`,
+    `LoyaltyVoucherActionLimitUnavailable`, `LoyaltyPaidVouchersRevoked` (more
+    than 5 an hour), `LoyaltyRefusalsHigh` (more than 200 of one 403/429 code in
+    10 minutes), `LoyaltyTopIssuersStale` (no refresh for 15 minutes; never
+    refreshed, i.e. the job off, stays quiet), `LoyaltyStaffVoucherGuessLock`,
+    `LoyaltyPresenceCodeLocked`. **Pages:** `LoyaltyTopIssuerHigh` (rank 1 of
+    the last hour above a quarter of the default DAILY budget: 5,000,000
+    points for a merchant, 500,000 for a shop; the id joined in with
+    `* on(scope, window, rank) group_left(id)`; a host that raises its budgets
+    raises these too), `LoyaltyVoucherGuessLockWave` (more than 20 guess
+    lockouts in 15 minutes) and `LoyaltySessionReuse` (more than 2
+    `reuse_detected` in 10 minutes, the twin of user-service's
+    `RefreshTokenReuse`). **No alert on the voucher order purge**:
+    its counter is `loyalty_retention_purged_rows_total` (Micrometer adds the
+    `rows` unit) and only moves when there is something to delete, so a flat
+    line cannot tell a stopped job from a quiet cell; it needs a last-run gauge
+    in loyalty-service first (`slo.md` says how to check by hand).
 - **Every series is registered at 0** in its service, so `increase()` sees the
-  first event. The annotations carry no `$value`, so the promtool tests compare
-  them exactly.
+  first event (one exception: `loyalty_http_refused_total` registers only
+  `403 FORBIDDEN` at 0, which its threshold of 200 does not need). The
+  annotations carry no `$value`, so the promtool tests compare them exactly;
+  `LoyaltyTopIssuerHigh`'s summary carries the points (`humanize`), pinned the
+  same way. An all-zero case pins that none of the batch 4 and 6 alerts fires
+  on series at 0.
 - **Whether a wave of automatic holds should text** (a page) is the owner's
   call; it is a ticket until then.
 - **Runbooks:** `prometheus/slo.md#abuse-controls` and one entry per alert,

@@ -1296,3 +1296,227 @@ groups:
           summary: "Loyalty's lookup and QR-miss budgets cannot be checked"
           description: "For 10 minutes loyalty-service could not ask Redis for the per-caller lookup budgets or the QR-miss evidence budget, and let every lookup through and recorded every miss (fail open)."
           runbook: "prometheus/slo.md#loyaltylookupbudgetunavailable"
+
+      # Bot-abuse batches 4 and 6 (InnRewards, 2026-12-17/18): outage bounds
+      # (#314), the kill switches that act, and the caller-named access log with
+      # the staff voucher caps and the top-issuer series. Names, labels and
+      # types are the ones loyalty-service registers (GlobalExceptionHandler,
+      # ExportGate, LoyaltyMetrics, VoucherOrderLimits, RefusalEvidenceBudget,
+      # KillSwitches, ProductionInterlocks, VoucherActionLimits, RefusalMetrics,
+      # IssuanceTopJob); every counter below is registered at 0 there, except
+      # loyalty_http_refused_total, whose codes other than "403 FORBIDDEN"
+      # appear on their first refusal (its threshold is far above one).
+
+      - alert: LoyaltyLockWaitsRefused
+        expr: sum(increase(loyalty_db_lock_refused_total[5m])) > 5
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Loyalty keeps answering 503 TRY_AGAIN on refused lock waits"
+          description: "More than 5 requests in 5 minutes were answered 503 TRY_AGAIN because a database lock wait was refused (lock_timeout, deadlock or serialization failure). Nothing was written; callers were told to retry. A burst on one wallet is contention; a steady stream is a slow query holding locks or a bot hammering one row."
+          runbook: "prometheus/slo.md#loyaltylockwaitsrefused"
+
+      - alert: LoyaltyExportFailed
+        expr: sum by (export) (increase(loyalty_export_total{outcome="failed"}[30m])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A loyalty {{ $labels.export }} CSV export failed part way"
+          description: "A CSV export failed after its first row in the last 30 minutes: the file the client downloaded is cut short and looks complete. Tell whoever ran it to export again."
+          runbook: "prometheus/slo.md#loyaltyexportfailed"
+
+      - alert: LoyaltySweepPageFailed
+        expr: sum by (sweep) (increase(loyalty_sweep_pages_total{outcome="failed"}[1h])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A page of the loyalty {{ $labels.sweep }} sweep failed"
+          description: "A page of the paged {{ $labels.sweep }} sweep rolled back in the last hour. Its rows are tried again on the next run; a page that fails every run never moves."
+          runbook: "prometheus/slo.md#loyaltysweeppagefailed"
+
+      # A run that stops at its page cap is normal once (after an outage, the
+      # rest goes on the next run). Capped runs that keep coming mean the
+      # backlog is not shrinking. The sweeps run hourly, so 90 minutes always
+      # holds the last run; two hours of it is three runs in a row.
+      - alert: LoyaltySweepBacklog
+        expr: sum by (sweep) (increase(loyalty_sweep_pages_total{outcome="capped"}[90m])) > 0
+        for: 2h
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The loyalty {{ $labels.sweep }} sweep keeps stopping at its page cap"
+          description: "Run after run, the {{ $labels.sweep }} sweep has stopped at its page cap with rows left. The backlog is not draining: vouchers past their date are not marked EXPIRED, or pending users are neither healed nor aged out, until it does."
+          runbook: "prometheus/slo.md#loyaltysweepbacklog"
+
+      - alert: LoyaltyVoucherOrderLimitCrossed
+        expr: sum by (check, caller, outcome) (rate(loyalty_voucher_order_limit_total[5m])) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A {{ $labels.caller }} caller keeps passing the unpaid voucher order cap ({{ $labels.check }}, {{ $labels.outcome }})"
+          description: "For 15 minutes, voucher purchase orders have kept being created past the cap on unpaid orders per creating account (check=caller) or per payer phone (check=payer). would_refuse: watch mode (POS keys), nothing refused. refused: the caller got 429 VOUCHER_ORDER_LIMIT_REACHED."
+          runbook: "prometheus/slo.md#loyaltyvoucherorderlimitcrossed"
+
+      - alert: LoyaltyVoucherRefusalFlood
+        expr: sum by (reason) (rate(loyalty_voucher_refusal_evidence_total{outcome="not_recorded"}[5m])) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Someone keeps redeeming {{ $labels.reason }} vouchers past the evidence budget"
+          description: "For 15 minutes, callers have kept redeeming vouchers that are expired, revoked or already redeemed past their hourly evidence budget, so further refusals write no redemption or fraud row. One spent code replayed over and over is a script, not a till."
+          runbook: "prometheus/slo.md#loyaltyvoucherrefusalflood"
+
+      - alert: LoyaltyKillSwitchWouldRefuse
+        expr: sum by (gate) (rate(loyalty_kill_switch_total{outcome="would_refuse"}[15m])) > 0
+        for: 30m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A partner keeps using a closed loyalty place ({{ $labels.gate }})"
+          description: "For 30 minutes a partner caller (a POS key's till, the partner voucher API or the bank's support portal) has kept moving value in a suspended tenant, at an inactive merchant or at an inactive shop. Partner mode is watch: it was let through. Decide before enforcing: reopen the place, or tell the partner."
+          runbook: "prometheus/slo.md#loyaltykillswitchwouldrefuse"
+
+      - alert: LoyaltyRuntimeSwitchOff
+        expr: max by (switch) (loyalty_kill_switch_off) > 0
+        for: 24h
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The loyalty {{ $labels.switch }} switch has been OFF for a day"
+          description: "The runtime off-switch {{ $labels.switch }} has been OFF for 24 hours and refuses everyone (customer messages are skipped). If the abuse it was pulled for is over, turn it back on; if not, say why in the switch's history."
+          runbook: "prometheus/slo.md#loyaltyruntimeswitchoff"
+
+      - alert: LoyaltyStagingFeatureOnProduction
+        expr: max by (feature) (loyalty_production_test_feature) > 0
+        for: 1h
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Production loyalty runs the staging-only {{ $labels.feature }} by opt-in"
+          description: "loyalty-service on a LOYALTY_PRODUCTION=true cell has run the staging-only feature {{ $labels.feature }} for an hour, allowed by its *_PRODUCTION_ALLOWED opt-in. Each of these moves value or opens accounts without proof: clear the opt-in as soon as it is no longer needed."
+          runbook: "prometheus/slo.md#loyaltystagingfeatureonproduction"
+
+      - alert: LoyaltyVoucherActionLimitCrossed
+        expr: sum by (action, caller, outcome) (increase(loyalty_voucher_action_limit_total[1h])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A {{ $labels.caller }} operator passed the voucher {{ $labels.action }} cap ({{ $labels.outcome }})"
+          description: "In the last hour an operator revoked or transferred more customer vouchers than the per-operator cap. would_refuse: watch mode, nothing refused. refused: the operator got 429 REVOKE_LIMIT_EXCEEDED or TRANSFER_LIMIT_EXCEEDED."
+          runbook: "prometheus/slo.md#loyaltyvoucheractionlimitcrossed"
+
+      - alert: LoyaltyVoucherActionLimitUnavailable
+        expr: sum by (action) (increase(loyalty_voucher_action_limit_unavailable_total[5m])) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Staff voucher {{ $labels.action }}s run without their cap"
+          description: "For 15 minutes, staff voucher {{ $labels.action }}s have kept going ahead with no cap check because Redis could not answer (fail open). Nothing bounds how many vouchers one operator moves until Redis is back."
+          runbook: "prometheus/slo.md#loyaltyvoucheractionlimitunavailable"
+
+      - alert: LoyaltyPaidVouchersRevoked
+        expr: sum by (caller) (increase(loyalty_voucher_paid_revoked_total[1h])) > 5
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "More than 5 paid vouchers were revoked in an hour ({{ $labels.caller }})"
+          description: "More than 5 vouchers that a customer paid for were revoked while they still held value in the last hour, by {{ $labels.caller }} operators. Each holder was told. Revoking a paid voucher is not refused (the owner's open decision), so this is the only check on it."
+          runbook: "prometheus/slo.md#loyaltypaidvouchersrevoked"
+
+      - alert: LoyaltyRefusalsHigh
+        expr: sum by (status, code) (increase(loyalty_http_refused_total{status=~"403|429"}[10m])) > 200
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Loyalty refused more than 200 requests in 10 minutes with {{ $labels.status }} {{ $labels.code }}"
+          description: "loyalty-service answered more than 200 requests in 10 minutes with the same refusal. A 403 run is something walking ids or endpoints it may not use; a 429 run is a caller stuck on a limit. The access log names the caller on every refused line."
+          runbook: "prometheus/slo.md#loyaltyrefusalshigh"
+
+      # Rank 1 of the last hour, against the 24-hour issuance budgets
+      # (loyalty.issuance.merchant-budget 20,000,000 and shop-budget 2,000,000
+      # points by default): a quarter of a day's budget in one hour. The budgets
+      # ship in watch mode, so nothing else stops it. The id is joined in from
+      # the subject series (value 1).
+      - alert: LoyaltyTopIssuerHigh
+        expr: |
+          (
+              loyalty_issuance_top_points{scope="merchant",window="1h",rank="1"} > 5000000
+            or
+              loyalty_issuance_top_points{scope="shop",window="1h",rank="1"} > 500000
+          )
+          * on (scope, window, rank) group_left (id)
+            loyalty_issuance_top_subject{window="1h",rank="1"}
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "One {{ $labels.scope }} issued {{ $value | humanize }} points in the last hour"
+          description: "The {{ $labels.scope }} {{ $labels.id }} issued more than a quarter of a day's issuance budget in one hour. The budgets run in watch mode, so nothing has stopped it: a bot or a leaked till key minting points."
+          runbook: "prometheus/slo.md#loyaltytopissuerhigh"
+
+      # The top-issuer page reads these series; a refresh that stops leaves them
+      # frozen. Never refreshed (0: the job is off, LOYALTY_ISSUANCE_TOP_ENABLED=false,
+      # or the pod has just started) stays quiet.
+      - alert: LoyaltyTopIssuersStale
+        expr: |
+          (time() - max(loyalty_issuance_top_refreshed) > 900)
+            and
+          (max(loyalty_issuance_top_refreshed) > 0)
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Loyalty's top-issuer series have not refreshed for 15 minutes"
+          description: "IssuanceTopJob refreshes the top issuers every 5 minutes and has not done so for more than 15: the series are frozen, and LoyaltyTopIssuerHigh cannot see a merchant or shop that starts minting now."
+          runbook: "prometheus/slo.md#loyaltytopissuersstale"
+
+      - alert: LoyaltyStaffVoucherGuessLock
+        expr: sum(increase(loyalty_voucher_guard_locked_total{kind="staff"}[30m])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A till or staff account was locked out of voucher redeems"
+          description: "In the last 30 minutes a staff identity (a till key or a cashier or admin account) entered enough unknown voucher codes to be locked out of redeeming. A till being used to guess codes, or a cashier fighting a bad code."
+          runbook: "prometheus/slo.md#loyaltystaffvoucherguesslock"
+
+      - alert: LoyaltyVoucherGuessLockWave
+        expr: sum(increase(loyalty_voucher_guard_locked_total[15m])) > 20
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than 20 voucher-guess lockouts in 15 minutes"
+          description: "More than 20 callers were locked out of voucher redeems for unknown codes in 15 minutes. One guesser is one lock; this many is a campaign across many phones or accounts guessing voucher codes."
+          runbook: "prometheus/slo.md#loyaltyvoucherguesslockwave"
+
+      # The twin of user-service's RefreshTokenReuse (security group): the same
+      # threshold, so one app double-submit never texts.
+      - alert: LoyaltySessionReuse
+        expr: sum(increase(loyalty_session_rejected_total{reason="reuse_detected"}[10m])) > 2
+        for: 0m
+        labels:
+          severity: page
+        annotations:
+          summary: "Loyalty refresh-token replay detected"
+          description: "More than 2 loyalty refresh tokens already spent were presented again in 10 minutes: a stolen or leaked loyalty session is being replayed. Each chain was revoked."
+          runbook: "prometheus/slo.md#loyaltysessionreuse"
+
+      - alert: LoyaltyPresenceCodeLocked
+        expr: sum(increase(loyalty_presence_code_total{outcome="locked"}[15m])) > 5
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tills keep trying customer presence codes while locked out"
+          description: "More than 5 presence-code attempts in 15 minutes were refused because the till, or every till at its outlet, was locked out after wrong codes. A till guessing customers' presence codes, or a till stuck retrying one."
+          runbook: "prometheus/slo.md#loyaltypresencecodelocked"

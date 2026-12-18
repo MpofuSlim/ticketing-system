@@ -1309,3 +1309,304 @@ Both fail open: every lookup went ahead and every miss was recorded.
 **Action:** check Redis first (`RedisDown`, `RedisRefusingWrites`,
 `RedisMemoryHigh`). The budget keys carry their own TTL; nothing to clean up.
 While it lasts, nothing bounds how many numbers one key can test.
+
+### Batches 4 and 6 of the bot-abuse review (loyalty-service)
+
+The alerts below read the counters and gauges loyalty-service added in
+InnRewards #314 (outage bounds), the kill switches that act, and the
+caller-named access log with the staff voucher caps and the top issuers. The
+access log now names the caller on every line (`<< METHOD path status=…
+caller=… caller_id=… shop=… merchant=… ip=… code=…`), so for any refusal below, grep loyalty-service's log for
+the code or the path first:
+`kubectl -n ticketing logs deploy/loyalty-service --since=1h | grep '<CODE or path>'`.
+
+**No alert on the voucher order purge.** `loyalty_retention_purged_rows_total{table="voucher_purchase_orders"}`
+(note the `_rows` unit Micrometer adds) only moves when the nightly
+`VoucherOrderPurgeJob` deletes something, and a quiet cell has nothing to
+delete, so a flat line cannot tell "stopped" from "nothing abandoned". The job
+writes no last-run time to alert on. A failed run is an ERROR line
+(`Voucher order purge failed`), and a run that hit its batch cap a WARN.
+Check it by hand (the job's own filter, with a week of margin on the 30 days'
+retention; it should stay near 0):
+`SELECT count(*) FROM voucher_purchase_orders o WHERE o.expires_at < now() - interval '37 days' AND o.status IN ('PENDING_PAYMENT','EXPIRED','CANCELLED') AND o.paid_at IS NULL AND o.voucher_id IS NULL AND o.partner_id IS NULL AND o.payment_ref IS NULL AND o.pay_at_redeem = FALSE AND o.reserved_code IS NULL;`. A last-run gauge in
+loyalty-service, like `loyalty_partner_reconciliation_last_run_seconds`, would
+make a `…Stale` alert possible.
+
+### `LoyaltyLockWaitsRefused`
+
+**Trigger:** more than 5 requests in 5 minutes answered `503 TRY_AGAIN`
+because a database lock wait was refused (`loyalty_db_lock_refused_total{cause}`:
+`lock_timeout` after `DB_LOCK_TIMEOUT` (5s), `deadlock`, `serialization`,
+`other`). Nothing was written; the caller was told to retry after 2 seconds.
+
+**Action:** loyalty-service WARNs each one (`A lock wait was refused`), with the
+request's access line beside it. Many on one wallet or voucher is a burst of
+requests on one row (a bot, or a till retrying in a loop): find the caller in
+the access log. A steady spread across rows means something holds locks for
+long: `SELECT pid, now() - xact_start AS age, state, left(query, 80) FROM pg_stat_activity WHERE datname = 'loyalty_service' AND xact_start IS NOT NULL ORDER BY age DESC LIMIT 10;`.
+Deadlocks are a code bug: send the log lines to the InnRewards repo. Never raise
+`DB_LOCK_TIMEOUT` to make this quiet.
+
+### `LoyaltyExportFailed`
+
+**Trigger:** a CSV export (`export="transactions"` or `"vouchers"`) failed after
+its first row in the last 30 minutes (`loyalty_export_total{outcome="failed"}`).
+The client's file is cut short with no marker, so it looks complete.
+
+**Action:** loyalty-service logs the error with the request; the access line
+names who ran it. Tell them to export again, a shorter range if it timed out
+(`LOYALTY_EXPORT_STATEMENT_TIMEOUT`, 30s a page). Repeated failures on every
+export are the database: check `PostgresDown` and slow queries.
+
+### `LoyaltySweepPageFailed`
+
+**Trigger:** a page of one of the paged sweeps (`voucher_expiry`,
+`pending_heal`, `pending_age_out`; hourly) rolled back in the last hour
+(`loyalty_sweep_pages_total{outcome="failed"}`). Its rows are tried again on the
+next run.
+
+**Action:** grep loyalty-service for `sweep: a page of` (or `reading a page
+failed`): the exception says why. A voucher changed under the page (its
+version) clears itself on the next run. The same page failing every hour is a
+row the sweep cannot write: send the log to the InnRewards repo.
+
+### `LoyaltySweepBacklog`
+
+**Trigger:** the same sweep has stopped at its page cap
+(`LOYALTY_SWEEP_MAX_PAGES`, 200 pages) with rows left in three hourly runs in a
+row (`loyalty_sweep_pages_total{outcome="capped"}` in every 90 minutes for two
+hours). One capped run after an outage is normal: the rest goes on the next.
+
+**Action:** see how far behind it is:
+`SELECT count(*) FROM vouchers WHERE status IN ('ISSUED','VIEWED','PARTIALLY_USED') AND expires_at < now();`
+for `voucher_expiry`. A backlog that grows each hour means more rows fall due
+than a run can move: something created them in bulk (a voucher bulk issue, a
+wave of unregistered PENDING users from a bot). Find the source before raising
+`LOYALTY_SWEEP_MAX_PAGES`, which makes each run longer.
+
+### `LoyaltyVoucherOrderLimitCrossed`
+
+**Trigger:** for 15 minutes voucher purchase orders have kept being created past
+the cap on unpaid orders (`loyalty_voucher_order_limit_total{check,caller,outcome}`):
+`check="caller"` (`LOYALTY_VOUCHER_ORDER_MAX_OPEN_PER_CALLER`, 10, per creating
+account) or `check="payer"` (`…_PER_PAYER`, 10, per payer phone). `caller` is
+`pos_key` (watch by default: counted, allowed) or `staff` (enforced: 429
+`VOUCHER_ORDER_LIMIT_REACHED`).
+
+**Action:** loyalty-service WARNs once an hour per subject (`Voucher order
+limit`), with a hashed reference. Then:
+`SELECT issuer_user_id, payer_phone, count(*) FROM voucher_purchase_orders WHERE status = 'PENDING_PAYMENT' AND expires_at > now() GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 10;`.
+A till key making orders nobody pays is a broken integration or a script:
+revoke the key. Enforce on POS keys (`LOYALTY_VOUCHER_ORDER_POS_KEY_MODE=enforce`)
+only with a POS guide update.
+
+### `LoyaltyVoucherRefusalFlood`
+
+**Trigger:** for 15 minutes callers have kept redeeming vouchers that are
+expired, revoked or already redeemed past their hourly evidence budget
+(`LOYALTY_REFUSAL_EVIDENCE_PER_HOUR`, 20), so those refusals write no
+redemption or fraud row (`loyalty_voucher_refusal_evidence_total{reason,outcome="not_recorded"}`).
+The caller still got the same refusal.
+
+**Action:** the refusals within the budget are rows:
+`SELECT caller_phone, merchant_id, reason, count(*) FROM fraud_attempts WHERE created_at > now() - interval '1 hour' GROUP BY 1, 2, 3 ORDER BY 4 DESC LIMIT 10;`
+(loyalty_service), and the access log names the caller of each refused
+redeem. One spent code replayed in a loop is a script or a stuck till: revoke
+the key, hold the phone, or call the merchant.
+
+### `LoyaltyKillSwitchWouldRefuse`
+
+**Trigger:** for 30 minutes a partner caller has kept moving value somewhere
+closed (`loyalty_kill_switch_total{gate,outcome="would_refuse"}`):
+`tenant_suspended`, `merchant_inactive` or `shop_inactive`. A partner (a POS
+key's till, the partner voucher API, the bank's support portal) runs in
+`LOYALTY_KILL_SWITCH_PARTNER_MODE` (watch by default), so it was let through;
+people are refused.
+
+**Action:** loyalty-service WARNs once an hour per subject (`Kill switch`),
+naming the tenant, merchant or shop and the caller kind. Either the place was
+closed by mistake (or long ago, when closing it changed nothing): reopen it.
+Or it is closed on purpose and the partner must stop: tell them, and only then
+set `LOYALTY_KILL_SWITCH_PARTNER_MODE=enforce` on the host. The read-only
+check: `SELECT id, code, status FROM tenants WHERE status <> 'ACTIVE'; SELECT id, name FROM merchants WHERE status <> 'ACTIVE'; SELECT id, merchant_id, name FROM shops WHERE status <> 'ACTIVE';`.
+
+### `LoyaltyRuntimeSwitchOff`
+
+**Trigger:** one of the five runtime off-switches (`transfers`, `adjustments`,
+`exports`, `voucherIssue`, `customerMessages`) has been OFF for 24 hours
+(`loyalty_kill_switch_off{switch} = 1`). An OFF switch refuses everyone with
+`503 FEATURE_PAUSED` (customer messages are skipped instead).
+
+**Action:** read who pulled it and why:
+`GET /loyalty/admin/switches/history?name=<switch>` (SUPER_ADMIN), or
+`SELECT * FROM runtime_switch_changes WHERE switch_name = '<switch>' ORDER BY changed_at DESC LIMIT 5;`.
+If the abuse is over, turn it on: `PUT /loyalty/admin/switches/<switch>`
+`{"enabled": true, "reason": "…"}`. If it must stay off, the ticket repeats
+every 4 hours: say so to whoever receives it. A Prometheus restart within the
+day keeps the 24-hour count (its `for` state is restored).
+
+### `LoyaltyStagingFeatureOnProduction`
+
+**Trigger:** for an hour a `LOYALTY_PRODUCTION=true` cell has run a staging-only
+feature by its explicit opt-in (`loyalty_production_test_feature{feature} = 1`):
+`simulated_funding` (partner vouchers issued with no money moved),
+`public_test` (`/loyalty/public/**`, which reads and spends any phone's points)
+or `retired_registration_mode` (partner registration that mints sessions on a
+proof that does not hold). Staging never sets `LOYALTY_PRODUCTION`, so it never
+fires there.
+
+**Action:** find who set the opt-in (`LOYALTY_VOUCHER_PARTNER_SIMULATED_FUNDING_PRODUCTION_ALLOWED`,
+`LOYALTY_PUBLIC_TEST_PRODUCTION_ALLOWED`,
+`LOYALTY_PARTNER_REGISTRATION_RETIRED_MODE_PRODUCTION_ALLOWED`) and the
+feature itself in production's local cell file, and why. Unless the owner
+asked for it for a set time, clear BOTH the feature and its opt-in and restart
+loyalty-service. Clearing only the feature is enough; clearing only the opt-in
+stops the boot (the new pod refuses to start, the old one keeps serving).
+
+### `LoyaltyVoucherActionLimitCrossed`
+
+**Trigger:** in the last hour an operator passed the per-operator cap on staff
+voucher actions (`loyalty_voucher_action_limit_total{action,caller,outcome}`):
+`action="revoke"` (`LOYALTY_MAX_VOUCHER_REVOKES_PER_OPERATOR`, 50 a day) or
+`"transfer"`; `caller` is `pos_key`, `shop_staff` or `staff` (Foundry portal).
+`would_refuse`: watch mode, allowed. `refused`: `429 REVOKE_LIMIT_EXCEEDED` or
+`TRANSFER_LIMIT_EXCEEDED`.
+
+**Action:** loyalty-service WARNs once an hour per operator (`Voucher action
+limit`), with the merchant, shop and a hashed reference; the access log names
+the account. Ask the merchant whether the revokes or transfers were theirs. An
+account revoking or re-pointing many customers' vouchers it did not issue is a
+taken account: deactivate it, and support restores the vouchers.
+
+### `LoyaltyVoucherActionLimitUnavailable`
+
+**Trigger:** for 15 minutes staff voucher revokes or transfers have kept going
+ahead with no cap check, because Redis could not answer
+(`loyalty_voucher_action_limit_unavailable_total{action}`; the cap fails open).
+
+**Action:** check Redis first (`RedisDown`, `RedisRefusingWrites`). While it
+lasts, read who is revoking: `kubectl -n ticketing logs deploy/loyalty-service --since=30m | grep -E 'POST .*/vouchers/.*(revoke|transfer)'`.
+The keys carry their own TTL; nothing to clean up.
+
+### `LoyaltyPaidVouchersRevoked`
+
+**Trigger:** more than 5 vouchers that a customer paid for (through a paid
+voucher purchase order) were revoked while they still held value in the last
+hour, by one kind of operator (`loyalty_voucher_paid_revoked_total{caller}`:
+`pos_key`, `shop_staff`, `staff`, `super_admin`). Each holder was sent an SMS.
+Revoking a paid voucher is not refused: whether staff may do it is the owner's
+open decision.
+
+**Action:** loyalty-service logs each one (`Paid voucher revoked`, the voucher,
+merchant and caller kind). Ask the merchant why: a customer who paid and lost
+the voucher is owed a refund or a new voucher. Many from one account is a
+taken account or an insider: deactivate it.
+
+### `LoyaltyRefusalsHigh`
+
+**Trigger:** loyalty-service answered more than 200 requests in 10 minutes with
+the same 403 or 429 code (`loyalty_http_refused_total{status,code}`). `403
+FORBIDDEN` is a permission refusal (something calling endpoints its role may
+not use); a domain code (`CROSS_TENANT`, `MERCHANT_INACTIVE`…) or a 429 code
+(`LOOKUP_LIMIT_EXCEEDED`, `ISSUANCE_LIMIT_REACHED`…) names the check.
+
+**Action:** every refused access line carries `code=<CODE>` and the caller:
+`kubectl -n ticketing logs deploy/loyalty-service --since=15m | grep 'code=<CODE>' | grep -o 'caller=[^ ]* caller_id=[^ ]*' | sort | uniq -c | sort -rn | head`. One caller walking ids is a bot or a leaked
+key: revoke it. A real client stuck retrying a 429 needs to be told about
+`Retry-After`. The narrower limit alerts above usually fire too.
+
+### `LoyaltyTopIssuerHigh`
+
+**Trigger:** the merchant or shop that issued the most points in the last hour
+issued more than a quarter of a day's issuance budget in that hour
+(`loyalty_issuance_top_points{window="1h",rank="1"}`: above 5,000,000 points
+for a merchant, 500,000 for a shop, against the default 24-hour budgets of
+20,000,000 and 2,000,000, `LOYALTY_ISSUANCE_MERCHANT_BUDGET` /
+`LOYALTY_ISSUANCE_SHOP_BUDGET`). The alert names it (`id`, joined from
+`loyalty_issuance_top_subject`). The budgets run in watch mode, so nothing
+stops it. Texts you. A host that raises its budgets should raise these
+thresholds in the same change.
+
+**Action:**
+1. Who posted it:
+   `SELECT posted_by, type, count(*), sum(points_delta) FROM loyalty_transactions WHERE (merchant_id = '<id>' OR shop_id = '<id>') AND points_delta > 0 AND created_at > now() - interval '1 hour' GROUP BY 1, 2 ORDER BY 4 DESC LIMIT 10;`
+   (loyalty_service).
+2. A till key or cashier minting large earns, or to many new phones: revoke the
+   key (`pos-keys:manage`) or deactivate the account, then close the shop or
+   merchant if it keeps going. A rule or campaign with a huge multiplier: fix
+   the rule.
+3. A real promotion with real sales: note it, and agree a higher budget for that
+   merchant.
+`LoyaltyIssuanceLimitCrossed` (a ticket) says when a budget itself is crossed.
+
+### `LoyaltyTopIssuersStale`
+
+**Trigger:** `IssuanceTopJob` (every 5 minutes, ShedLock `issuanceTop`) has not
+refreshed the top-issuer series for more than 15 minutes
+(`loyalty_issuance_top_refreshed`, the epoch second of the last refresh). The
+series stay frozen, so `LoyaltyTopIssuerHigh` cannot see new minting. Never
+refreshed (the job switched off with `LOYALTY_ISSUANCE_TOP_ENABLED=false`, or a
+pod just started) stays quiet.
+
+**Action:** grep loyalty-service for `Top-issuer refresh failed` (the
+exception says why: usually a slow query or the database). A stuck ShedLock row
+frees itself after 4 minutes (`lockAtMostFor`). With more than one replica, the
+scrape may land on a pod that never refreshed: read every pod's value before
+calling it stuck.
+
+### `LoyaltyStaffVoucherGuessLock`
+
+**Trigger:** in the last 30 minutes a staff identity (a till key, a cashier or
+an admin account) entered enough unknown voucher codes
+(`LOYALTY_VOUCHER_GUARD_MAX_FAILURES`, 5 in a minute) to be locked out of
+redeeming for 30 minutes (`loyalty_voucher_guard_locked_total{kind="staff"}`).
+
+**Action:** grep loyalty-service for `Voucher redemption locked for`: it names
+the identity kind and a hashed reference; the access log of the same minute
+names the account. Call the merchant: a cashier fighting a damaged code is
+help; a till typing many different codes is a till being used to guess. Revoke
+the key or deactivate the account.
+
+### `LoyaltyVoucherGuessLockWave`
+
+**Trigger:** more than 20 callers were locked out of voucher redeems for unknown
+codes in 15 minutes (`loyalty_voucher_guard_locked_total`, any kind). One
+guesser is one lock; this many is a campaign across many phones or accounts.
+Texts you.
+
+**Action:** the misses are fraud rows:
+`SELECT caller_phone, merchant_id, count(*) FROM fraud_attempts WHERE reason = 'INVALID_CODE' AND created_at > now() - interval '30 minutes' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20;`
+(loyalty_service). The phones behind it are held automatically
+(`LoyaltyPhoneHeldAutomatically`). Look for what they share (a merchant, an
+address in the access log) and block that: the shop, the key, or the address at
+the edge. If it keeps going, pull `voucherIssue` only if new codes are leaking;
+the guard already stops each guesser.
+
+### `LoyaltySessionReuse`
+
+**Trigger:** more than 2 loyalty refresh tokens that were already spent were
+presented again in 10 minutes (`loyalty_session_rejected_total{reason="reuse_detected"}`).
+A replay is a stolen session; each chain was revoked, so the thief and the
+owner were both signed out. The twin of `RefreshTokenReuse` (user-service).
+Texts you.
+
+**Action:** grep loyalty-service for `Loyalty refresh token REUSE detected`: it
+names the masked phone and the chain. Many phones at once is a leak (a client
+logging tokens, a compromised device fleet), not one thief: find what the phones
+share. One phone again and again is a device with malware: support puts the
+phone under a hold and the customer signs in again on a clean device. An app
+release that refreshes twice in parallel shows up as many phones with exactly
+one reuse each: tell the app team.
+
+### `LoyaltyPresenceCodeLocked`
+
+**Trigger:** more than 5 presence-code attempts in 15 minutes were refused
+because the till, or every till at its outlet, was locked out after wrong codes
+(`loyalty_presence_code_total{outcome="locked"}`: 5 wrong codes lock a till, 20
+lock its outlet, for 30 minutes).
+
+**Action:** grep loyalty-service for `Presence codes locked for`: it names the
+identity (`till` or the outlet) and a hashed reference; the access log names the
+till's key or account. A till still trying while locked is guessing customers'
+codes or stuck in a retry loop: call the merchant, and revoke the key if it is
+not theirs.
