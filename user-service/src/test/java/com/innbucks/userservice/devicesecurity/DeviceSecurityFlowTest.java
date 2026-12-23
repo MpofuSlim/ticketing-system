@@ -134,7 +134,7 @@ class DeviceSecurityFlowTest {
     @AfterEach
     void restoreTheShippedDefault() {
         // The properties bean is a context singleton: leave it as the application ships it.
-        properties.getTrust().setSingleDevice(false);
+        properties.getTrust().setSingleDevice(true);
     }
 
     // =====================================================================================
