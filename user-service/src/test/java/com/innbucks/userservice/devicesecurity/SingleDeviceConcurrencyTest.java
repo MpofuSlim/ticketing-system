@@ -163,8 +163,8 @@ class SingleDeviceConcurrencyTest {
     @AfterEach
     void tearDown() {
         pool.shutdownNow();
-        // The properties bean outlives this class: never leave the rule on for the next one.
-        properties.getTrust().setSingleDevice(false);
+        // The properties bean outlives this class: leave it as the application ships it.
+        properties.getTrust().setSingleDevice(true);
     }
 
     // =====================================================================================

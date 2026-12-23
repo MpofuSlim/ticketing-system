@@ -4259,8 +4259,9 @@ and blocks phones on `/device-security/ussd/**`; the call center works it from
   which kind it is, and put a standing one in `AMBIENT`. Pinned by
   `trustedPhone_standingConditions_neverAskAgain` and
   `trustedPhone_appCheckAbsent_signsInWithoutACode`.
-- **One phone per number** (`DEVICE_SECURITY_SINGLE_DEVICE`, committed `false`;
-  switched on per host). A phone that proves the SIM with a code IN THIS sign-in
+- **One phone per number** (`DEVICE_SECURITY_SINGLE_DEVICE`, ON by default and in
+  the committed cell files since 2026-12-23, owner decision; a host sets `false`
+  in its local file to allow several phones per number). A phone that proves the SIM with a code IN THIS sign-in
   and then the PIN signs every other phone of the number out when it binds
   (`DeviceEnforcement.bind` → `replaceOthers`): REVOKED with reason `REPLACED`,
   trust, PIN grace, SIM proof, `bound_at` and cooling cleared, open codes and

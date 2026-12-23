@@ -185,9 +185,9 @@ public class DeviceSecurityProperties {
          * InnBucks; to come back, a signed-out phone needs a code and the PIN, which
          * signs this one out in turn. Needs {@code enforce.otp}: without a fresh code
          * nothing is ever signed out. Off: several phones per number, capped only by
-         * {@link #maxTrustedDevices}.
+         * {@link #maxTrustedDevices}. On by default (owner decision, 2026-12-23).
          */
-        private boolean singleDevice = false;
+        private boolean singleDevice = true;
         /** More trusted devices than this = OTP, and the app shows the list to tidy. */
         private int maxTrustedDevices = 3;
         /** A device bound to more customers than this is the mule-farm pattern (§8.5, §17). */

@@ -21,8 +21,8 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * One phone per number is switched on per host by {@code DEVICE_SECURITY_SINGLE_DEVICE},
- * and ships OFF. Bound through the real {@code application.yaml} (its placeholder and
+ * One phone per number is switched by {@code DEVICE_SECURITY_SINGLE_DEVICE}, and ships ON
+ * (owner decision, 2026-12-23). Bound through the real {@code application.yaml} (its placeholder and
  * default), so a renamed env var or a flipped default fails here rather than on a cell
  * that silently keeps — or silently starts — signing phones out.
  */
@@ -69,11 +69,11 @@ class SingleDeviceSwitchBindingTest {
     }
 
     @Test
-    @DisplayName("with no DEVICE_SECURITY_SINGLE_DEVICE the yaml default is off, and so is the class default")
-    void absent_defaultsToOff() {
-        assertThat(trust(Map.of()).isSingleDevice()).isFalse();
-        assertThat(binder(Map.of()).bind(KEY, Boolean.class).get()).isFalse();
-        assertThat(new DeviceSecurityProperties().getTrust().isSingleDevice()).isFalse();
-        assertThat(new DeviceSecurityProperties.Trust().isSingleDevice()).isFalse();
+    @DisplayName("with no DEVICE_SECURITY_SINGLE_DEVICE the yaml default is on, and so is the class default")
+    void absent_defaultsToOn() {
+        assertThat(trust(Map.of()).isSingleDevice()).isTrue();
+        assertThat(binder(Map.of()).bind(KEY, Boolean.class).get()).isTrue();
+        assertThat(new DeviceSecurityProperties().getTrust().isSingleDevice()).isTrue();
+        assertThat(new DeviceSecurityProperties.Trust().isSingleDevice()).isTrue();
     }
 }
