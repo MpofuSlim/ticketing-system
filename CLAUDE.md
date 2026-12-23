@@ -3308,9 +3308,9 @@ organizer's bookings view from a list of MSISDNs into a guest list.
     ticket typed. Every WhatsApp caption labels it `ticket number …` so the
     holder knows what to read out. A scanner-app or super-app screen to type it
     on is the clients' to build.
-  - `GET /bookings/public/phone/{phone}` returns every ticket of the buyer's
-    bookings to anyone who knows the buyer's number, until it closes (see
-    "Ticket lookups that replace …" below).
+  - `GET /bookings/public/phone/{phone}`, which returned every ticket of the
+    buyer's bookings to anyone who knew the number, is removed (TIC-188, see
+    "Ticket lookups that replaced …" below).
   - Guest emails sent before this carry the booking link, valid for the life of
     the booking (the id cannot rotate). They are among the CONFIRMED bookings
     created before the deploy with an item whose `attendee_name IS NOT NULL`: a
@@ -4605,9 +4605,14 @@ row matches no organizer. Ownership is read from the row, so no event-service
 call is made. `OrganizerBookingScopePostgresIT`. A new organizer read scopes
 the same way; never OR the organizer role into an admin flag.
 
-**Ticket lookups that replace `GET /bookings/public/phone/{phone}`.** That
-route returns any number's tickets with their QR codes to anyone, and closes
-once the super app and innvents confirm they are off it. Its two replacements:
+**Ticket lookups that replaced `GET /bookings/public/phone/{phone}` (removed,
+TIC-188, owner decision 2026-12-20).** That route returned any number's tickets
+with their QR codes to anyone. The Super app moved to `/bookings/me/tickets` on
+2026-10-22; builds older than that show an empty "My tickets" until updated.
+The handler is gone from booking-service and the gateway refuses the path at
+the edge (`booking-public-phone-deny`, 404, before `booking-service-route`).
+**Never bring back a ticket read keyed by a phone number, or anything else
+guessable, without a session.** Its two replacements:
 
 - **`GET /bookings/me/tickets`**: the same ticket-wallet shape, sort and
   `?filter=`, for the phone on the caller's own token (400 without one).
@@ -4793,7 +4798,7 @@ query per category under every seat query.
   regression fails it), with statement counts from Hibernate `Statistics`
   (`hibernate.generate_statistics` is on in the `it` profile only). The list
   paths are measured at two sizes and must cost the same. Before → after:
-  `/bookings/my`, `/bookings/phone/{p}`, `/bookings/public/phone/{p}` 13 → 2
+  `/bookings/my`, `/bookings/phone/{p}`, the wallet (now `/bookings/me/tickets`) 13 → 2
   for 12 bookings; guest list `/bookings/by-event/{id}` and `/by-category`
   13 → 1; gate lookup 2 → 1; scan 4 → 3; reminders (4 bookings) 14 → 6;
   event-change broadcast (4 bookings) 5 → 1; expiry sweep (5 holds, with their
@@ -8047,7 +8052,7 @@ billed in ZWG (part 3, the next section).
   never kept. Pinned by `LoyaltyExchangeRateClientContractTest` and
   `OutboundClientsArePooledTest`.
 - **`currency` on every booking view**: the buyer's, staff's, the public view,
-  the wallet (`/bookings/me/tickets`, `/bookings/public/phone/**`), the guest
+  the wallet (`/bookings/me/tickets`), the guest
   list rows, box office and agent answers, `my-sales` rows, and the S2S read
   (`GET /bookings/internal/{id}`), which payment-service's `BookingOrderGateway`
   already reads. Additive JSON. **payment-service needed no change**: a ZWG

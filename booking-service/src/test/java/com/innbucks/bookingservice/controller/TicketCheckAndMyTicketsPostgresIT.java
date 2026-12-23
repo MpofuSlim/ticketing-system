@@ -110,6 +110,17 @@ class TicketCheckAndMyTicketsPostgresIT extends BookingStockPostgresTestBase {
     // ---- GET /bookings/me/tickets ---------------------------------------------
 
     @Test
+    void theRemovedPublicWalletByPhone_is404_andReturnsNoTickets() throws Exception {
+        // TIC-188: the unauthenticated wallet keyed by a phone number is gone.
+        seed(UUID.randomUUID(), buyer, Booking.BookingStatus.CONFIRMED, null);
+
+        mvc.perform(get("/bookings/public/phone/" + buyer))
+                .andExpect(status().isNotFound())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("ticketNumber"))));
+    }
+
+    @Test
     void myTickets_withoutAToken_is401_notThePublicTicketPagePermit() throws Exception {
         mvc.perform(get("/bookings/me/tickets")).andExpect(status().isUnauthorized());
     }
