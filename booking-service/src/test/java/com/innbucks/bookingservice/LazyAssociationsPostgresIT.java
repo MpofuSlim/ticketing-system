@@ -200,7 +200,8 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
                     r -> r.andExpect(jsonPath("$.data", hasSize(size)))
                             .andExpect(jsonPath("$.data[" + (size - 1) + "].items", hasSize(2))));
 
-            measure(n + "GET /bookings/public/phone/{phone}", get("/bookings/public/phone/" + f.phone),
+            measure(n + "GET /bookings/me/tickets", get("/bookings/me/tickets")
+                            .header("Authorization", bearer(customer(f))),
                     r -> r.andExpect(jsonPath("$.data", hasSize(size)))
                             .andExpect(jsonPath("$.data[0].items", hasSize(2)))
                             .andExpect(jsonPath("$.data[0].items[*].attendeeName").isNotEmpty()));
@@ -240,7 +241,7 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
 
         // The list paths cost the same however many bookings they return.
         for (String endpoint : List.of("GET /bookings/my", "GET /bookings/phone/{phone}",
-                "GET /bookings/public/phone/{phone}", "GET /bookings/by-event/{id} (guest list)",
+                "GET /bookings/me/tickets", "GET /bookings/by-event/{id} (guest list)",
                 "GET /bookings/by-category/{id}", "GET /event-organizer/reports/revenue",
                 "GET /event-organizer/reports/by-event", "GET /event-organizer/reports/by-category",
                 "GET /event-organizer/reports/time-series", "GET /event-organizer/reports/bookings/export")) {
@@ -250,7 +251,7 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
         }
         assertThat(measured.get("[N=12] GET /bookings/my")).isEqualTo(2);
         assertThat(measured.get("[N=12] GET /bookings/phone/{phone}")).isEqualTo(2);
-        assertThat(measured.get("[N=12] GET /bookings/public/phone/{phone}")).isEqualTo(2);
+        assertThat(measured.get("[N=12] GET /bookings/me/tickets")).isEqualTo(2);
         assertThat(measured.get("[N=12] GET /bookings/by-event/{id} (guest list)")).isEqualTo(1);
         assertThat(measured.get("[N=12] GET /bookings/by-category/{id}")).isEqualTo(1);
         assertThat(measured.get("[N=12] GET /event-organizer/reports/revenue")).isEqualTo(2);
