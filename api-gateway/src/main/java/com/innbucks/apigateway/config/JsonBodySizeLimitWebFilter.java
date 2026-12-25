@@ -9,6 +9,7 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
+import org.springframework.http.server.PathContainer;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.http.server.reactive.ServerHttpResponse;
@@ -18,6 +19,8 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -48,6 +51,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * bodies are not routed through this gateway. Only the content types above are
  * checked, so an upload can never meet this limit.
  *
+ * <p><b>The two payment webhooks</b> ({@link #WEBHOOK_PATHS}) are the exception:
+ * {@link #WEBHOOK_MAX} whatever the content type, none included. Partners post to
+ * them with no sign-in, payment-service reads the body whole as text, and a real
+ * update is under 2 KB. payment-service holds the same limit itself
+ * ({@code RequestBodyLimitFilter}).
+ *
  * <p><b>How.</b> A declared {@code Content-Length} over the limit is answered
  * {@code 413} in the standard envelope before anything is read or routed. A body
  * with no length (chunked) is counted as it streams and fails once it passes the
@@ -61,6 +70,12 @@ public class JsonBodySizeLimitWebFilter implements WebFilter, Ordered {
     /** 413, spelt as the fleet's envelopes spell it ({@code "413 PAYLOAD_TOO_LARGE"}). */
     static final HttpStatusCode TOO_LARGE = HttpStatusCode.valueOf(413);
     static final List<String> SEATING_PREFIXES = List.of("/seating-layouts/", "/seating-plans/");
+    static final List<String> WEBHOOK_PATHS = List.of("/payments/ecocash/notify", "/payments/paynow/result");
+    static final long WEBHOOK_MAX = DataSize.ofKilobytes(64).toBytes();
+
+    /** Matched decoded, as the routes match them, so no other spelling of the path escapes the limit. */
+    private static final List<PathPattern> WEBHOOKS = WEBHOOK_PATHS.stream()
+            .map(PathPatternParser.defaultInstance::parse).toList();
 
     private final long jsonMax;
     private final long seatingMax;
@@ -85,10 +100,12 @@ public class JsonBodySizeLimitWebFilter implements WebFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
-        if (!isParsedWhole(request.getHeaders().getContentType())) {
+        PathContainer path = request.getPath().pathWithinApplication();
+        boolean webhook = isWebhook(path);
+        if (!webhook && !isParsedWhole(request.getHeaders().getContentType())) {
             return chain.filter(exchange);
         }
-        long limit = limitFor(request.getPath().pathWithinApplication().value());
+        long limit = webhook ? WEBHOOK_MAX : limitFor(path.value());
         long length = request.getHeaders().getContentLength();
         if (length > limit) {
             increment(declared);
@@ -122,6 +139,10 @@ public class JsonBodySizeLimitWebFilter implements WebFilter, Ordered {
             }
         }
         return jsonMax;
+    }
+
+    static boolean isWebhook(PathContainer path) {
+        return WEBHOOKS.stream().anyMatch(webhook -> webhook.matches(path));
     }
 
     static boolean isParsedWhole(MediaType type) {

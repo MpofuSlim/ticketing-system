@@ -63,6 +63,21 @@ class PaynowHashTest {
     }
 
     @Test
+    @DisplayName("fields past the limit are left out, and a message cut short never verifies")
+    void aMessageWithTooManyFields_isCutShort_andNeverVerifies() {
+        String atTheLimit = "a=1&".repeat(PaynowMessage.MAX_FIELDS - 1);
+        String signed = atTheLimit + "hash=" + PaynowHash.expectedFor(PaynowMessage.parse(atTheLimit), "k");
+        assertThat(PaynowMessage.parse(signed).fields()).hasSize(PaynowMessage.MAX_FIELDS);
+        assertThat(PaynowHash.verify(PaynowMessage.parse(signed), "k")).isTrue();
+
+        String over = "a=1&".repeat(PaynowMessage.MAX_FIELDS);
+        PaynowMessage cut = PaynowMessage.parse(over + "hash=" + PaynowHash.expectedFor(
+                PaynowMessage.parse(over), "k"));
+        assertThat(cut.fields()).hasSize(PaynowMessage.MAX_FIELDS);
+        assertThat(PaynowHash.verify(cut, "k")).isFalse();
+    }
+
+    @Test
     @DisplayName("keys in any case, a lower-case hash, and '+' as a space all read as Paynow sends them")
     void caseAndDecoding() {
         String body = "Status=Awaiting+Delivery&Reference=R1";

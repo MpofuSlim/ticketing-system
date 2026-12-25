@@ -2,9 +2,11 @@ package innbucks.paymentservice.exception;
 
 import innbucks.paymentservice.client.BookingServiceClient;
 import innbucks.paymentservice.client.LoyaltyServiceClient;
+import innbucks.paymentservice.config.RequestBodyLimitFilter;
 import innbucks.paymentservice.dto.ApiResult;
 import innbucks.paymentservice.service.InnbucksPaymentService.InvalidPaymentRequestException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -194,9 +196,25 @@ public class GlobalExceptionHandler {
      * the Jackson path ({@code paymentRail}), so a client renders both with one
      * code path. Neither the body nor Jackson's message is logged or returned:
      * Jackson quotes the offending input, and a body can carry a phone number.
+     *
+     * <p>A body with no declared length that went past {@link RequestBodyLimitFilter}'s
+     * limit while it was read fails here too: the same 413 a declared one gets.
      */
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<ApiResult<Map<String, String>>> handle(HttpMessageNotReadableException ex) {
+    public ResponseEntity<? extends ApiResult<?>> handle(HttpMessageNotReadableException ex) {
+        RequestBodyTooLargeException tooLarge = RequestBodyTooLargeException.in(ex);
+        if (tooLarge != null) {
+            log.info("Request body refused: more than {} bytes with no declared length", tooLarge.getLimit());
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("errorCode", RequestBodyLimitFilter.ERROR_CODE);
+            data.put("maxBytes", tooLarge.getLimit());
+            return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE).header(HttpHeaders.CONNECTION, "close")
+                    .body(ApiResult.<Map<String, Object>>builder()
+                            .code(RequestBodyLimitFilter.CODE)
+                            .message(RequestBodyLimitFilter.MESSAGE)
+                            .data(data)
+                            .build());
+        }
         Map<String, String> fields = unreadableFields(ex);
         log.warn("Unreadable request body fields={} cause={}", fields.keySet(),
                 ex.getMostSpecificCause().getClass().getSimpleName());

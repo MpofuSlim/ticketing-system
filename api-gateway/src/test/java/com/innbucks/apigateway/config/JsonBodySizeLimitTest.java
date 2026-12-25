@@ -10,6 +10,7 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.MediaType;
+import org.springframework.http.server.PathContainer;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.context.ActiveProfiles;
@@ -152,6 +153,61 @@ class JsonBodySizeLimitTest {
         assertThatThrownBy(result::block)
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode().value()).isEqualTo(413));
+    }
+
+    @Test
+    @DisplayName("a payment webhook over 64 KB is 413 whatever its content type")
+    void webhooks_areHeldTo64Kb_whateverTheContentType() {
+        int limit = 64 * 1024;
+        for (String path : JsonBodySizeLimitWebFilter.WEBHOOK_PATHS) {
+            for (String type : new String[] {"application/json", "application/x-www-form-urlencoded",
+                    "text/plain", "application/octet-stream", "multipart/form-data; boundary=x"}) {
+                client.post().uri(path)
+                        .contentType(MediaType.parseMediaType(type))
+                        .bodyValue(json(limit + 1))
+                        .exchange()
+                        .expectStatus().isEqualTo(413)
+                        .expectBody()
+                        .jsonPath("$.data.errorCode").isEqualTo("request_too_large")
+                        .jsonPath("$.data.maxBytes").isEqualTo(limit);
+            }
+            client.post().uri(path)
+                    .contentType(MediaType.TEXT_PLAIN)
+                    .bodyValue(json(limit))
+                    .exchange()
+                    .expectStatus().value(status -> assertThat(status).as(path).isNotEqualTo(413));
+        }
+    }
+
+    @Test
+    @DisplayName("a webhook with no content type and no length fails once it passes 64 KB")
+    void anUndeclaredWebhookBody_isCountedAsItStreams() {
+        DefaultDataBufferFactory buffers = new DefaultDataBufferFactory();
+        for (String path : JsonBodySizeLimitWebFilter.WEBHOOK_PATHS) {
+            Flux<DataBuffer> body = Flux.range(0, 5).map(i -> buffers.wrap(new byte[16 * 1024]));
+            MockServerWebExchange exchange =
+                    MockServerWebExchange.from(MockServerHttpRequest.post(path).body(body));
+
+            Mono<Void> result = filter.filter(exchange, ex -> DataBufferUtils.join(ex.getRequest().getBody())
+                    .doOnNext(DataBufferUtils::release).then());
+
+            assertThatThrownBy(result::block)
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            e -> assertThat(e.getStatusCode().value()).isEqualTo(413));
+        }
+    }
+
+    @Test
+    void aWebhookSpeltAnotherWay_isStillAWebhook() {
+        assertThat(isWebhook("/payments/ecocash/notify")).isTrue();
+        assertThat(isWebhook("/payments/ecocash/%6Eotify")).isTrue();
+        assertThat(isWebhook("/payments/paynow/result;v=1")).isTrue();
+        assertThat(isWebhook("/payments/paynow/results")).isFalse();
+        assertThat(isWebhook("/payments")).isFalse();
+    }
+
+    private static boolean isWebhook(String path) {
+        return JsonBodySizeLimitWebFilter.isWebhook(PathContainer.parsePath(path));
     }
 
     @Test

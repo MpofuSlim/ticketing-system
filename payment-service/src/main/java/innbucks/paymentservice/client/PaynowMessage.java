@@ -31,6 +31,9 @@ public final class PaynowMessage {
     /** One field as received: its key as sent, its decoded value. */
     public record Field(String key, String value) {}
 
+    /** Paynow's longest message has about a dozen fields; anything past this is not one of theirs. */
+    static final int MAX_FIELDS = 100;
+
     private final List<Field> fields;
 
     private PaynowMessage(List<Field> fields) {
@@ -40,14 +43,18 @@ public final class PaynowMessage {
     /**
      * Parse a Paynow message. Never throws: a malformed pair is kept with an
      * empty value, so the hash check (not this parser) decides whether the
-     * message is Paynow's.
+     * message is Paynow's. Fields past {@link #MAX_FIELDS} are left out, which
+     * the hash check refuses too.
      */
     public static PaynowMessage parse(String body) {
         List<Field> fields = new ArrayList<>();
         if (body == null || body.isBlank()) {
             return new PaynowMessage(fields);
         }
-        for (String pair : body.strip().split("&")) {
+        // One past the limit: the last piece then holds everything after it, undivided.
+        String[] pairs = body.strip().split("&", MAX_FIELDS + 1);
+        for (int i = 0; i < pairs.length && i < MAX_FIELDS; i++) {
+            String pair = pairs[i];
             if (pair.isEmpty()) continue;
             int eq = pair.indexOf('=');
             String rawKey = eq < 0 ? pair : pair.substring(0, eq);
