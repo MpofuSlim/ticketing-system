@@ -5007,6 +5007,30 @@ a category's price there). Found in the bot-attack review, 2026-12-16.
   push the limit into the query (a `Pageable`), as these two do.
 - Pinned by `SeatListBoundsTest`.
 
+## What a caller gets wrong is a 400 in seat-service, numbers included (2026-12-25)
+
+**Every decimal in a seat-service request body is held to 12 digits before the
+point and 18 after AS IT IS READ (`RequestNumberBounds`, through a Jackson 3
+module), before any arithmetic; a longer one is 400 "Validation failed" naming
+the field (`addOns[1].price`).** The bound is InnRewards' own (its FC-81 class of
+the same name; change them together). Every real price reads exactly as before,
+one with more than 2 decimals included.
+
+- **A new decimal request field in booking, event or payment-service carries
+  `@Digits`** (promo code values, cash handovers, commission rates, series prices
+  do), which is as cheap to check. Never round, add or format a request decimal
+  that has met neither. payment-service's shop checkout reads only the sign and
+  passes the number to loyalty, which bounds it.
+- **Three more answers that were 500s with a stack trace**
+  (`GlobalExceptionHandler`): a body that can't be read (`data` names the field,
+  or `body`), a malformed id in a path or a query
+  (`GET /seat-categories/not-an-id`), and a value its column can't hold (SQLSTATE
+  class 22: a price of 100,000,000 or more, a description over 255 characters).
+  What was sent is never logged or returned. Any other integrity failure is still
+  a 500.
+- Pinned by `RequestNumberBoundsTest` and `RequestBoundsPostgresIT` (the real
+  HTTP layer: every price, every public read).
+
 ## Timestamps — store everything in UTC
 
 The user/booking/seat/event services map timestamps as `LocalDateTime`
@@ -7502,6 +7526,9 @@ sale already treats as taken and the public availability shows as
   entity, save-and-read repository, trigger). An organizer sees `heldBy`
   "You" for their own and "InnBucks" for staff's; staff see the account.
 - **Release is a POST**, not DELETE with a body, which some proxies drop.
+- **A reason is read up to 1,000 characters, then cleaned and cut to 200**
+  (2026-12-25), so cleaning one costs the same whatever was sent. A new cleaner of
+  typed text cuts first, then strips.
 - **Holds are the event's own**: a series' copy and apply-to-dates never copy
   them (a date's count stock opens with nothing kept off sale).
 - No gateway change (`booking-seating-plans-route` covers it). Off with the
