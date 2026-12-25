@@ -7,7 +7,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.PathContainer;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -62,6 +64,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * with no length (chunked) is counted as it streams and fails once it passes the
  * limit; behind nginx, which buffers request bodies, every body arrives with a
  * length. Counted on {@code gateway.request_too_large{kind}}.
+ *
+ * <p>A {@code Content-Type} that can't be read is {@code 415}: it was an
+ * unhandled exception, so a 500 with a stack trace, on any path.
  */
 @Component
 public class JsonBodySizeLimitWebFilter implements WebFilter, Ordered {
@@ -102,8 +107,18 @@ public class JsonBodySizeLimitWebFilter implements WebFilter, Ordered {
         ServerHttpRequest request = exchange.getRequest();
         PathContainer path = request.getPath().pathWithinApplication();
         boolean webhook = isWebhook(path);
-        if (!webhook && !isParsedWhole(request.getHeaders().getContentType())) {
-            return chain.filter(exchange);
+        if (!webhook) {
+            MediaType type;
+            try {
+                type = request.getHeaders().getContentType();
+            } catch (InvalidMediaTypeException e) {
+                return refuse(exchange.getResponse(), HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                        "{\"code\":\"415 UNSUPPORTED_MEDIA_TYPE\",\"message\":\"The Content-Type header can't be read.\","
+                                + "\"data\":{\"errorCode\":\"content_type_invalid\"}}");
+            }
+            if (!isParsedWhole(type)) {
+                return chain.filter(exchange);
+            }
         }
         long limit = webhook ? WEBHOOK_MAX : limitFor(path.value());
         long length = request.getHeaders().getContentLength();
@@ -160,11 +175,16 @@ public class JsonBodySizeLimitWebFilter implements WebFilter, Ordered {
     }
 
     private static Mono<Void> tooLarge(ServerHttpResponse response, long limit) {
-        response.setStatusCode(TOO_LARGE);
+        return refuse(response, TOO_LARGE,
+                "{\"code\":\"413 PAYLOAD_TOO_LARGE\",\"message\":\"The request body is too large.\","
+                        + "\"data\":{\"errorCode\":\"request_too_large\",\"maxBytes\":" + limit + "}}");
+    }
+
+    /** Answered before the body is read, so the connection is closed rather than reused. */
+    private static Mono<Void> refuse(ServerHttpResponse response, HttpStatusCode status, String body) {
+        response.setStatusCode(status);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
         response.getHeaders().set("Connection", "close");
-        String body = "{\"code\":\"413 PAYLOAD_TOO_LARGE\",\"message\":\"The request body is too large.\","
-                + "\"data\":{\"errorCode\":\"request_too_large\",\"maxBytes\":" + limit + "}}";
         DataBuffer buffer = response.bufferFactory().wrap(body.getBytes(StandardCharsets.UTF_8));
         return response.writeWith(Mono.just(buffer));
     }

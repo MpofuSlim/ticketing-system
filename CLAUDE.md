@@ -2988,6 +2988,9 @@ Counted on `gateway.request_too_large{kind=declared|streamed}`.
   (`RequestBodyLimitFilter`: the same 64 KB there, 1 MiB elsewhere, the same
   413), and `PaynowMessage` reads at most 100 fields. A new webhook that takes a
   body with no sign-in goes in both lists.
+- **A `Content-Type` that can't be read is 415** (`content_type_invalid`,
+  2026-12-25). It was an unhandled exception: a 500 and a stack trace, on any
+  path.
 - **Uploads are never checked here**, only the two content types above, so no
   upload meets this limit: event and series banners, layout images and section
   photos (event-service, multipart, 10 MB file / 15 MB request), the shop-staff

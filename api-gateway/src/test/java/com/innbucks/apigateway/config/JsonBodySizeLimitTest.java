@@ -211,6 +211,20 @@ class JsonBodySizeLimitTest {
     }
 
     @Test
+    @DisplayName("a Content-Type that can't be read is 415 in the envelope, not a 500")
+    void anUnreadableContentType_is415() {
+        for (String type : new String[] {"x", "application/", "application/json;charset=no such"}) {
+            client.get().uri("/events").header("Content-Type", type)
+                    .exchange()
+                    .expectStatus().isEqualTo(415)
+                    .expectBody()
+                    .jsonPath("$.code").isEqualTo("415 UNSUPPORTED_MEDIA_TYPE")
+                    .jsonPath("$.message").isEqualTo("The Content-Type header can't be read.")
+                    .jsonPath("$.data.errorCode").isEqualTo("content_type_invalid");
+        }
+    }
+
+    @Test
     void limitFor_pathPrefixes() {
         assertThat(filter.limitFor("/seating-layouts/validate")).isEqualTo(6L * MB);
         assertThat(filter.limitFor("/seating-layouts")).isEqualTo(6L * MB);
