@@ -17,7 +17,9 @@ import org.springframework.context.ApplicationEventPublisherAware;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
@@ -207,6 +209,18 @@ public class AuthService implements ApplicationEventPublisherAware {
                 targetId, AuditService.TARGET_TYPE_USER, reason, metadata, auditContext);
     }
 
+    /**
+     * The short transactions {@link #changePassword} runs its writes in, so the
+     * password hashes between them hold no connection. A setter so every unit-test
+     * construction of this class is unaffected; with none set a phase runs inline.
+     */
+    private TransactionTemplate phaseTx;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.phaseTx = new TransactionTemplate(transactionManager);
+    }
+
     private LoginLockoutStore loginLockouts() {
         if (loginLockoutStore == null) {
             loginLockoutStore = new InMemoryLoginLockoutStore();
@@ -284,15 +298,20 @@ public class AuthService implements ApplicationEventPublisherAware {
 
     /**
      * Raised by {@link #login} when the resolved account has an active
-     * lockout for this address (see {@link LoginLockoutStore}). Carries the deadline
-     * the FE renders as a countdown; the controller maps this to a
-     * 423 LOCKED response and surfaces {@code lockedUntil} in the body.
+     * lockout for this address (see {@link LoginLockoutStore}), and by
+     * {@link #changePassword} when that account's password change is locked.
+     * Carries the deadline the FE renders as a countdown; the controller maps this
+     * to a 423 LOCKED response and surfaces {@code lockedUntil} in the body.
      */
     public static class AccountLockedException extends RuntimeException {
         private final Instant lockedUntil;
 
         public AccountLockedException(Instant lockedUntil) {
-            super("Account temporarily locked due to too many failed login attempts");
+            this(lockedUntil, "Account temporarily locked due to too many failed login attempts");
+        }
+
+        public AccountLockedException(Instant lockedUntil, String message) {
+            super(message);
             this.lockedUntil = lockedUntil;
         }
 
@@ -1070,6 +1089,11 @@ public class AuthService implements ApplicationEventPublisherAware {
         return issueToken(user, deviceId);
     }
 
+    /** The refusal once an account's password change is locked. Says how to go on without waiting. */
+    public static final String PASSWORD_CHANGE_LOCKED_MESSAGE =
+            "You entered the wrong current password too many times. Try again later, "
+                    + "or use Forgot password on the sign-in page.";
+
     /**
      * Rotates the caller's password. Requires the existing (current) password
      * as a re-authentication step. Bumps {@code token_version} as part of the
@@ -1079,8 +1103,17 @@ public class AuthService implements ApplicationEventPublisherAware {
      * a fresh JWT without the must-change claim. The cross-service eviction is
      * intentional: it stops a leaked temp password from being used to call any
      * other endpoint after the rightful owner has rotated it.
+     *
+     * <p><b>Wrong current passwords are counted</b>, like the sign-in's: as many
+     * tries as sign-in allows, then the change is refused (423) for the lockout
+     * window and the owner is told ({@link #requireCurrentPassword}).
+     *
+     * <p><b>Not {@code @Transactional}.</b> Two password hashes run here, each tens
+     * of milliseconds and 16 MB; inside one transaction they would hold a pooled
+     * connection the whole time. Every read decides and closes on its own, the
+     * hashes run with nothing open, and one short transaction makes the change
+     * after locking the account and checking again what was read before them.
      */
-    @Transactional
     public void changePassword(String token, ChangePasswordRequestDTO request, AuditContext auditContext) {
         // FC-94: a refresh token is never an access token, here as in JwtFilter.
         if (token == null || token.isBlank() || !jwtUtil.isTokenValid(token)
@@ -1100,20 +1133,104 @@ public class AuthService implements ApplicationEventPublisherAware {
         // newer login / logout / role change ended (401 session_superseded),
         // must not change the password. Checked before the current password is,
         // so a refused session is not a password oracle either.
-        tokenRevocationService.requireCurrentSession(subject, jwtUtil.extractTokenVersion(token));
-        User user = (subject.contains("@")
-                ? userRepository.findByEmail(subject)
-                : userRepository.findByPhoneNumber(subject))
+        long tokenVersion = jwtUtil.extractTokenVersion(token);
+        tokenRevocationService.requireCurrentSession(subject, tokenVersion);
+        User caller = findBySubject(subject)
                 .orElseThrow(() -> new PasswordChangeException("User not found"));
 
-        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPassword())) {
-            throw new PasswordChangeException("Current password does not match");
-        }
-        if (passwordEncoder.matches(request.getNewPassword(), user.getPassword())) {
+        // The two values just typed, compared with each other: says nothing about
+        // the stored password, so it is answered before a try is counted.
+        if (request.getNewPassword().equals(request.getCurrentPassword())) {
             throw new PasswordChangeException("New password must differ from current password");
         }
+        requireCurrentPassword(caller, request.getCurrentPassword(), auditContext);
+        String newHash = passwordEncoder.encode(request.getNewPassword());
+        TransactionPhases.runInTransaction(phaseTx,
+                () -> replacePassword(caller, tokenVersion, newHash, token, auditContext));
+    }
 
-        user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+    private java.util.Optional<User> findBySubject(String subject) {
+        return subject.contains("@")
+                ? userRepository.findByEmail(subject)
+                : userRepository.findByPhoneNumber(subject);
+    }
+
+    /**
+     * Checks the current password, at most as many times as sign-in allows before
+     * the change is locked for the lockout window.
+     *
+     * <p>Counted per ACCOUNT ({@link LoginLockoutStore#CHANGE_PASSWORD_STEP}),
+     * never per address: whoever gets here already holds the session, and this
+     * lock stops only the password change, so it keeps nobody from signing in.
+     * Forgot-password lifts it.
+     *
+     * <p>Each try is counted BEFORE the password is compared. Counted afterwards,
+     * requests sent together would all be compared before the first of them was
+     * counted. The one that turns out right clears the count with the change.
+     */
+    private void requireCurrentPassword(User user, String currentPassword, AuditContext auditContext) {
+        Instant now = Instant.now();
+        LoginLockoutStore.State state =
+                loginLockouts().find(user.getId(), LoginLockoutStore.CHANGE_PASSWORD_STEP).orElse(null);
+        if (state != null && state.lockedAt(now)) {
+            throw passwordChangeLocked(user, state.lockedUntil());
+        }
+        LoginLockoutStore.Strike strike = TransactionPhases.inTransaction(phaseTx,
+                () -> loginLockouts().strike(user.getId(), LoginLockoutStore.CHANGE_PASSWORD_STEP, now,
+                        maxFailedLoginAttempts, Duration.ofMinutes(lockoutDurationMinutes)));
+        if (strike.attempts() > maxFailedLoginAttempts) {
+            // Others took the last tries between the look and the count.
+            throw passwordChangeLocked(user, strike.lockedUntil());
+        }
+        if (passwordEncoder.matches(currentPassword, user.getPassword())) {
+            return;
+        }
+        boolean locked = strike.justLocked();
+        log.warn("Password change refused — wrong current password userId={} attempts={} locked={}",
+                user.getId(), strike.attempts(), locked);
+        auditService.recordFailure(
+                AuditEventType.AUTH_PASSWORD_CHANGE_FAILURE,
+                String.valueOf(user.getId()), AuditService.ACTOR_TYPE_USER,
+                String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
+                "wrong_current_password",
+                java.util.Map.of("attempts", strike.attempts(), "locked", locked),
+                auditContext);
+        sec(com.innbucks.userservice.config.SecurityMetrics::passwordChangeWrongPassword);
+        if (!locked) {
+            throw new PasswordChangeException("Current password does not match");
+        }
+        // Once per lock: a locked change is refused above without another strike.
+        publishSecurityAlert(user,
+                com.innbucks.userservice.event.AccountSecurityAlertEvent.Type.PASSWORD_CHANGE_LOCKED);
+        throw new AccountLockedException(strike.lockedUntil(), PASSWORD_CHANGE_LOCKED_MESSAGE);
+    }
+
+    private AccountLockedException passwordChangeLocked(User user, Instant lockedUntil) {
+        log.warn("Password change refused — locked userId={} lockedUntil={}", user.getId(), lockedUntil);
+        sec(com.innbucks.userservice.config.SecurityMetrics::passwordChangeLocked);
+        return new AccountLockedException(lockedUntil, PASSWORD_CHANGE_LOCKED_MESSAGE);
+    }
+
+    /**
+     * The change itself, in one transaction. {@code verified} was read before the
+     * hashes ran, so the account is locked and checked again: a deactivation, a
+     * newer session or another password that landed meanwhile wins.
+     */
+    private void replacePassword(User verified, long tokenVersion, String newHash, String token,
+                                 AuditContext auditContext) {
+        User user = userRepository.lockById(verified.getId())
+                .orElseThrow(() -> new PasswordChangeException("User not found"));
+        if (!user.isActive()) {
+            throw new com.innbucks.userservice.exception.AccountInactiveException();
+        }
+        if (user.getTokenVersion() != tokenVersion) {
+            throw new com.innbucks.userservice.exception.SessionSupersededException();
+        }
+        if (!java.util.Objects.equals(user.getPassword(), verified.getPassword())) {
+            throw new PasswordChangeException("Current password does not match");
+        }
+
+        user.setPassword(newHash);
         user.setMustChangePassword(false);
         userRepository.save(user);
         // Bump the session epoch — every service's JwtFilter compares the
@@ -1139,12 +1256,14 @@ public class AuthService implements ApplicationEventPublisherAware {
         if (deviceTrustService != null) {
             deviceTrustService.clearTrustForUser(user.getId());
         }
-        log.info("Password changed userId={} subject={}", user.getId(), subject);
+        loginLockouts().clear(user.getId(), LoginLockoutStore.CHANGE_PASSWORD_STEP);
+        log.info("Password changed userId={}", user.getId());
         auditService.recordSuccess(
                 AuditEventType.AUTH_PASSWORD_CHANGED,
                 String.valueOf(user.getId()), AuditService.ACTOR_TYPE_USER,
                 String.valueOf(user.getId()), AuditService.TARGET_TYPE_USER,
                 null, auditContext);
+        sec(com.innbucks.userservice.config.SecurityMetrics::passwordChanged);
         // Security alert (email + SMS): a password change is a takeover tripwire.
         publishSecurityAlert(user, com.innbucks.userservice.event.AccountSecurityAlertEvent.Type.PASSWORD_CHANGED);
     }
@@ -1162,6 +1281,11 @@ public class AuthService implements ApplicationEventPublisherAware {
      *   2) revoke every refresh-token family for the user so none can be
      *      exchanged for a new access token.
      *
+     * <p><b>Only for a token whose own session is still going</b>
+     * ({@link #speaksForALiveSession}). A token keeps its valid signature after its
+     * session has ended (an access token for up to 15 minutes, a refresh token for
+     * up to 7 days), and it must not end sessions started since.
+     *
      * <p>Device-trust ("remember this device") is deliberately left intact — it
      * is designed to survive logout so the next login on that device can still
      * skip the MFA challenge; a password change / MFA-disable is what clears it.
@@ -1171,21 +1295,58 @@ public class AuthService implements ApplicationEventPublisherAware {
      * returns 200.
      */
     @Transactional
-    public void revokeSessionOnLogout(String subject) {
+    public void revokeSessionOnLogout(String token) {
+        String subject = jwtUtil.extractEmail(token);
         if (subject == null || subject.isBlank()) {
             return;
         }
-        User user = (subject.contains("@")
-                ? userRepository.findByEmail(subject)
-                : userRepository.findByPhoneNumber(subject))
-                .orElse(null);
+        User user = findBySubject(subject).orElse(null);
         if (user == null) {
             return;
         }
+        Instant now = Instant.now();
+        if (!speaksForALiveSession(token, user, now)) {
+            log.info("Logout with a token whose session had already ended — nothing else changed userId={}",
+                    user.getId());
+            return;
+        }
         bumper().bump(user);
-        int revoked = refreshTokenRepository.revokeAllForUser(user.getId(), Instant.now());
+        int revoked = refreshTokenRepository.revokeAllForUser(user.getId(), now);
         log.info("Logout revoked session userId={} newTokenVersion={} revokedRefreshTokens={}",
                 user.getId(), user.getTokenVersion(), revoked);
+    }
+
+    /**
+     * Whether the session {@code token} belongs to is still going, so that signing
+     * out with it ends the account's sessions.
+     *
+     * <ul>
+     *   <li><b>A refresh token:</b> while ANY token of its chain is live, not only
+     *       itself. One that was already renewed still speaks for its session: it
+     *       may be the owner signing out of a session somebody else renewed. Once
+     *       the whole chain has ended (a sign-out, a newer sign-in, expiry) it ends
+     *       nothing.</li>
+     *   <li><b>An access token:</b> while it carries the account's current version;
+     *       or while a chain that already existed when it was issued is live, because
+     *       a role change ends access tokens and leaves the refresh tokens alone. A
+     *       token from before a newer sign-in finds no such chain: that sign-in
+     *       ended them all.</li>
+     * </ul>
+     */
+    private boolean speaksForALiveSession(String token, User user, Instant now) {
+        if (jwtUtil.isRefreshToken(token)) {
+            return refreshTokenRepository.findByTokenHash(RefreshTokenService.sha256(token))
+                    .map(row -> refreshTokenRepository.isFamilyLive(row.getFamilyId(), now))
+                    .orElse(false);
+        }
+        if (user.isActive() && jwtUtil.extractTokenVersion(token) == user.getTokenVersion()) {
+            return true;
+        }
+        java.util.Date issuedAt = jwtUtil.parseClaims(token).getIssuedAt();
+        // iat is cut to the second and the sign-in's refresh row is written just
+        // before it, so that row can carry a later part of the same second.
+        return issuedAt != null && refreshTokenRepository.hasLiveFamilyStartedBefore(
+                user.getId(), issuedAt.toInstant().plusSeconds(1), now);
     }
 
     /**

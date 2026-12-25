@@ -208,7 +208,7 @@ class LoginRateLimiterTest {
         limiter.checkRefresh("alice@example.com", "1.2.3.4");
 
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:id:" + LoginRateLimiter.identifierRef("alice@example.com", "1.2.3.4")), any());
-        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:refresh:id:" + LoginRateLimiter.identifierRef("alice@example.com")), any());
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:refresh:id:" + LoginRateLimiter.identifierRef("alice@example.com", "1.2.3.4")), any());
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:login:ip:1.2.3.4"), any());
         verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyed("auth:rl:refresh:ip:1.2.3.4"), any());
     }
@@ -287,6 +287,46 @@ class LoginRateLimiterTest {
 
     private static List<String> keyedContaining(String fragment) {
         return argThat(keys -> keys != null && !keys.isEmpty() && keys.get(0).contains(fragment));
+    }
+
+    @Test
+    void refresh_thePerSubjectBucket_isPerAddress() {
+        // Counted for the account alone, one address sending an old token eleven
+        // times a minute kept the owner's own renewals answering 429.
+        when(incrementOf(k -> true)).thenReturn(1L);
+
+        limiter.checkRefresh("alice@example.com", "ip:203.0.113.7");
+        limiter.checkRefresh("alice@example.com", "ip:198.51.100.4");
+
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
+                eq(List.of("auth:rl:refresh:id:" + LoginRateLimiter.identifierRef("alice@example.com", "ip:203.0.113.7"))), any());
+        verify(redis).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
+                eq(List.of("auth:rl:refresh:id:" + LoginRateLimiter.identifierRef("alice@example.com", "ip:198.51.100.4"))), any());
+    }
+
+    @Test
+    void changePassword_hasTheSignInsCaps_inBucketsOfItsOwn() {
+        // Per account and address.
+        when(incrementOf(k -> k.contains(":ip:"))).thenReturn(1L);
+        when(incrementOf(k -> k.contains(":id:"))).thenReturn((long) LOGIN_ID_MAX);
+        limiter.checkChangePassword("alice@example.com", "1.2.3.4");
+        when(incrementOf(k -> k.contains(":id:"))).thenReturn(LOGIN_ID_MAX + 1L);
+        LoginRateLimiter.RateLimitedException perAccount = assertThrows(LoginRateLimiter.RateLimitedException.class,
+                () -> limiter.checkChangePassword("alice@example.com", "1.2.3.4"));
+        assertEquals("Too many change-password attempts on this account; try again shortly", perAccount.getMessage());
+        assertEquals(WINDOW_SECONDS, perAccount.getRetryAfterSeconds());
+
+        // Per address, whoever's token it is, and for a token with no subject.
+        when(incrementOf(k -> k.contains(":ip:"))).thenReturn(LOGIN_IP_MAX + 1L);
+        assertThrows(LoginRateLimiter.RateLimitedException.class,
+                () -> limiter.checkChangePassword(null, "1.2.3.4"));
+
+        // Trying a password here never spends the sign-in's tries, nor the reverse.
+        verify(redis, atLeastOnce()).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
+                keyed("auth:rl:change-password:id:" + LoginRateLimiter.identifierRef("alice@example.com", "1.2.3.4")), any());
+        verify(redis, atLeastOnce()).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW),
+                keyed("auth:rl:change-password:ip:1.2.3.4"), any());
+        verify(redis, never()).execute(eq(LoginRateLimiter.INCREMENT_IN_WINDOW), keyedContaining(":login:"), any());
     }
 
     @Test

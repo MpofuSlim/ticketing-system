@@ -339,6 +339,45 @@ spring:
                     key-resolver: "#{@preAuthIpKeyResolver}"
                     rate-limiter: "#{@resilientRedisRateLimiter}"
 
+            # Changing a password: each try costs user-service a password hash,
+            # so it gets a budget of its own instead of the limiter-free /auth/**
+            # catch-all. IP-keyed: user-service reads the bearer only after this,
+            # so a key made from the header would be the caller's to choose.
+            # Fail-SAFE: it keeps throttling when Redis is down. user-service
+            # counts the wrong passwords themselves, per account. MUST precede
+            # the /auth/** catch-all below.
+            - id: auth-change-password-route
+              uri: lb://user-service
+              predicates:
+                - Path=/auth/change-password
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${AUTH_CHANGE_PASSWORD_RATE_LIMIT_REPLENISH_PER_SECOND:1}
+                    redis-rate-limiter.burstCapacity: ${AUTH_CHANGE_PASSWORD_RATE_LIMIT_BURST_CAPACITY:10}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@preAuthIpKeyResolver}"
+                    rate-limiter: "#{@resilientRedisRateLimiter}"
+
+            # Signing out: every call writes to user-service's database (the
+            # token's denylist row, the session's end, the audit row). Roomy,
+            # because one carrier address can stand for many customers. Shaped
+            # like the route above. MUST precede the /auth/** catch-all below.
+            - id: auth-logout-route
+              uri: lb://user-service
+              predicates:
+                - Path=/auth/logout
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${AUTH_LOGOUT_RATE_LIMIT_REPLENISH_PER_SECOND:5}
+                    redis-rate-limiter.burstCapacity: ${AUTH_LOGOUT_RATE_LIMIT_BURST_CAPACITY:50}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@preAuthIpKeyResolver}"
+                    rate-limiter: "#{@resilientRedisRateLimiter}"
+
             - id: user-auth-route
               uri: lb://user-service
               predicates:

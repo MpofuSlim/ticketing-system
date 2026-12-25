@@ -85,7 +85,7 @@ public class AccountSecurityNotificationListener {
 
     /**
      * "Something security-sensitive changed on your account" alert — password
-     * changed/reset, MFA on/off. Same both-channels, best-effort, brand-aware
+     * changed/reset, MFA on/off, the password change locked. Same both-channels, best-effort, brand-aware
      * treatment as the lockout alert, for the same reason: the user must hear
      * about it wherever we can reach them.
      */
@@ -164,6 +164,8 @@ public class AccountSecurityNotificationListener {
             case PASSWORD_RESET   -> "your " + brand + " account password was just reset.";
             case MFA_ENABLED      -> "two-factor authentication was just turned ON for your " + brand + " account.";
             case MFA_DISABLED     -> "two-factor authentication was just turned OFF for your " + brand + " account.";
+            case PASSWORD_CHANGE_LOCKED -> "changing the password on your " + brand + " account is paused, because "
+                    + "someone signed in to it entered the wrong current password too many times.";
         };
         String tail = event.type() == AccountSecurityAlertEvent.Type.MFA_ENABLED
                 ? "If this was you, no action is needed."

@@ -9,7 +9,9 @@ import java.time.Instant;
  * Append-only row in the {@code audit_events} table. Writes go
  * through {@code AuditService.record(...)} which manages a
  * REQUIRES_NEW transaction so audit failures don't break the
- * caller's flow and audit successes survive caller-side rollback.
+ * caller's flow and audit successes survive caller-side rollback, or
+ * through {@code AuditService.recordRequired(...)}, whose row commits
+ * with the change it describes.
  *
  * <p>Every field is non-functional from the application's point of
  * view — the rows exist purely for forensics, compliance reporting,

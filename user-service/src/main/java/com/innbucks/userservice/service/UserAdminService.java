@@ -525,7 +525,7 @@ public class UserAdminService {
         tokenVersionBumper.bump(user);
         User saved = userRepository.save(user);
         // Flushed BEFORE the required audit below, so any constraint failure
-        // surfaces here — never after an audit row describing it has committed.
+        // surfaces here as itself, never as a failed audit.
         userRepository.flush();
 
         log.info("Roles changed userId={} from={} to={} newTokenVersion={} by={}",

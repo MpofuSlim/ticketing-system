@@ -52,12 +52,19 @@ public class InMemoryLoginLockoutStore implements LoginLockoutStore {
         Instant locked = null;
         int attempts = 0;
         for (Map.Entry<Key, State> e : rows.entrySet()) {
-            if (e.getKey().userId() != userId || MFA_STEP.equals(e.getKey().address())) continue;
+            if (e.getKey().userId() != userId || MFA_STEP.equals(e.getKey().address())
+                    || CHANGE_PASSWORD_STEP.equals(e.getKey().address())) continue;
             State s = e.getValue();
             if (s.lockedAt(now) && (locked == null || s.lockedUntil().isAfter(locked))) locked = s.lockedUntil();
             if (!s.lockElapsedAt(now)) attempts = Math.max(attempts, s.failedAttempts());
         }
         return new Summary(locked, attempts);
+    }
+
+    @Override
+    public boolean hasLiveStrikes(long userId, Instant now) {
+        return rows.entrySet().stream()
+                .anyMatch(e -> e.getKey().userId() == userId && !e.getValue().lockElapsedAt(now));
     }
 
     @Override

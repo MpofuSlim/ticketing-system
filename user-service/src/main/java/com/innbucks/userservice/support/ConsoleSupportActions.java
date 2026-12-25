@@ -387,8 +387,11 @@ public class ConsoleSupportActions {
     }
 
     private String unlock(User user, Map<String, Object> metadata) {
+        // Since V59 every strike and lock is a row of the lockout store; the account's
+        // own columns only hold what was there before it. Either one is a lock to lift.
         boolean wasLocked = user.getFailedLoginAttempts() > 0 || user.getLockedUntil() != null
-                || user.getMfaFailedAttempts() > 0 || user.getMfaLockedUntil() != null;
+                || user.getMfaFailedAttempts() > 0 || user.getMfaLockedUntil() != null
+                || (loginLockoutStore != null && loginLockoutStore.hasLiveStrikes(user.getId(), clock.instant()));
         metadata.put("wasLocked", wasLocked);
         if (!wasLocked) return NOT_LOCKED_NEXT;
         user.setFailedLoginAttempts(0);

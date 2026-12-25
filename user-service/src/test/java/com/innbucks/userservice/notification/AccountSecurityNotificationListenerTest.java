@@ -152,6 +152,20 @@ class AccountSecurityNotificationListenerTest {
     }
 
     @Test
+    void passwordChangeLocked_tellsTheOwnerWhatHappened_andWhatToDo() {
+        listener.onSecurityAlert(alert(false, "ops@b.com", "+263771234567",
+                AccountSecurityAlertEvent.Type.PASSWORD_CHANGE_LOCKED));
+
+        String expected = "Hi Tariro,\n\nFor your security, changing the password on your InnBucks Foundry account is "
+                + "paused, because someone signed in to it entered the wrong current password too many times. "
+                + "If this wasn't you, reset your password immediately and contact support.\n\n"
+                + "— The InnBucks Foundry Team";
+        verify(email).sendEmail(eq("ops@b.com"), contains("InnBucks Foundry"), eq(expected),
+                eq("SECURITY-PASSWORD_CHANGE_LOCKED-7"));
+        verify(sms).sendSms(eq("+263771234567"), eq(expected), eq("SECURITY-PASSWORD_CHANGE_LOCKED-7"));
+    }
+
+    @Test
     void securityAlert_emailFailure_smsStillSent() {
         doThrow(new NotificationDeliveryException("gw down"))
                 .when(email).sendEmail(anyString(), anyString(), anyString(), anyString());

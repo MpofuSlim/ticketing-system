@@ -21,6 +21,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -108,5 +109,24 @@ class AuditDeferredWriteTest {
         beginCallerTransaction();
         record();
         verify(repo).save(any(AuditEvent.class));
+    }
+
+    /**
+     * A required row (user-service only) locks the chain head in the caller's own
+     * transaction. A best-effort row written at once after it, in a transaction of
+     * its own, would wait for that lock, and so for its own caller, for ever.
+     */
+    @Test
+    void afterARequiredRow_theRowWaitsForTheCaller_evenWithDeferralOff() {
+        service.setDeferInTransaction(false);
+        beginCallerTransaction();
+        service.recordRequired(AuditEventType.USER_ROLES_CHANGED, "admin@example.com", AuditService.ACTOR_TYPE_USER,
+                "42", AuditService.TARGET_TYPE_USER, Map.of(), AuditContext.none());
+        record();
+        verify(repo, times(1)).save(any(AuditEvent.class));
+
+        endCallerTransaction(TransactionSynchronization.STATUS_COMMITTED);
+
+        verify(repo, timeout(5_000).times(2)).save(any(AuditEvent.class));
     }
 }

@@ -113,6 +113,14 @@ public class SalesAgentInviteService {
         }
     }
 
+    /** "Remember this device" trust. Optional so a plain unit test can build this class with {@code new}. */
+    private DeviceTrustService deviceTrustService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setDeviceTrustService(DeviceTrustService deviceTrustService) {
+        this.deviceTrustService = deviceTrustService;
+    }
+
     public static final String NEXT_SIGN_IN = "SIGN_IN";
     public static final String CREATED_MESSAGE = "Portal invite sent";
     public static final String INSPECT_MESSAGE = "Invite is valid";
@@ -315,6 +323,10 @@ public class SalesAgentInviteService {
             // (password-reset rule) and tell the person on every channel.
             long version = tokenVersionBumper.bump(user);
             int refreshRevoked = refreshTokens.revokeAllForUser(user.getId(), Instant.now());
+            // Nor may a device remembered under the old password skip the second factor.
+            if (deviceTrustService != null) {
+                deviceTrustService.clearTrustForUser(user.getId());
+            }
             metadata.put("tokenVersion", version);
             metadata.put("refreshTokensRevoked", refreshRevoked);
             events.publishEvent(new AccountSecurityAlertEvent(user.getId(), user.getFirstName(), user.getEmail(),

@@ -9,6 +9,7 @@ import com.innbucks.userservice.repository.AuditChainHeadRepository;
 import com.innbucks.userservice.repository.AuditEventRepository;
 import com.innbucks.userservice.testsupport.AdminDispatchHarness;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,7 +19,9 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Map;
 import java.util.Optional;
@@ -32,6 +35,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -51,6 +55,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AuditRecordRequiredTest {
 
     private AuditEventRepository repo;
+    private AuditChainHeadRepository head;
+    private PlatformTransactionManager tx;
     private AuditService service;
     private SimpleMeterRegistry registry;
 
@@ -58,13 +64,31 @@ class AuditRecordRequiredTest {
     void setUp() {
         repo = mock(AuditEventRepository.class);
         when(repo.save(any(AuditEvent.class))).thenAnswer(inv -> inv.getArgument(0));
-        AuditChainHeadRepository head = mock(AuditChainHeadRepository.class);
+        head = mock(AuditChainHeadRepository.class);
         when(head.lockHead()).thenReturn(Optional.of(new AuditChainHead(1, null, null)));
-        PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
+        tx = mock(PlatformTransactionManager.class);
         when(tx.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         service = new AuditService(repo, head, new ObjectMapper(), tx, "test-audit-hmac-secret");
         registry = new SimpleMeterRegistry();
         ReflectionTestUtils.setField(service, "securityMetrics", new SecurityMetrics(registry));
+    }
+
+    @AfterEach
+    void endTheCallersTransaction() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+        TransactionSynchronizationManager.setActualTransactionActive(false);
+    }
+
+    private static void beginTheCallersTransaction() {
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+    }
+
+    private void recordRequired() {
+        service.recordRequired(AuditEventType.USER_ROLES_CHANGED, "admin@innbucks.co.zw",
+                AuditService.ACTOR_TYPE_USER, "42", AuditService.TARGET_TYPE_USER, Map.of(), AuditContext.none());
     }
 
     private double failed(String mode) {
@@ -121,6 +145,63 @@ class AuditRecordRequiredTest {
     }
 
     @Test
+    @DisplayName("a required row joins the caller's transaction; a best-effort one has its own")
+    void requiredRowIsPartOfTheCallersTransaction() {
+        ArgumentCaptor<TransactionDefinition> asked = ArgumentCaptor.forClass(TransactionDefinition.class);
+
+        recordRequired();
+        service.recordSuccess(AuditEventType.AUTH_LOGIN_SUCCESS, "42",
+                AuditService.ACTOR_TYPE_USER, "42", AuditService.TARGET_TYPE_USER, null, AuditContext.none());
+
+        verify(tx, times(2)).getTransaction(asked.capture());
+        // REQUIRES_NEW here would ask the pool for a second connection while the
+        // caller holds its first.
+        assertThat(asked.getAllValues()).extracting(TransactionDefinition::getPropagationBehavior)
+                .containsExactly(TransactionDefinition.PROPAGATION_REQUIRED,
+                        TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    }
+
+    @Test
+    @DisplayName("the caller's own changes are flushed before the chain head is locked, and the row is flushed too")
+    void flushesTheCallersChangesFirst() {
+        beginTheCallersTransaction();
+
+        recordRequired();
+
+        InOrder order = inOrder(repo, head);
+        order.verify(repo).flush();
+        order.verify(head).lockHead();
+        order.verify(repo).save(any(AuditEvent.class));
+        order.verify(head).save(any(AuditChainHead.class));
+        order.verify(repo).flush();
+        order.verifyNoMoreInteractions();
+    }
+
+    @Test
+    @DisplayName("a constraint the caller's change breaks reaches it as itself, never as a failed audit")
+    void theCallersOwnErrorIsNotAnAuditFailure() {
+        beginTheCallersTransaction();
+        doThrow(new DataIntegrityViolationException("uq_users_email_upper")).when(repo).flush();
+
+        assertThatThrownBy(this::recordRequired)
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessage("uq_users_email_upper");
+        verify(head, never()).lockHead();
+        assertThat(failed("required")).isZero();
+    }
+
+    @Test
+    @DisplayName("a row the database refuses only when it is flushed is audit_unavailable too")
+    void aRowRefusedAtTheFlushThrows() {
+        doThrow(new DataIntegrityViolationException("simulated outage")).when(repo).flush();
+
+        assertThatThrownBy(this::recordRequired)
+                .isInstanceOf(AuditUnavailableException.class)
+                .hasCauseInstanceOf(DataIntegrityViolationException.class);
+        assertThat(failed("required")).isEqualTo(1.0);
+    }
+
+    @Test
     @DisplayName("a best-effort row that cannot be written is swallowed — but counted")
     void bestEffortFailureIsCounted() {
         when(repo.save(any(AuditEvent.class))).thenThrow(new DataIntegrityViolationException("simulated outage"));
@@ -150,10 +231,10 @@ class AuditRecordRequiredTest {
 
     // -- the required audit is the LAST statement ------------------------------
     //
-    // The row commits in its own transaction, so anything that could still fail
-    // after it would leave a committed row describing a rolled-back change. These
-    // pin the order: the change is made and flushed (and, for a PLATFORM removal,
-    // the holders bumped) BEFORE the audit is asked for.
+    // It locks the chain head until the caller commits, and every other audit row
+    // waits for that lock, so nothing may be changed or locked after it. These pin
+    // the order: the change is made and flushed (and, for a PLATFORM removal, the
+    // holders bumped) BEFORE the audit is asked for.
 
     @Test
     @DisplayName("setRoles: the roles are changed, the token bumped and the row flushed before the audit")
