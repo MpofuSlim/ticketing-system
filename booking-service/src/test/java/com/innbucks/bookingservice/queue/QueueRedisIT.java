@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -24,6 +25,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -239,6 +241,55 @@ class QueueRedisIT {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void aJoinThatIsNotAnsweredInTime_givesThePlaceBack_soTheNumberCanJoinAgain() {
+        clock.set(Instant.parse("2026-12-10T07:30:00Z"));
+        String phone = "+263771000060";
+        QueueService slow = queueOver(new QueueStore(redis) {
+            @Override
+            public Join join(UUID event, String joining, String entryHash, Double preOpenScore, long nowMillis,
+                             Config config, Duration ttl) {
+                super.join(event, joining, entryHash, preOpenScore, nowMillis, config, ttl);
+                throw new QueryTimeoutException("Redis command timed out");
+            }
+        });
+
+        assertCode(() -> slow.join(eventId, phone, null, window(EventSalesWindowDTO.ON_SALE, 60)),
+                QueueService.QUEUE_UNAVAILABLE);
+
+        assertThat(store.entryOf(eventId, phone)).isEmpty();
+        assertThat(redis.keys("bq:{" + eventId + "}:entry:*")).isEmpty();
+        assertThat(queue.join(eventId, phone, null, window(EventSalesWindowDTO.ON_SALE, 60)).position())
+                .isEqualTo(1);
+    }
+
+    @Test
+    void aJoinWhosePlaceCannotBeRead_isGivenBackToo_andTheOthersKeepTheirPlaces() {
+        clock.set(Instant.parse("2026-12-10T07:30:00Z"));
+        QueueService.Standing ahead = queue.join(eventId, "+263771000061", null,
+                window(EventSalesWindowDTO.ON_SALE, 60));
+        QueueService slow = queueOver(new QueueStore(redis) {
+            @Override
+            public Optional<Long> rank(UUID event, String entryHash) {
+                throw new QueryTimeoutException("Redis command timed out");
+            }
+        });
+
+        assertCode(() -> slow.join(eventId, "+263771000062", null, window(EventSalesWindowDTO.ON_SALE, 60)),
+                QueueService.QUEUE_UNAVAILABLE);
+
+        assertThat(redis.opsForZSet().zCard(QueueStore.lineKey(eventId))).isEqualTo(1);
+        assertThat(queue.status(eventId, ahead.queueToken()).position()).isEqualTo(1);
+        assertThat(queue.join(eventId, "+263771000062", null, window(EventSalesWindowDTO.ON_SALE, 60)).position())
+                .isEqualTo(2);
+    }
+
+    /** The queue over a store whose answers the test controls. */
+    private QueueService queueOver(QueueStore answers) {
+        return new QueueService(answers, new SimpleMeterRegistry(), Duration.ofMinutes(10), Duration.ofDays(7),
+                clock);
     }
 
     @Test

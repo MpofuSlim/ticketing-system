@@ -162,17 +162,39 @@ public class QueueService {
             String token = randomToken();
             String entryHash = hash(token);
             Double preOpenScore = opensAt != null && now < opensAt ? RANDOM.nextDouble() : null;
-            QueueStore.Join join = store.join(eventId, phone, entryHash, preOpenScore, now, config, keyTtl);
-            if (join.outcome() == QueueStore.JoinOutcome.EXISTS) {
-                // Another join for the phone won the race.
-                joins.get("already_in_queue").increment();
-                throw new ApiProblemException(HttpStatus.CONFLICT, ALREADY_IN_QUEUE, ALREADY_IN_QUEUE_MESSAGE);
+            Standing standing;
+            try {
+                QueueStore.Join join = store.join(eventId, phone, entryHash, preOpenScore, now, config, keyTtl);
+                if (join.outcome() == QueueStore.JoinOutcome.EXISTS) {
+                    // Another join for the phone won the race.
+                    joins.get("already_in_queue").increment();
+                    throw new ApiProblemException(HttpStatus.CONFLICT, ALREADY_IN_QUEUE, ALREADY_IN_QUEUE_MESSAGE);
+                }
+                standing = standing(eventId, entryHash, token, new QueueStore.Entry(phone, null, null), now);
+            } catch (ApiProblemException ex) {
+                throw ex;
+            } catch (RuntimeException ex) {
+                // No answer, but the place may have been taken all the same, and
+                // the buyer is about to hear "try again" without its token. Give
+                // it back, or their number would hold a place nobody can use.
+                giveBack(eventId, phone, entryHash);
+                throw ex;
             }
             joins.get("joined").increment();
             log.info("Queue joined eventId={} phone={} beforeOpen={}", eventId, MsisdnMasking.mask(phone),
                     preOpenScore != null);
-            return standing(eventId, entryHash, token, new QueueStore.Entry(phone, null, null), now);
+            return standing;
         });
+    }
+
+    /** Best effort: the script follows the join on the same connection, so it lands after it. */
+    private void giveBack(UUID eventId, String phone, String entryHash) {
+        try {
+            store.leave(eventId, phone, entryHash);
+        } catch (RuntimeException ex) {
+            log.warn("Queue place not given back after an unanswered join eventId={} phone={} reason={}", eventId,
+                    MsisdnMasking.mask(phone), ex.getClass().getSimpleName());
+        }
     }
 
     /** Where the holder of {@code token} stands now; gives the pass when it is their turn. Redis only. */

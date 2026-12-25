@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
@@ -208,13 +209,23 @@ public class IdempotencyFilter extends OncePerRequestFilter {
      * caller's {@code finally}, so a retry with this key runs again rather than
      * being answered 409 for the rest of the reservation's TTL.
      *
-     * @return whether the completed entry was stored
+     * <p>A write that got no answer in time is different: Redis may still apply
+     * it, so the key is left as it is. Deleting it could remove the stored
+     * answer, and a retry would then book again. If the write never lands, the
+     * reservation lapses by itself within {@link #RESERVATION_TTL_SECONDS}.
+     *
+     * @return whether to leave the key as it is (stored, or perhaps stored);
+     *         false = nothing was stored, release the reservation
      */
     private boolean storeCompleted(String cacheKey, StoredResponse snapshot, String key, String scope,
                                    long ttlSeconds) {
         try {
             store.put(cacheKey, snapshot, ttlSeconds);
             log.debug("Idempotency cache store key={} scope={} status={}", key, scope, snapshot.status());
+            return true;
+        } catch (QueryTimeoutException e) {
+            log.warn("Idempotency cache store UNANSWERED key={} scope={} status={}; the response is delivered "
+                    + "and the key is left as it is", key, scope, snapshot.status());
             return true;
         } catch (RuntimeException e) {
             log.warn("Idempotency cache store FAILED key={} scope={} status={}; the response is delivered, "

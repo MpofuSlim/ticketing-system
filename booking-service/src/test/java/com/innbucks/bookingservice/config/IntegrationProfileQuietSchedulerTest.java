@@ -21,7 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * No interval job may tick during an integration test (TIC-170).
  *
- * <p>Every IT context runs its own one-thread scheduler. A {@code fixedDelay}
+ * <p>Every IT context runs a scheduler of its own. A {@code fixedDelay}
  * job with no initial delay ticks as the context starts, inside whichever test
  * runs first; a job on a short delay ticks again during later ones. Such a tick
  * added a statement to {@code LazyAssociationsPostgresIT}'s counts (the expiry

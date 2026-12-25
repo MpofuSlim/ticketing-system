@@ -514,6 +514,13 @@ keep-alive could not renew the lock of the job holding its thread. Never
 lock a job that tends per-pod memory (`LoginRateLimiter.purgeFallbackWindows`):
 it has to run on every replica.
 
+**booking-service's jobs have a thread each too (2026-12-25):**
+`spring.task.scheduling.pool.size: 10`, on Boot's own scheduler. All ten used to
+share Boot's default of one, so a reminder run, which sends its messages one
+after another, kept the expiry sweep and the on-sale queue's admissions waiting
+until it was done. Its `SchedulingPoolTest` counts the `@Scheduled` methods, so
+a new job raises the number in the same change.
+
 So **do not** reintroduce explicit `http://host:port` inter-service URLs in
 code or `*_SERVICE_URL` / `*_SERVICE_URI` env vars — the map is the one place
 addresses live. The only deliberately non-discovery clients are the external
@@ -1003,6 +1010,22 @@ design; neither works alone.
   `RedisEvictionPolicyDrift` (must never fire under `noeviction`),
   `RedisKeysWithoutTtl` (`keys − expires > 0` for an hour — the rule above,
   enforced), `RedisDown`, `RedisExporterDown`.
+- **Every service bounds its wait for Redis** (`spring.data.redis.timeout`
+  500 ms, `connect-timeout` 1 s; `REDIS_COMMAND_TIMEOUT` /
+  `REDIS_CONNECT_TIMEOUT` move all six). The gateway, user- and seat-service
+  had it; booking, event and payment waited Lettuce's default 60 s until
+  2026-12-25, and `JwtFilter` asks Redis twice per signed-in request. Each
+  service's `RedisTimeoutConfigTest` pins it, and a new service that uses Redis
+  sets it too. The two session checks log one line per failure, never a stack
+  trace.
+  - **A write that times out may still be applied.** Redis runs it after we
+    stopped waiting, so "timed out" is never "not stored". booking-service
+    has the two places where that matters: a stored answer
+    (`IdempotencyFilter.storeCompleted`) leaves its key alone on a timeout and
+    releases it only on a real refusal, so a retry never books twice; and a
+    queue join with no answer gives the place back (`QueueStore.leave`), so
+    the number can join again. A new write whose caller acts on failure
+    decides this on purpose.
 - **Changing the args restarts `redis-0`.** It has `appendonly yes` on a PVC,
   so a restart replays the AOF and loses no keys, but for its few seconds
   every caller is on its outage path. The policy itself is live-switchable —
@@ -2171,6 +2194,20 @@ none, so it worked there as a signed-in session for days, after sign-out too.
   refused the same way. A new service's JwtFilter copies the check.
 - Pinned by each service's `JwtFilterParseOnceTest.aRefreshToken_*` and
   `AuthServiceTest.changePassword_refusesARefreshTokenAsItsBearer`.
+
+## No service keeps a server session (2026-12-25)
+
+**Every security chain is `SessionCreationPolicy.STATELESS` (user, booking,
+event, seat, payment): each request carries its own token, and nothing is kept
+about a caller between requests.** payment-service always was; the other four
+ran on Spring Security's default, which opens a server session for a refused
+request, for a form sign-in that no service here has. No response sets a
+session cookie any more; nothing ever read one.
+
+- Nothing may read `HttpSession`. State between requests lives in the token,
+  Postgres or Redis.
+- A new service's chain says STATELESS and carries the test: each module's
+  `NoServerSessionTest`, through its real `SecurityConfig`.
 
 ## A sign-out can't be outrun by a refresh in flight (user-service, 2026-12-16)
 
@@ -4813,7 +4850,7 @@ query per category under every seat query.
   one lock order".)
 
 - **No interval job ticks during a booking-service IT (TIC-170).** Every IT
-  context has its own scheduler with ONE thread. A `fixedDelay` job with no
+  context has a scheduler of its own. A `fixedDelay` job with no
   initial delay ticks as the context starts, inside the first test. That added
   the expiry sweep's candidate query to `LazyAssociationsPostgresIT`'s
   extend-hold count (5, not 4). A tick that calls a mocked client while a test
@@ -5866,6 +5903,10 @@ per-buyer limit (TIC-53). The bot check (Turnstile) is PR 2.
   more than once while it lasts; the per-buyer limit and one-open-booking rule
   (TIC-53) bound that. **A Redis that cannot answer is 503 `QUEUE_UNAVAILABLE`,
   never a booking without a pass.** The box office and sales agents skip it.
+- **A join that gets no answer in time gives its place back**
+  (`QueueStore.leave`; the buyer is told 503 `QUEUE_UNAVAILABLE`). Without it
+  the number would hold a place whose token nobody was given, and joining again
+  would be `ALREADY_IN_QUEUE`. Taking a place out never moves anyone back.
 - **The queue token is stored only as its SHA-256** (the line and the entry
   are keyed on it). The pass is kept in the buyer's entry, so a repeat poll
   answers the same pass, and is looked up at booking by its SHA-256; reading it

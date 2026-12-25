@@ -56,6 +56,13 @@ spring:
   task:
     execution:
       mode: force
+    # A thread for every @Scheduled job (SchedulingPoolTest counts them). Boot's
+    # default is ONE for all of them, so a reminder run, which sends its
+    # messages one after another, kept the expiry sweep and the queue's
+    # admissions waiting until it was done. A job still never overlaps itself.
+    scheduling:
+      pool:
+        size: 10
 
   flyway:
     enabled: ${FLYWAY_ENABLED:true}
@@ -67,6 +74,16 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
+      # Bounded, as in user-service and seat-service. Lettuce's default is 60 s,
+      # and JwtFilter asks Redis twice on every signed-in request, so a Redis
+      # that stalls would hold every request thread for minutes. Each caller
+      # already has its answer for "Redis didn't reply": the session checks fail
+      # open (the token's 15 minutes are the backstop), the queue and the
+      # admission pass answer 503, a reservation that can't be taken is a 500
+      # before the booking runs. A timed-out WRITE may still be applied: see
+      # IdempotencyFilter.storeCompleted and QueueService.join.
+      timeout: ${REDIS_COMMAND_TIMEOUT:500ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:1s}
       repositories:
         enabled: false
 

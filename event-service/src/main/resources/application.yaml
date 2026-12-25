@@ -47,6 +47,12 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
+      # Bounded, as in user-service and seat-service. Lettuce's default is 60 s,
+      # and JwtFilter asks Redis twice on every signed-in request, so a Redis
+      # that stalls would hold every request thread for minutes. Both checks
+      # fail open; the token's 15 minutes are the backstop.
+      timeout: ${REDIS_COMMAND_TIMEOUT:500ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:1s}
       repositories:
         enabled: false
 
