@@ -42,3 +42,14 @@ CVE-2026-38754
 # gate on 2026-12-18. Replace with a 'busybox>=1.37.0-r35' floor in the
 # Dockerfile as soon as 3.24 ships it. Review by 2026-12-31.
 CVE-2026-124747
+
+# @mpofuslim — CVE-2026-142242 (HIGH), io.jsonwebtoken:jjwt-impl: the payload of
+# an ENCRYPTED token (a JWE) is unpacked with no size limit. Every release up to
+# 0.13.0, the newest, is listed (checked 2026-12-25), so there is no version to
+# raise to. Nothing here decrypts a token: every JwtUtil refuses anything but a
+# three-part signed token before jjwt sees it, and no other parser holds a key to
+# decrypt with (EncryptedTokensRefusedTest in each service). It failed ci.yml's
+# osv-scan on 2026-12-25; waived here before it fails the Release gate. Raise
+# jjwt.version in the root pom, and drop this entry and osv-scanner.toml's, as
+# soon as a fixed release is out. Review by 2027-01-31.
+CVE-2026-142242

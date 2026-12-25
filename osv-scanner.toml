@@ -26,4 +26,14 @@
 #   ignoreUntil = 2027-03-01
 #   reason = "@mpofuslim: test scope only, never in an image; no fixed release yet"
 #
-# (Empty: every HIGH/CRITICAL finding is currently fixed by a pom override.)
+# CVE-2026-142242: jjwt unpacks the payload of an ENCRYPTED token (a JWE) with no
+# size limit. Every release up to 0.13.0, the newest, is listed (checked
+# 2026-12-25), so there is no version to raise to. Nothing here decrypts a token:
+# every JwtUtil refuses anything but a three-part signed token before jjwt sees
+# it, and no other parser holds a key to decrypt with. EncryptedTokensRefusedTest
+# pins that in each service. Raise jjwt.version in the root pom, and drop this
+# entry and .trivyignore's, as soon as a fixed release is out.
+[[IgnoredVulns]]
+id = "GHSA-j78m-9g88-c867"
+ignoreUntil = 2027-01-31
+reason = "@mpofuslim: no fixed jjwt release yet; it needs a service that decrypts encrypted tokens and none here does (EncryptedTokensRefusedTest in each service)"
