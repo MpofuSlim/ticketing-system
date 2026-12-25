@@ -5784,8 +5784,8 @@ what a client sends or reads.
       after it, whatever `audit.defer-in-transaction` says: a transaction of its
       own would wait for the head the caller holds, for ever.
     - Pinned by `AuditRecordRequiredTest`, `AuditDeferredWriteTest` and
-      `RequiredAuditOnOneConnectionPostgresIT` (works with one free connection;
-      eight changes at once over four).
+      `RequiredAuditOnOneConnectionPostgresIT` (works with one connection in the
+      pool; eight changes at once over four).
   - `audit.defer-in-transaction` (default true) switches it off. The `test` and
     `it` profiles set it false, so ITs that read audit rows right after a call
     keep reading them synchronously.
@@ -8795,6 +8795,15 @@ called-out reason, not a silent revert.**
   `mirror.gcr.io/moby/buildkit:buildx-stable-1` and mirrors `docker.io`
   (the `eclipse-temurin` base images) through `buildkitd-config-inline`. A new
   base image must be on the mirror too.
+- **user-service's database tests share ONE Postgres of 100 connections**, and
+  every distinct set of `@MockitoBean`s or test properties is a Spring context
+  cached until the run ends, with a connection pool of its own. On 2026-12-25
+  they ran out (`FATAL: sorry, too many clients already`, a context that fails to
+  load, in a different class each run because the order varies).
+  `application-it.yaml` now keeps one idle connection per context, which took the
+  peak from 93 to 57. Reuse an existing mock set where you can, and a test that
+  needs a small pool shrinks it, never fills it
+  (`RequiredAuditOnOneConnectionPostgresIT`).
 - **Only a job that runs `verify` saves setup-java's Maven cache.** Its key is
   the poms' hash alone, shared by CI, Release and Qodana, and a saved key is
   never overwritten. Qodana runs `test-compile` (no surefire/failsafe) and

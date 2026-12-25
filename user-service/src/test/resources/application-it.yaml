@@ -1,6 +1,10 @@
 spring:
   datasource:
     driver-class-name: org.postgresql.Driver
+    hikari:
+      # The database tests share one Postgres of 100 connections, and every
+      # cached Spring context keeps a pool on it until the run ends.
+      minimum-idle: 1
   jpa:
     hibernate:
       ddl-auto: validate

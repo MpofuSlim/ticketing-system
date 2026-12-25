@@ -7,6 +7,7 @@ import com.innbucks.userservice.service.AuditEventType;
 import com.innbucks.userservice.testsupport.SessionRevocationItSupport;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,7 +15,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import javax.sql.DataSource;
-import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,29 +35,38 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * (real Postgres, the real pool, the real HTTP surface): the row is written in
  * the change's own transaction, on the connection it already holds.
  *
- * <p>The pool is made small by holding most of its connections, so the first
- * case is not a race: with one connection free there is none for a second one.
+ * <p>The pool is made SMALL for the test, never filled: the database tests of
+ * this module share one Postgres of 100 connections, and a pool keeps what it
+ * opened for minutes. With one connection in it, the first case is not a race:
+ * there is none for a second one.
  */
 class RequiredAuditOnOneConnectionPostgresIT extends SessionRevocationItSupport {
 
     @Autowired private DataSource dataSource;
     @Autowired private AuditEventRepository auditEvents;
 
-    private final List<Connection> held = new ArrayList<>();
+    private HikariDataSource pool;
+    private int maximum;
 
-    @AfterEach
-    void giveTheConnectionsBack() throws SQLException {
-        for (Connection c : held) {
-            c.close();
-        }
+    @BeforeEach
+    void rememberThePool() throws SQLException {
+        pool = dataSource.unwrap(HikariDataSource.class);
+        maximum = pool.getMaximumPoolSize();
     }
 
-    /** Leaves exactly {@code free} of the pool's connections for the service. */
-    private void leaveFree(int free) throws SQLException {
-        int max = dataSource.unwrap(HikariDataSource.class).getMaximumPoolSize();
-        for (int i = 0; i < max - free; i++) {
-            held.add(dataSource.getConnection());
+    @AfterEach
+    void putThePoolBack() {
+        pool.setMaximumPoolSize(maximum);
+    }
+
+    /** From here until the test ends the service has {@code size} connections, not one more. */
+    private void shrinkThePoolTo(int size) throws InterruptedException {
+        pool.setMaximumPoolSize(size);
+        pool.getHikariPoolMXBean().softEvictConnections();
+        for (int i = 0; i < 100 && pool.getHikariPoolMXBean().getTotalConnections() > size; i++) {
+            Thread.sleep(50);
         }
+        assertThat(pool.getHikariPoolMXBean().getTotalConnections()).isLessThanOrEqualTo(size);
     }
 
     private static UsernamePasswordAuthenticationToken platformOwner() {
@@ -90,10 +99,10 @@ class RequiredAuditOnOneConnectionPostgresIT extends SessionRevocationItSupport 
     }
 
     @Test
-    @DisplayName("switching shop staff off and on works with a single free connection")
+    @DisplayName("switching shop staff off and on works with a single connection")
     void aRequiredAudit_needsNoSecondConnection() throws Exception {
         User cashier = cashier();
-        leaveFree(1);
+        shrinkThePoolTo(1);
 
         mockMvc.perform(post("/admin/shop-staff/{userUuid}/deactivate", cashier.getUserUuid())
                 .with(authentication(platformOwner()))).andExpect(status().isOk());
@@ -106,22 +115,22 @@ class RequiredAuditOnOneConnectionPostgresIT extends SessionRevocationItSupport 
     }
 
     @Test
-    @DisplayName("more switch-offs at once than there are free connections all finish")
+    @DisplayName("more switch-offs at once than there are connections all finish")
     void aBurst_neverWaitsForItself() throws Exception {
         int burst = 8;
         List<User> cashiers = new ArrayList<>();
         for (int i = 0; i < burst; i++) {
             cashiers.add(cashier());
         }
-        leaveFree(4);
+        shrinkThePoolTo(4);
 
         CountDownLatch start = new CountDownLatch(1);
-        ExecutorService pool = Executors.newFixedThreadPool(burst);
+        ExecutorService threads = Executors.newFixedThreadPool(burst);
         List<Integer> answers = new ArrayList<>();
         try {
             List<Future<Integer>> results = new ArrayList<>();
             for (User cashier : cashiers) {
-                results.add(pool.submit(() -> {
+                results.add(threads.submit(() -> {
                     start.await();
                     return switchStaff(cashier, "deactivate");
                 }));
@@ -131,7 +140,7 @@ class RequiredAuditOnOneConnectionPostgresIT extends SessionRevocationItSupport 
                 answers.add(f.get(60, TimeUnit.SECONDS));
             }
         } finally {
-            pool.shutdownNow();
+            threads.shutdownNow();
         }
 
         assertThat(answers).hasSize(burst).containsOnly(200);
