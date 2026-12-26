@@ -1,6 +1,7 @@
 package com.innbucks.bookingservice.security;
 
 import com.innbucks.bookingservice.controller.BookingController;
+import com.innbucks.bookingservice.controller.GuestListController;
 import com.innbucks.bookingservice.controller.InvoiceController;
 import com.innbucks.bookingservice.controller.OrganizerReportController;
 import com.innbucks.bookingservice.controller.ScanReportController;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -46,6 +48,10 @@ class PlatformStaffRoleMatrixTest {
 
     private static final String OFFICER = "PRODUCT_OFFICER";
     private static final String MANAGER = "PRODUCT_MANAGER";
+    /** Every handler of {@link GuestListController}: guests' names, emails and phone numbers. */
+    private static final List<String> GUEST_LISTS = List.of("/by-category/{categoryId}", "/by-event/{eventId}",
+            "/by-event/{eventId}/guest-list", "/by-event/{eventId}/guest-list/export",
+            "/by-event/{eventId}/ticket-types");
 
     // ---------- isPlatformStaff: the single definition of "sees everything" ----------
 
@@ -127,10 +133,9 @@ class PlatformStaffRoleMatrixTest {
     @Test
     @DisplayName("REPORTS: both reporting roles can read bookings, invoices, scan and organizer reports")
     void reportEndpoints_grantBothRoles() {
-        List<String> bookingReports = List.of("/by-category/{categoryId}", "/by-event/{eventId}");
-        for (String path : bookingReports) {
-            assertThat(preAuthorizeFor(BookingController.class, path))
-                    .as("bookings report %s", path)
+        for (String path : GUEST_LISTS) {
+            assertThat(preAuthorizeFor(GuestListController.class, path))
+                    .as("guest list %s", path)
                     .contains(OFFICER).contains(MANAGER);
         }
 
@@ -188,15 +193,14 @@ class PlatformStaffRoleMatrixTest {
     @DisplayName("every endpoint in this matrix is actually gated — an ungated route fails open")
     void everyMatrixedEndpointIsGated() {
         record Route(Class<?> controller, String path) {}
-        List<Route> all = List.of(
-                new Route(BookingController.class, "/by-category/{categoryId}"),
-                new Route(BookingController.class, "/by-event/{eventId}"),
+        List<Route> all = new ArrayList<>(List.of(
                 new Route(BookingController.class, "/{id}/reverse"),
                 new Route(InvoiceController.class, ""),
                 new Route(InvoiceController.class, "/{id}"),
                 new Route(InvoiceController.class, "/generate"),
                 new Route(ScanReportController.class, "/events/{eventId}"),
-                new Route(TicketResendController.class, "/{id}/resend-ticket"));
+                new Route(TicketResendController.class, "/{id}/resend-ticket")));
+        GUEST_LISTS.forEach(path -> all.add(new Route(GuestListController.class, path)));
         for (Route r : all) {
             assertThat(preAuthorizeFor(r.controller(), r.path()))
                     .as("%s %s must carry a @PreAuthorize", r.controller().getSimpleName(), r.path())

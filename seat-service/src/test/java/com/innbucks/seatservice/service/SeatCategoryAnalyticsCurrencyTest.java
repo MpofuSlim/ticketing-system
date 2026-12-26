@@ -7,6 +7,7 @@ import com.innbucks.seatservice.dto.EventAnalyticsDTO;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
 import com.innbucks.seatservice.repository.SeatRepository;
+import com.innbucks.seatservice.testsupport.TicketTypes;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 
@@ -14,11 +15,11 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -60,13 +61,13 @@ class SeatCategoryAnalyticsCurrencyTest {
     void zwgRevenue_isListedApart_andNeverAddedToUsd() {
         when(categories.findByEventIdAndDeletedFalse(EVENT)).thenReturn(List.of(
                 category(VIP, "VIP", "100.00"), category(GA, "GA", "50.00")));
-        when(bookings.fetchBookingsByEvent(eq(EVENT), any())).thenReturn(Optional.of(List.of(
+        when(bookings.fetchTicketTypes(eq(EVENT), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
                 ticket(VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, "100.00", "USD"),
                 ticket(VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, "100.00", null),   // pre-V50: USD
                 ticket(VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, "3040.00", "ZWG"),
                 ticket(VIP, CategoryBookingDTO.BookingStatus.PENDING, "3040.00", "ZWG"),
                 ticket(GA, CategoryBookingDTO.BookingStatus.CONFIRMED, "1520.00", "ZWG"),
-                ticket(GA, CategoryBookingDTO.BookingStatus.CANCELLED, "1520.00", "ZWG"))));
+                ticket(GA, CategoryBookingDTO.BookingStatus.CANCELLED, "1520.00", "ZWG")));
 
         EventAnalyticsDTO result = service().getEventAnalytics(EVENT, null, "staff@example.com", true, 0, 20, null);
 
@@ -99,9 +100,9 @@ class SeatCategoryAnalyticsCurrencyTest {
     @Test
     void aUsdOnlyEvent_readsAsBefore_withNoOtherCurrencies() {
         when(categories.findByEventIdAndDeletedFalse(EVENT)).thenReturn(List.of(category(VIP, "VIP", "100.00")));
-        when(bookings.fetchBookingsByEvent(eq(EVENT), any())).thenReturn(Optional.of(List.of(
+        when(bookings.fetchTicketTypes(eq(EVENT), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
                 ticket(VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, "100.00", null),
-                ticket(VIP, CategoryBookingDTO.BookingStatus.PENDING, "100.00", "USD"))));
+                ticket(VIP, CategoryBookingDTO.BookingStatus.PENDING, "100.00", "USD")));
 
         EventAnalyticsDTO result = service().getEventAnalytics(EVENT, null, "staff@example.com", true, 0, 20, null);
 

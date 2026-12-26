@@ -1,5 +1,6 @@
 package com.innbucks.seatservice.client;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.innbucks.seatservice.config.CorrelationIdPropagatingInterceptor;
@@ -18,6 +19,8 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -28,7 +31,7 @@ import java.util.UUID;
 /**
  * Thin wrapper around RestClient calling booking-service. seat-service is on
  * the analytics path only; booking-service downtime should NOT take this
- * endpoint down. {@link #fetchBookingsByCategory} returns an empty Optional
+ * endpoint down. {@link #fetchTicketTypes} returns an empty Optional
  * on any failure (timeout, 5xx, parsing) so the caller can degrade
  * gracefully and tell the consumer that booking data is stale.
  */
@@ -265,7 +268,7 @@ public class BookingServiceClient {
     }
 
     /** One category a seating plan sells: its places and how many are taken. */
-    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record PlanSeating(UUID categoryId, long places, long taken) {
 
         /** Places still on sale, never below zero. */
@@ -274,18 +277,18 @@ public class BookingServiceClient {
         }
     }
 
-    public Optional<List<CategoryBookingDTO>> fetchBookingsByCategory(UUID categoryId, String authHeader) {
-        return fetch("/bookings/by-category/" + categoryId, authHeader, "categoryId=" + categoryId);
-    }
-
-    public Optional<List<CategoryBookingDTO>> fetchBookingsByEvent(UUID eventId, String authHeader) {
-        return fetch("/bookings/by-event/" + eventId, authHeader, "eventId=" + eventId);
-    }
-
-    private Optional<List<CategoryBookingDTO>> fetch(String path, String authHeader, String logCtx) {
+    /**
+     * An event's bookings per ticket type, counted and added up by
+     * booking-service, each with one page of its tickets, newest booking first
+     * ({@code GET /bookings/by-event/{eventId}/ticket-types}). A ticket type
+     * nobody ever booked is absent. Asked with the caller's own session, which
+     * booking-service checks against the event. Empty Optional on any failure.
+     */
+    public Optional<List<TicketTypeBookings>> fetchTicketTypes(UUID eventId, int page, int size, String authHeader) {
         try {
             String body = restClient.get()
-                    .uri(path)
+                    .uri(uri -> uri.path("/bookings/by-event/{eventId}/ticket-types")
+                            .queryParam("page", page).queryParam("size", size).build(eventId))
                     .headers(headers -> {
                         if (authHeader != null && !authHeader.isBlank()) {
                             headers.set(HttpHeaders.AUTHORIZATION, authHeader);
@@ -294,26 +297,39 @@ public class BookingServiceClient {
                     .retrieve()
                     .body(String.class);
             if (body == null) {
-                return Optional.of(List.of());
+                return Optional.empty();
             }
-            // Manually deserialise so we can keep ApiResult<List<CategoryBookingDTO>>'s
-            // generic intact across the wire without bringing booking-service's DTO
-            // class onto seat-service's classpath.
-            ApiResult<List<CategoryBookingDTO>> envelope = objectMapper.readValue(
-                    body,
-                    new TypeReference<ApiResult<List<CategoryBookingDTO>>>() {}
-            );
-            return Optional.of(envelope.getData() != null ? envelope.getData() : List.of());
-        } catch (ResourceAccessException e) {
-            // Connect / read timeout, DNS, refused connection — booking-service down.
-            log.warn("booking-service unreachable {} cause={}", logCtx, e.toString());
-            return Optional.empty();
-        } catch (RestClientException e) {
-            log.warn("booking-service returned an error {} cause={}", logCtx, e.toString());
-            return Optional.empty();
+            return Optional.ofNullable(objectMapper.readValue(body,
+                    new TypeReference<ApiResult<List<TicketTypeBookings>>>() { }).getData());
         } catch (Exception e) {
-            log.warn("Failed to parse booking-service response {} cause={}", logCtx, e.toString());
+            log.warn("booking-service ticket types unavailable eventId={} cause={}", eventId, e.toString());
             return Optional.empty();
+        }
+    }
+
+    /**
+     * One ticket type's bookings. A ticket with no place, an infant on a lap,
+     * is counted among the tickets and not among the places.
+     *
+     * @param lastBookedAt when its newest ticket was booked
+     * @param revenue      per currency, the cell's first
+     * @param items        one page of its tickets
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record TicketTypeBookings(UUID categoryId, long tickets, long pendingTickets, long paidTickets,
+                                     long cancelledTickets, long pendingPlaces, long paidPlaces,
+                                     LocalDateTime lastBookedAt, List<Revenue> revenue,
+                                     List<CategoryBookingDTO> items) {
+
+        public TicketTypeBookings {
+            revenue = revenue == null ? List.of() : revenue;
+            items = items == null ? List.of() : items;
+        }
+
+        /** What its pending and its paid tickets cost in one currency. */
+        @JsonIgnoreProperties(ignoreUnknown = true)
+        public record Revenue(String currency, long pendingTickets, long paidTickets, BigDecimal pending,
+                              BigDecimal paid) {
         }
     }
 }

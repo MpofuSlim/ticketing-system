@@ -7,6 +7,7 @@ import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
 import com.innbucks.seatservice.repository.SeatRepository;
+import com.innbucks.seatservice.testsupport.TicketTypes;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -19,6 +20,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -43,8 +45,12 @@ class SeatCategoryAnalyticsServiceTest {
                 .build();
     }
 
-    private Seat seat(Seat.SeatStatus status) {
-        return Seat.builder().id(UUID.randomUUID()).status(status).build();
+    private static SeatRepository.StatusCount stored(Seat.SeatStatus status, long seats) {
+        SeatRepository.StatusCount count = mock(SeatRepository.StatusCount.class);
+        when(count.getCategoryId()).thenReturn(CATEGORY_VIP);
+        when(count.getStatus()).thenReturn(status);
+        when(count.getSeatCount()).thenReturn(seats);
+        return count;
     }
 
     private CategoryBookingDTO booking(UUID categoryId,
@@ -78,7 +84,7 @@ class SeatCategoryAnalyticsServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         BookingServiceClient bookingClient = mock(BookingServiceClient.class);
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of());
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of()));
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of());
 
         EventAnalyticsDTO result = newService(categoryRepo, seatRepo, bookingClient)
                 .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, "Bearer x");
@@ -100,14 +106,14 @@ class SeatCategoryAnalyticsServiceTest {
                 category(CATEGORY_GA,  "GA",  6, 3, new BigDecimal("50.00"))
         ));
         // Seat-table counts are not consulted when booking-service is reachable;
-        // status counts are derived live from booking items below.
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of(
+        // status counts are the live bookings' below.
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("100.00"), LocalDateTime.now()),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.PENDING,   new BigDecimal("100.00"), LocalDateTime.now()),
                 booking(CATEGORY_GA,  CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("50.00"),  LocalDateTime.now()),
                 booking(CATEGORY_GA,  CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("50.00"),  LocalDateTime.now()),
                 booking(CATEGORY_GA,  CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("50.00"),  LocalDateTime.now())
-        )));
+        ));
 
         EventAnalyticsDTO result = newService(categoryRepo, seatRepo, bookingClient)
                 .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, null);
@@ -131,13 +137,12 @@ class SeatCategoryAnalyticsServiceTest {
                 category(CATEGORY_VIP, "VIP", 5, 5, new BigDecimal("100.00")),
                 category(CATEGORY_GA,  "GA",  10, 10, new BigDecimal("50.00"))
         ));
-        when(seatRepo.findByCategoryId(any())).thenReturn(List.of());
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of(
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("100.00"), LocalDateTime.now().minusDays(2)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CANCELLED, new BigDecimal("100.00"), LocalDateTime.now().minusDays(3)),
                 booking(CATEGORY_GA,  CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("50.00"),  LocalDateTime.now().minusDays(1)),
                 booking(CATEGORY_GA,  CategoryBookingDTO.BookingStatus.PENDING,   new BigDecimal("50.00"),  LocalDateTime.now())
-        )));
+        ));
 
         EventAnalyticsDTO result = newService(categoryRepo, seatRepo, bookingClient)
                 .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, null);
@@ -178,13 +183,12 @@ class SeatCategoryAnalyticsServiceTest {
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
                 category(CATEGORY_VIP, "VIP", 5, 0, new BigDecimal("100.00"))
         ));
-        when(seatRepo.findByCategoryId(any())).thenReturn(List.of());
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of(
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.PENDING,   new BigDecimal("100.00"), LocalDateTime.now().minusMinutes(1)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.PENDING,   new BigDecimal("100.00"), LocalDateTime.now().minusMinutes(2)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("100.00"), LocalDateTime.now().minusDays(1)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CANCELLED, new BigDecimal("100.00"), LocalDateTime.now().minusDays(3))
-        )));
+        ));
 
         EventAnalyticsDTO result = newService(categoryRepo, seatRepo, bookingClient)
                 .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, null);
@@ -217,16 +221,15 @@ class SeatCategoryAnalyticsServiceTest {
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
                 category(CATEGORY_VIP, "VIP", 5, 5, BigDecimal.TEN)
         ));
-        when(seatRepo.findByCategoryId(any())).thenReturn(List.of());
         // 5 confirmed bookings, increasing booked-at timestamps.
         LocalDateTime t0 = LocalDateTime.of(2026, 1, 1, 0, 0);
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of(
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, BigDecimal.TEN, t0.plusDays(1)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, BigDecimal.TEN, t0.plusDays(2)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, BigDecimal.TEN, t0.plusDays(3)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, BigDecimal.TEN, t0.plusDays(4)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, BigDecimal.TEN, t0.plusDays(5))
-        )));
+        ));
 
         // page=0, size=2 → first 2 (most recent first), totalRecords still 5.
         EventAnalyticsDTO firstPage = newService(categoryRepo, seatRepo, bookingClient)
@@ -261,8 +264,7 @@ class SeatCategoryAnalyticsServiceTest {
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
                 category(CATEGORY_VIP, "VIP", 5, 5, BigDecimal.TEN)
         ));
-        when(seatRepo.findByCategoryId(any())).thenReturn(List.of());
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of()));
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of());
 
         // Negative page → 0; size > MAX → MAX_PAGE_SIZE; size < 1 → 1.
         EventAnalyticsDTO huge = newService(categoryRepo, seatRepo, bookingClient)
@@ -285,13 +287,22 @@ class SeatCategoryAnalyticsServiceTest {
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
                 category(CATEGORY_VIP, "VIP", 10, 4, new BigDecimal("20.00"))
         ));
-        when(seatRepo.findByCategoryId(any())).thenReturn(List.of(seat(Seat.SeatStatus.AVAILABLE)));
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.empty());
+        List<SeatRepository.StatusCount> stored = List.of(stored(Seat.SeatStatus.AVAILABLE, 6),
+                stored(Seat.SeatStatus.BOOKED, 3));
+        when(seatRepo.countStatuses(List.of(CATEGORY_VIP))).thenReturn(stored);
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenReturn(Optional.empty());
 
         EventAnalyticsDTO result = newService(categoryRepo, seatRepo, bookingClient)
                 .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, null);
 
         assertFalse(result.isBookingServiceReachable());
+        // The seats table's own statuses, for want of anything better.
+        EventAnalyticsDTO.SeatStatusCounts seats = result.getCategories().get(0).getSeatStatusCounts();
+        assertEquals(9, seats.getTotal());
+        assertEquals(6, seats.getAvailable());
+        assertEquals(0, seats.getLocked());
+        assertEquals(3, seats.getBooked());
+        assertTrue(result.getCategories().get(0).getBookings().getItems().isEmpty());
         assertEquals(0, result.getTotals().getTotalBookings());
         assertEquals(1, result.getCategoryCount());
         // Potential revenue still computable from local category data.
@@ -310,10 +321,10 @@ class SeatCategoryAnalyticsServiceTest {
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
                 category(CATEGORY_VIP, "VIP", 10, 4, BigDecimal.TEN)
         ));
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of(
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, BigDecimal.TEN, LocalDateTime.now()),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, BigDecimal.TEN, LocalDateTime.now())
-        )));
+        ));
 
         EventAnalyticsDTO result = newService(categoryRepo, seatRepo, bookingClient)
                 .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, null);
@@ -326,6 +337,31 @@ class SeatCategoryAnalyticsServiceTest {
     }
 
     @Test
+    void anInfantOnALap_isABooking_andTakesNoSeat() {
+        SeatCategoryRepository categoryRepo = mock(SeatCategoryRepository.class);
+        BookingServiceClient bookingClient = mock(BookingServiceClient.class);
+        when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
+                category(CATEGORY_VIP, "VIP", 10, 10, BigDecimal.TEN)));
+        // 4 paid and 2 held; one infant among each.
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenReturn(Optional.of(List.of(
+                new BookingServiceClient.TicketTypeBookings(CATEGORY_VIP, 7, 2, 4, 1, 1, 3, null, List.of(
+                        new BookingServiceClient.TicketTypeBookings.Revenue("USD", 2, 4, BigDecimal.TEN,
+                                new BigDecimal("30.00"))), List.of()))));
+
+        EventAnalyticsDTO.CategoryAnalytics vip = newService(categoryRepo, mock(SeatRepository.class), bookingClient)
+                .getEventAnalytics(EVENT_ID, null, "tester@example.com", true, 0, 20, null).getCategories().get(0);
+
+        assertEquals(7, vip.getBookings().getTotalRecords());
+        assertEquals(4, vip.getBookings().getPaidRecords());
+        assertEquals(2, vip.getBookings().getPendingRecords());
+        assertEquals(3, vip.getSeatStatusCounts().getBooked());
+        assertEquals(1, vip.getSeatStatusCounts().getLocked());
+        assertEquals(6, vip.getSeatStatusCounts().getAvailable());
+        // 40.00 taken or held, and the 6 seats still to sell at 10.00.
+        assertEquals(0, new BigDecimal("100.00").compareTo(vip.getBookings().getProjectedRevenue()));
+    }
+
+    @Test
     void aCategoryOnASeatingPlan_countsThePlansPlaces_inTheBlockAndTheTotals() {
         // TIC-38: the plan sells 300 places for VIP (42 taken), whatever was typed
         // at creation (10). The total, what is left, potential and projected
@@ -334,7 +370,7 @@ class SeatCategoryAnalyticsServiceTest {
         BookingServiceClient bookingClient = mock(BookingServiceClient.class);
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
                 category(CATEGORY_VIP, "VIP", 10, 10, BigDecimal.TEN)));
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of()));
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of());
         when(bookingClient.fetchSeatingByCategories(List.of(CATEGORY_VIP))).thenReturn(Optional.of(Map.of(
                 CATEGORY_VIP, new BookingServiceClient.PlanSeating(CATEGORY_VIP, 300, 42))));
 
@@ -357,7 +393,7 @@ class SeatCategoryAnalyticsServiceTest {
         BookingServiceClient bookingClient = mock(BookingServiceClient.class);
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(
                 category(CATEGORY_VIP, "VIP", 10, 10, BigDecimal.TEN)));
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of()));
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of());
         when(bookingClient.fetchSeatingByCategories(any())).thenReturn(Optional.empty());
 
         EventAnalyticsDTO result = newService(categoryRepo, mock(SeatRepository.class), bookingClient)
@@ -379,11 +415,11 @@ class SeatCategoryAnalyticsServiceTest {
         UUID early = UUID.randomUUID();
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(vip));
         // Two paid at 100.00 and one held at 100.00, all at Early bird; one cancelled.
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of(
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("100.00"), LocalDateTime.now(ZoneOffset.UTC)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("100.00"), LocalDateTime.now(ZoneOffset.UTC)),
                 booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.PENDING, new BigDecimal("100.00"), LocalDateTime.now(ZoneOffset.UTC)),
-                booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CANCELLED, new BigDecimal("100.00"), LocalDateTime.now(ZoneOffset.UTC)))));
+                booking(CATEGORY_VIP, CategoryBookingDTO.BookingStatus.CANCELLED, new BigDecimal("100.00"), LocalDateTime.now(ZoneOffset.UTC))));
         when(tierRepo.findByCategoryIdInOrderByCategoryIdAscPositionAsc(List.of(CATEGORY_VIP))).thenReturn(List.of(
                 com.innbucks.seatservice.entity.SeatCategoryPriceTier.builder().id(early).categoryId(CATEGORY_VIP)
                         .position(0).name("Early bird").price(new BigDecimal("100.00")).quantity(5)
@@ -408,8 +444,8 @@ class SeatCategoryAnalyticsServiceTest {
         BookingServiceClient bookingClient = mock(BookingServiceClient.class);
         SeatCategory ga = category(CATEGORY_GA, "GA", 10, 9, new BigDecimal("60.00"));
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(ga));
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.of(List.of(
-                booking(CATEGORY_GA, CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("60.00"), LocalDateTime.now(ZoneOffset.UTC)))));
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenAnswer(TicketTypes.of(
+                booking(CATEGORY_GA, CategoryBookingDTO.BookingStatus.CONFIRMED, new BigDecimal("60.00"), LocalDateTime.now(ZoneOffset.UTC))));
         SeatCategoryAnalyticsService service = newService(categoryRepo, mock(SeatRepository.class), bookingClient);
 
         EventAnalyticsDTO result = service.getEventAnalytics(EVENT_ID, null, "admin@example.com", true, 0, 20, null);
@@ -426,8 +462,7 @@ class SeatCategoryAnalyticsServiceTest {
         BookingServiceClient bookingClient = mock(BookingServiceClient.class);
         SeatCategory ga = category(CATEGORY_GA, "GA", 10, 9, new BigDecimal("60.00"));
         when(categoryRepo.findByEventIdAndDeletedFalse(EVENT_ID)).thenReturn(List.of(ga));
-        when(bookingClient.fetchBookingsByEvent(eq(EVENT_ID), any())).thenReturn(Optional.empty());
-        when(seatRepo.findByCategoryId(CATEGORY_GA)).thenReturn(List.of());
+        when(bookingClient.fetchTicketTypes(eq(EVENT_ID), anyInt(), anyInt(), any())).thenReturn(Optional.empty());
 
         EventAnalyticsDTO result = newService(categoryRepo, seatRepo, bookingClient)
                 .getEventAnalytics(EVENT_ID, null, "admin@example.com", true, 0, 20, null);

@@ -20,10 +20,8 @@ public interface SeatRepository extends JpaRepository<Seat, UUID> {
     // Seat.category is LAZY and open-in-view is off. The finders SeatService
     // renders SeatResponseDTOs from (category id + NAME) fetch the category in
     // the same query; a ManyToOne fetch is a plain join, safe with a limit.
-    @EntityGraph(attributePaths = "category")
-    List<Seat> findByCategoryId(UUID categoryId);
 
-    /** One page of a category's seats: the public list never loads a whole category (TIC-183). */
+    /** One page of a category's seats: nothing loads a whole category (TIC-183), which may hold 500,000. */
     @EntityGraph(attributePaths = "category")
     List<Seat> findByCategoryId(UUID categoryId, Pageable pageable);
 
@@ -57,6 +55,17 @@ public interface SeatRepository extends JpaRepository<Seat, UUID> {
         String getSectionLabel();
         Long getSeatCount();
         String getImageUrl();
+    }
+
+    /** Seats per category and status, counted in Postgres; a pair with none is absent. */
+    @Query("SELECT s.category.id AS categoryId, s.status AS status, COUNT(s) AS seatCount "
+            + "FROM Seat s WHERE s.category.id IN :categoryIds GROUP BY s.category.id, s.status")
+    List<StatusCount> countStatuses(@Param("categoryIds") Collection<UUID> categoryIds);
+
+    interface StatusCount {
+        UUID getCategoryId();
+        Seat.SeatStatus getStatus();
+        Long getSeatCount();
     }
 
     // Indexed random sampling of AVAILABLE seats (see SeatService.getAvailableSeats(id,limit)

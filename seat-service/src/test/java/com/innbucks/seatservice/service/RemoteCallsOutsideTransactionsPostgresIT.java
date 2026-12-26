@@ -2,7 +2,6 @@ package com.innbucks.seatservice.service;
 
 import com.innbucks.seatservice.client.BookingServiceClient;
 import com.innbucks.seatservice.client.EventServiceClient;
-import com.innbucks.seatservice.dto.CategoryBookingDTO;
 import com.innbucks.seatservice.dto.CreateCategoryResponseDTO;
 import com.innbucks.seatservice.dto.EventAnalyticsDTO;
 import com.innbucks.seatservice.dto.EventLookupDTO;
@@ -36,6 +35,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
@@ -88,12 +88,10 @@ class RemoteCallsOutsideTransactionsPostgresIT extends PostgresIntegrationTestBa
         UUID eventId = UUID.randomUUID();
         UUID categoryId = seedCategory(eventId);
         ownedBy(eventId, organizer);
-        when(bookingServiceClient.fetchBookingsByEvent(eq(eventId), any())).thenAnswer(inv -> {
+        when(bookingServiceClient.fetchTicketTypes(eq(eventId), anyInt(), anyInt(), any())).thenAnswer(inv -> {
             record("booking-service");
-            return Optional.of(List.of(CategoryBookingDTO.builder()
-                    .bookingId(UUID.randomUUID()).categoryId(categoryId).seatId(UUID.randomUUID())
-                    .status(CategoryBookingDTO.BookingStatus.CONFIRMED)
-                    .priceAtBooking(new BigDecimal("10.00")).build()));
+            return Optional.of(List.of(new BookingServiceClient.TicketTypeBookings(categoryId, 1, 0, 1, 0, 0, 1,
+                    null, List.of(), List.of())));
         });
 
         EventAnalyticsDTO result = analyticsService.getEventAnalytics(eventId, organizer, "o@example.com",
@@ -108,8 +106,11 @@ class RemoteCallsOutsideTransactionsPostgresIT extends PostgresIntegrationTestBa
     @Test
     void analyticsFallback_readsTheSeatsTable_afterBookingServiceFailedWithNoConnectionHeld() {
         UUID eventId = UUID.randomUUID();
+        UUID half = seedCategory(eventId);
         seedCategory(eventId);
-        when(bookingServiceClient.fetchBookingsByEvent(eq(eventId), any())).thenAnswer(inv -> {
+        jdbc.update("UPDATE seats SET status = 'BOOKED' WHERE category_id = ? AND seat_number <= 2", half);
+        jdbc.update("UPDATE seats SET status = 'LOCKED' WHERE category_id = ? AND seat_number = 3", half);
+        when(bookingServiceClient.fetchTicketTypes(eq(eventId), anyInt(), anyInt(), any())).thenAnswer(inv -> {
             record("booking-service");
             return Optional.empty();
         });
@@ -118,7 +119,10 @@ class RemoteCallsOutsideTransactionsPostgresIT extends PostgresIntegrationTestBa
                 true, 0, 20, "Bearer x");
 
         assertThat(result.isBookingServiceReachable()).isFalse();
-        assertThat(result.getTotals().getAvailableSeats()).isEqualTo(4);
+        EventAnalyticsDTO.SeatStatusCounts seats = result.getCategories().stream()
+                .filter(c -> c.getCategory().getId().equals(half)).findFirst().orElseThrow().getSeatStatusCounts();
+        assertThat(seats).isEqualTo(new EventAnalyticsDTO.SeatStatusCounts(4, 1, 1, 2));
+        assertThat(result.getTotals().getAvailableSeats()).isEqualTo(5);
         assertAllCallsOffTransaction(1);
     }
 

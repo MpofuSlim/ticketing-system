@@ -64,7 +64,7 @@ public class CsvExports {
 
     /** What is exported; the {@code export} tag. */
     public enum Export {
-        BOOKINGS;
+        BOOKINGS, GUEST_LIST;
 
         String tag() {
             return name().toLowerCase(Locale.ROOT);
