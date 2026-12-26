@@ -254,7 +254,12 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
         assertThat(measured.get("[N=12] GET /bookings/me/tickets")).isEqualTo(2);
         assertThat(measured.get("[N=12] GET /bookings/by-event/{id} (guest list)")).isEqualTo(1);
         assertThat(measured.get("[N=12] GET /bookings/by-category/{id}")).isEqualTo(1);
-        assertThat(measured.get("[N=12] GET /event-organizer/reports/revenue")).isEqualTo(2);
+        // The reports are added up by Postgres (OrganizerReportRows, plain JDBC,
+        // which these statistics don't count): none of them loads a booking.
+        for (String report : List.of("revenue", "by-event", "by-category", "time-series")) {
+            assertThat(measured.get("[N=12] GET /event-organizer/reports/" + report)).as(report).isZero();
+        }
+        // The ledger loads one page of bookings with their tickets.
         assertThat(measured.get("[N=12] GET /event-organizer/reports/bookings/export")).isEqualTo(1);
     }
 

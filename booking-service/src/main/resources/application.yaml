@@ -223,6 +223,11 @@ app:
     unpaid-per-number:
       max: ${BOOKING_UNPAID_PER_NUMBER_MAX:5}
       window: ${BOOKING_UNPAID_PER_NUMBER_WINDOW:PT15M}
+    # CSV downloads whose size follows the sales (CsvExports): how many run at
+    # once on this pod. An account runs one at a time; the next is 429
+    # EXPORT_BUSY, never a wait. Below 1 refuses to start.
+    csv-export:
+      max-concurrent: ${BOOKING_CSV_EXPORT_MAX_CONCURRENT:2}
     # Hold caps on PATCH /bookings/internal/{id}/extend-hold (H2). Both REFUSE
     # (409, so payment-service mints nothing); neither clamps. ISO-8601.
     # max-total-hold: no hold may run past the booking's created_at + this

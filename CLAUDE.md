@@ -4872,6 +4872,57 @@ spreadsheet it becomes a column of figures about nothing in particular. The five
   a single meta currency would describe only part of the body. See "Reports,
   cash-up, agents and invoices split by currency".
 
+## Organizer reports add up in the database (booking-service, 2026-12-26)
+
+**Every organizer and sales-agent report is added up by Postgres
+(`OrganizerReportRows`) and only folded into its shape in Java, so a report's
+memory never grows with an event's sales.** No ticket (review batch 3, finding
+12). Each report used to load every booking of its window with all its tickets:
+the reports page asks for five at once, so a stadium's on-sale was held in the
+heap five times over while tickets were selling on the same pod.
+
+- **Who does what.** `OrganizerReportRows` answers groups split by the raw
+  stored values (a rail, an event, a day, a ticket type, a person, a null
+  currency). The services (`OrganizerReportService`, `SalesAgentReportService`,
+  `BookingQuestionReportService`) decide what a group is called, which groups are
+  one row and how rows are ordered. **A new report adds a grouped query there;
+  it never loads the bookings it is about.**
+- **Money is summed per booking, never over the join to its tickets**, which
+  would count a booking's total once per ticket. The inner query is one row per
+  booking with its ticket count, the outer one adds up.
+- **Every figure is what it was.** The queries' meaning is written a second
+  time in Java (`testsupport/ReportRowsInMemory`): the report tests work their
+  figures out with it, and `OrganizerReportRowsPostgresIT` compares both, report
+  by report, on random bookings. Change a query and that class together.
+- **There is no longest period.** A report over years costs a longer query and
+  the same few rows. Measured at 100,000 bookings and 200,000 tickets: the
+  revenue summary takes about 0.25 s and tens of KB (it was 4 s and 1 GB), the
+  whole CSV about 10 s (the gateway waits at most 60).
+- **Lists are bounded, totals are not.** The cash-up and an agent's own sales
+  list the newest 5,000 entries and say so with `entriesTruncated: true` (absent
+  otherwise); sellers, totals and cash owed count every one.
+- **The bookings CSV is whole or refused, never cut** (it is an accountant's
+  ledger): past 100,000 bookings it is 400 `EXPORT_TOO_LARGE`
+  (`data.bookings`, `data.maxBookings`). It is read 500 bookings at a time by
+  keyset (`created_at`, `id`), each page in its own short transaction, so no
+  connection is held between pages.
+- **`CsvExports` sends every download whose size follows the sales.** The rows go
+  to a temporary file first (gone once closed) and the answer starts when the
+  file is complete, so a failure half way is the usual JSON error, not a short
+  file that looks whole. One export per account at a time and
+  `app.booking.csv-export.max-concurrent` (`BOOKING_CSV_EXPORT_MAX_CONCURRENT`,
+  2) per pod; past that 429 `EXPORT_BUSY` with `data.retryAfterSeconds`, never a
+  wait. A refusal is JSON even for a client that accepts `text/csv` alone.
+  Counted on `booking.csv_export{export,outcome}`, registered at 0.
+- **A CSV column that joins a booking's tickets lists them in ticket order**
+  (`attendees` too, which took whatever order the rows came back in).
+- **Deploy:** booking-service alone, no migration. Rollback is a clean
+  `set image`.
+- Pinned by `OrganizerReportRowsPostgresIT`, `CsvExportsTest`,
+  `OrganizerReportServiceTest`, `OrganizerReportCurrencyTest`,
+  `SalesAgentReportServiceTest`, `BookingQuestionReportServiceTest` and
+  `LazyAssociationsPostgresIT` (no report loads a booking).
+
 ## Notifications are a RESOURCE, not three list fetches (user-service V37)
 
 `notifications` + `GET /notifications`, `/unread-count`, `POST /{id}/read`,
@@ -6675,9 +6726,9 @@ per date), by-category, time-series, add-ons, cash-up and the CSV export.
   organizer reads only their own series: anyone else's and an unknown one are
   the same 404 "Series not found". Platform staff read any series, scoped to
   its owner. `eventId` and `seriesId` together are a 400.
-- **The queries are unchanged.** A series reads the owner's bookings in the
-  window (`eventId` null) and keeps its dates in Java (`ReportEvents.keep`), so
-  the organizer scope still bounds the fetch.
+- **A series is a list of events to the queries** (`ReportEvents.eventIds`, bound
+  as one array): the owner's bookings of its dates in the window. A series with
+  no dates reads nothing.
 - **By-category groups a series by NAME**: each date has its own category and
   tier ids (copied from the template by name), so "VIP" on every date is one
   row, with `categoryId` and `priceTierId` null.

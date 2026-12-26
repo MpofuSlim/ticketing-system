@@ -9,10 +9,12 @@ import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
 import com.innbucks.bookingservice.testsupport.OnSaleEvents;
+import com.innbucks.bookingservice.testsupport.ReportRowsInMemory;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.PlatformTransactionManager;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -30,20 +32,20 @@ class BookingQuestionReportServiceTest {
 
     private final UUID eventId = UUID.randomUUID();
     private final UUID organizer = UUID.randomUUID();
-    private final BookingItemRepository itemRepo = mock(BookingItemRepository.class);
     private final BookingRepository bookingRepo = mock(BookingRepository.class);
     private final BookingAnswersCipher cipher = new BookingAnswersCipher(Base64.getEncoder().encodeToString(new byte[32]));
-    private final BookingQuestionReportService report;
 
-    BookingQuestionReportServiceTest() {
-        BookingService bookings = new BookingService(bookingRepo, itemRepo, mock(CategoryInventoryRepository.class),
-                mock(SeatServiceClient.class), mock(ApplicationEventPublisher.class), new QrCodeGenerator(),
-                OnSaleEvents.provider(), mock(PlatformTransactionManager.class));
-        bookings.setAnswersCipher(cipher);
-        report = new BookingQuestionReportService(itemRepo, bookingRepo, bookings);
+    private BookingQuestionReportService report(Booking... bookings) {
+        BookingService service = new BookingService(bookingRepo, mock(BookingItemRepository.class),
+                mock(CategoryInventoryRepository.class), mock(SeatServiceClient.class),
+                mock(ApplicationEventPublisher.class), new QrCodeGenerator(), OnSaleEvents.provider(),
+                mock(PlatformTransactionManager.class));
+        service.setAnswersCipher(cipher);
+        return new BookingQuestionReportService(new ReportRowsInMemory(bookings), bookingRepo, service);
     }
 
-    private BookingItem ticket(Booking booking, String size, String contact, String news, String sizeLabel) {
+    /** Adds a ticket with these answers to the booking. */
+    private void ticket(Booking booking, String size, String contact, String news, String sizeLabel) {
         StringBuilder json = new StringBuilder("[");
         if (size != null) {
             json.append(answer(SIZE, sizeLabel, "CHOICE", size)).append(',');
@@ -58,10 +60,8 @@ class BookingQuestionReportServiceTest {
             json.setLength(json.length() - 1);
         }
         json.append(']');
-        BookingItem item = BookingItem.builder().id(UUID.randomUUID())
-                .answersCiphertext(json.length() > 2 ? cipher.encrypt(json.toString()) : null).build();
-        item.setBooking(booking);
-        return item;
+        booking.getItems().add(BookingItem.builder().id(UUID.randomUUID()).booking(booking)
+                .answersCiphertext(json.length() > 2 ? cipher.encrypt(json.toString()) : null).build());
     }
 
     private static String answer(UUID id, String label, String type, String value) {
@@ -69,26 +69,37 @@ class BookingQuestionReportServiceTest {
                 + "\",\"value\":\"" + value + "\"}";
     }
 
-    private Booking booking(Integer termsVersion) {
-        return Booking.builder().id(UUID.randomUUID()).eventId(eventId).status(Booking.BookingStatus.CONFIRMED)
+    /** A confirmed booking of the organizer's event; the higher the hour, the newer. */
+    private Booking booking(int hour, Integer termsVersion) {
+        return Booking.builder().id(UUID.randomUUID()).eventId(eventId).tenantUserUuid(organizer)
+                .status(Booking.BookingStatus.CONFIRMED).createdAt(LocalDateTime.of(2026, 11, 20, hour, 0))
                 .termsVersion(termsVersion).items(new ArrayList<>()).build();
     }
 
     @Test
     void countsChoicesAndTicks_answeredForText_andBookingsPerTermsVersion() {
-        Booking newest = booking(2);
-        Booking older = booking(2);
-        Booking oldest = booking(1);
-        Booking noTerms = booking(null);
-        List<BookingItem> items = List.of(
-                ticket(newest, "M", "Chipo", "true", "Shirt size"),
-                ticket(newest, "M", "Tendai", "false", "Shirt size"),
-                ticket(older, "L", "Rudo", null, "T-shirt size"),
-                ticket(oldest, "S", null, "true", "T-shirt size"),
-                ticket(noTerms, null, null, null, null));
-        when(itemRepo.findConfirmedWithBookingByEventIdAndOrganizer(eventId, organizer)).thenReturn(items);
+        Booking newest = booking(12, 2);
+        Booking older = booking(11, 2);
+        Booking oldest = booking(10, 1);
+        Booking noTerms = booking(9, null);
+        ticket(newest, "M", "Chipo", "true", "Shirt size");
+        ticket(newest, "M", "Tendai", "false", "Shirt size");
+        ticket(older, "L", "Rudo", null, "T-shirt size");
+        ticket(oldest, "S", null, "true", "T-shirt size");
+        ticket(noTerms, null, null, null, null);
+        // None of these is in the report: an unpaid booking, another event's, another organizer's.
+        Booking unpaid = booking(13, 2);
+        unpaid.setStatus(Booking.BookingStatus.PENDING);
+        Booking otherEvent = booking(13, 2);
+        otherEvent.setEventId(UUID.randomUUID());
+        Booking otherOrganizer = booking(13, 2);
+        otherOrganizer.setTenantUserUuid(UUID.randomUUID());
+        for (Booking b : List.of(unpaid, otherEvent, otherOrganizer)) {
+            ticket(b, "XL", "Someone", "true", "Not ours");
+        }
 
-        BookingQuestionReportDTO r = report.report(organizer, eventId);
+        BookingQuestionReportDTO r = report(newest, older, oldest, noTerms, unpaid, otherEvent, otherOrganizer)
+                .report(organizer, eventId);
 
         assertEquals(5, r.getConfirmedTickets());
         assertFalse(r.isAnswersDeleted());
@@ -115,16 +126,15 @@ class BookingQuestionReportServiceTest {
         assertEquals(2, r.getTermsAccepted().get(0).getVersion(), "newest version first");
         assertEquals(2, r.getTermsAccepted().get(0).getBookings(), "bookings, not tickets");
         assertEquals(1, r.getTermsAccepted().get(1).getBookings());
-        verify(itemRepo, never()).findConfirmedWithBookingByEventId(any());
     }
 
     @Test
     void platformStaff_readEveryBooking_andDeletedAnswersAreSaidSo() {
-        Booking b = booking(1);
-        when(itemRepo.findConfirmedWithBookingByEventId(eventId)).thenReturn(List.of(ticket(b, null, null, null, null)));
+        Booking b = booking(10, 1);
+        ticket(b, null, null, null, null);
         when(bookingRepo.anyAnswersPurged(eventId)).thenReturn(true);
 
-        BookingQuestionReportDTO r = report.report(null, eventId);
+        BookingQuestionReportDTO r = report(b).report(null, eventId);
 
         assertTrue(r.isAnswersDeleted());
         assertEquals(List.of(), r.getQuestions());
@@ -133,7 +143,7 @@ class BookingQuestionReportServiceTest {
 
     @Test
     void anEventWithNoConfirmedTickets_isAllZeros() {
-        BookingQuestionReportDTO r = report.report(organizer, eventId);
+        BookingQuestionReportDTO r = report().report(organizer, eventId);
         assertEquals(0, r.getConfirmedTickets());
         assertFalse(r.isAnswersDeleted());
         assertEquals(List.of(), r.getQuestions());

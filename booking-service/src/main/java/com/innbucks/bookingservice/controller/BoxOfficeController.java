@@ -379,7 +379,8 @@ public class BoxOfficeController {
                     + "still to hand over. A handover recorded against an event counts only when that event is "
                     + "the filter or there is none. Each sale's `currency` is USD or ZWG; the totals' own figures "
                     + "are USD, and `currencies` lists each currency's totals apart (TIC-180): cash owed is owed "
-                    + "in its own currency.")
+                    + "in its own currency. The totals count every sale; `entries` lists the newest 5,000, with "
+                    + "`entriesTruncated: true` when there are more.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Your sales",
                     content = @Content(mediaType = "application/json", examples = @ExampleObject(

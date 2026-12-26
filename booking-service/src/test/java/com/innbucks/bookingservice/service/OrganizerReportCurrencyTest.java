@@ -11,9 +11,10 @@ import com.innbucks.bookingservice.dto.report.RevenueSummaryDTO;
 import com.innbucks.bookingservice.dto.report.SalesBucketDTO;
 import com.innbucks.bookingservice.entity.Booking;
 import com.innbucks.bookingservice.entity.BookingItem;
-import com.innbucks.bookingservice.repository.OrganizerReportRepository;
+import com.innbucks.bookingservice.testsupport.ReportRowsInMemory;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -21,10 +22,6 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
  * TIC-180 part 3: every organizer report groups money by the currency it was
@@ -41,8 +38,9 @@ class OrganizerReportCurrencyTest {
     private static final LocalDate DAY = LocalDate.of(2026, 12, 10);
     private static final LocalDateTime T = DAY.atTime(12, 0);
 
-    private final OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
-    private final OrganizerReportService service = new OrganizerReportService(repo, "USD");
+    private static OrganizerReportService service(Booking... bookings) {
+        return new OrganizerReportService(new ReportRowsInMemory(bookings), "USD");
+    }
 
     private static BookingItem ticket(String price) {
         return BookingItem.builder().id(UUID.randomUUID()).categoryId(VIP).categoryName("VIP")
@@ -72,30 +70,39 @@ class OrganizerReportCurrencyTest {
     }
 
     /** A pre-V50 USD booking, a USD one, and two ZWG ones (one refunded later). */
-    private void mixed() {
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+    private static OrganizerReportService mixed() {
+        return service(
                 booking(null, "ECOCASH", "100.00", ticket("100.00")),
-                booking("USD", "ECOCASH", "50.00", ticket("50.00")),
-                booking("ZWG", "ECOCASH", "3040.00", ticket("3040.00")),
-                booking("ZWG", "PAYNOW_CARD", "1520.00", ticket("1520.00"))));
-        when(repo.findReversed(eq(ORG), any(), any(), any())).thenReturn(List.of(
-                refund("USD", "20.00"), refund("ZWG", "608.00")));
+                after(1, booking("USD", "ECOCASH", "50.00", ticket("50.00"))),
+                after(2, booking("ZWG", "ECOCASH", "3040.00", ticket("3040.00"))),
+                after(3, booking("ZWG", "PAYNOW_CARD", "1520.00", ticket("1520.00"))),
+                refund("USD", "20.00"), refund("ZWG", "608.00"));
     }
 
-    private void usdOnly() {
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+    private static OrganizerReportService usdOnly() {
+        return service(
                 booking(null, "ECOCASH", "200.00", ticket("100.00"), ticket("100.00")),
-                booking("USD", "INNBUCKS_CODE", "100.00", ticket("100.00"))));
-        when(repo.findReversed(eq(ORG), any(), any(), any())).thenReturn(List.of(refund(null, "50.00")));
+                booking("USD", "INNBUCKS_CODE", "100.00", ticket("100.00")),
+                refund(null, "50.00"));
+    }
+
+    /** The booking, made this many minutes later. */
+    private static Booking after(int minutes, Booking b) {
+        b.setCreatedAt(b.getCreatedAt().plusMinutes(minutes));
+        return b;
+    }
+
+    private static Booking soldForCash(Booking b) {
+        b.setSoldByUserUuid(UUID.randomUUID());
+        b.setSoldByName("alice@example.com");
+        return b;
     }
 
     // ---- revenue summary ---------------------------------------------------------
 
     @Test
     void summary_usdOnly_readsAsBefore_withOneUsdBlock() {
-        usdOnly();
-
-        RevenueSummaryDTO s = service.revenueSummary(ORG, EVENT, DAY, DAY);
+        RevenueSummaryDTO s = usdOnly().revenueSummary(ORG, EVENT, DAY, DAY);
 
         assertThat(s.currency()).isEqualTo("USD");
         assertThat(s.confirmedBookings()).isEqualTo(2);
@@ -113,9 +120,7 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void summary_mixed_keepsTheTopLevelUsdOnly_andListsZwgApart() {
-        mixed();
-
-        RevenueSummaryDTO s = service.revenueSummary(ORG, EVENT, DAY, DAY);
+        RevenueSummaryDTO s = mixed().revenueSummary(ORG, EVENT, DAY, DAY);
 
         // Top level: USD alone (the pre-V50 row counts as USD).
         assertThat(s.currency()).isEqualTo("USD");
@@ -145,11 +150,8 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void summary_withOnlyZwgActivity_hasAZeroUsdTopLevel() {
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
-                booking("ZWG", "ECOCASH", "3040.00", ticket("3040.00"))));
-        when(repo.findReversed(eq(ORG), any(), any(), any())).thenReturn(List.of());
-
-        RevenueSummaryDTO s = service.revenueSummary(ORG, EVENT, DAY, DAY);
+        RevenueSummaryDTO s = service(booking("ZWG", "ECOCASH", "3040.00", ticket("3040.00")))
+                .revenueSummary(ORG, EVENT, DAY, DAY);
 
         assertThat(s.netRevenue()).isEqualByComparingTo("0.00");
         assertThat(s.confirmedBookings()).isZero();
@@ -161,9 +163,7 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void byEvent_oneRowPerCurrency_usdFirst() {
-        mixed();
-
-        List<EventRevenueDTO> rows = service.revenueByEvent(ORG, DAY, DAY);
+        List<EventRevenueDTO> rows = mixed().revenueByEvent(ORG, DAY, DAY);
 
         assertThat(rows).extracting(EventRevenueDTO::currency).containsExactly("USD", "ZWG");
         assertThat(rows.get(0).netRevenue()).isEqualByComparingTo("150.00");
@@ -174,9 +174,7 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void byEvent_usdOnly_isOneRow_inUsd() {
-        usdOnly();
-
-        assertThat(service.revenueByEvent(ORG, DAY, DAY)).singleElement().satisfies(r -> {
+        assertThat(usdOnly().revenueByEvent(ORG, DAY, DAY)).singleElement().satisfies(r -> {
             assertThat(r.currency()).isEqualTo("USD");
             assertThat(r.netRevenue()).isEqualByComparingTo("300.00");
         });
@@ -184,9 +182,7 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void byCategory_splitsAClassAndItsTiersByCurrency() {
-        mixed();
-
-        List<CategoryRevenueDTO> rows = service.revenueByCategory(ORG, EVENT, DAY, DAY);
+        List<CategoryRevenueDTO> rows = mixed().revenueByCategory(ORG, EVENT, DAY, DAY);
 
         assertThat(rows).extracting(CategoryRevenueDTO::currency).containsExactly("USD", "ZWG");
         assertThat(rows.get(0).revenue()).isEqualByComparingTo("150.00");
@@ -201,9 +197,7 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void timeSeries_aDayThatSoldInBoth_isTwoBuckets_usdFirst() {
-        mixed();
-
-        List<SalesBucketDTO> buckets = service.salesTimeSeries(ORG, EVENT, DAY, DAY, BucketSize.DAY);
+        List<SalesBucketDTO> buckets = mixed().salesTimeSeries(ORG, EVENT, DAY, DAY, BucketSize.DAY);
 
         assertThat(buckets).extracting(SalesBucketDTO::bucketStart).containsOnly(DAY);
         assertThat(buckets).extracting(SalesBucketDTO::currency).containsExactly("USD", "ZWG");
@@ -213,11 +207,10 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void addOns_oneRowPerCurrency() {
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+        List<AddOnSalesDTO> rows = service(
                 booking("USD", "ECOCASH", "105.00", ticketWithParking("100.00", "5.00")),
-                booking("ZWG", "ECOCASH", "3192.00", ticketWithParking("3040.00", "152.00"))));
-
-        List<AddOnSalesDTO> rows = service.addOnSales(ORG, EVENT, DAY, DAY);
+                booking("ZWG", "ECOCASH", "3192.00", ticketWithParking("3040.00", "152.00")))
+                .addOnSales(ORG, EVENT, DAY, DAY);
 
         assertThat(rows).extracting(AddOnSalesDTO::currency).containsExactly("USD", "ZWG");
         assertThat(rows.get(0).revenue()).isEqualByComparingTo("5.00");
@@ -225,10 +218,10 @@ class OrganizerReportCurrencyTest {
     }
 
     @Test
-    void csv_endsWithEachRowsCurrency() {
-        mixed();
-
-        String[] lines = service.confirmedBookingsCsv(ORG, EVENT, DAY, DAY).strip().split("\n");
+    void csv_endsWithEachRowsCurrency() throws IOException {
+        StringBuilder csv = new StringBuilder();
+        mixed().writeBookingsCsv(ORG, ReportEvents.event(EVENT), DAY, DAY, csv);
+        String[] lines = csv.toString().split("\n");
 
         assertThat(lines[0]).endsWith(",fares,currency");
         assertThat(lines[1]).endsWith(",USD"); // the pre-V50 row
@@ -241,19 +234,15 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void cashUp_aSellerWhoTookBothCurrencies_hasATillPerCurrency_andTotalsAreUsdOnly() {
-        Booking usd = booking("USD", "CASH", "300.00", ticket("150.00"), ticket("150.00"));
-        usd.setSoldByName("alice@example.com");
-        Booking zwg = booking("ZWG", "CASH", "4560.00", ticket("4560.00"));
-        zwg.setSoldByName("alice@example.com");
-        Booking zwgVoided = booking("ZWG", "CASH", "1520.00", ticket("1520.00"));
-        zwgVoided.setSoldByName("alice@example.com");
+        Booking usd = soldForCash(booking("USD", "CASH", "300.00", ticket("150.00"), ticket("150.00")));
+        Booking zwg = after(1, soldForCash(booking("ZWG", "CASH", "4560.00", ticket("4560.00"))));
+        Booking zwgVoided = after(2, soldForCash(booking("ZWG", "CASH", "1520.00", ticket("1520.00"))));
         zwgVoided.setStatus(Booking.BookingStatus.CANCELLED);
         zwgVoided.setCancelReason(Booking.CancelReason.CASH_VOIDED);
         zwgVoided.setVoidedByName("alice@example.com");
         zwgVoided.setVoidedAt(T.plusHours(1));
-        when(repo.findCashSalesWithItems(eq(ORG), eq(EVENT), any(), any())).thenReturn(List.of(usd, zwg, zwgVoided));
 
-        CashUpReportDTO report = service.cashUp(ORG, EVENT, DAY, DAY);
+        CashUpReportDTO report = service(usd, zwg, zwgVoided).cashUp(ORG, EVENT, DAY, DAY);
 
         assertThat(report.sellers()).extracting(CashUpReportDTO.Seller::currency).containsExactly("USD", "ZWG");
         assertThat(report.sellers().get(0).net()).isEqualByComparingTo("300.00");
@@ -272,11 +261,8 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void cashUp_usdOnly_hasUsdTotalsAndOneCurrency() {
-        Booking usd = booking(null, "CASH", "300.00", ticket("150.00"), ticket("150.00"));
-        usd.setSoldByName("alice@example.com");
-        when(repo.findCashSalesWithItems(eq(ORG), eq(EVENT), any(), any())).thenReturn(List.of(usd));
-
-        CashUpReportDTO report = service.cashUp(ORG, EVENT, DAY, DAY);
+        CashUpReportDTO report = service(soldForCash(booking(null, "CASH", "300.00", ticket("150.00"),
+                ticket("150.00")))).cashUp(ORG, EVENT, DAY, DAY);
 
         assertThat(report.sellers()).singleElement().satisfies(s -> assertThat(s.currency()).isEqualTo("USD"));
         assertThat(report.totals().taken()).isEqualByComparingTo("300.00");
@@ -286,9 +272,7 @@ class OrganizerReportCurrencyTest {
 
     @Test
     void cashUp_nothingSold_hasZeroUsdTotals_andNoCurrencies() {
-        when(repo.findCashSalesWithItems(eq(ORG), eq(EVENT), any(), any())).thenReturn(List.of());
-
-        CashUpReportDTO report = service.cashUp(ORG, EVENT, DAY, DAY);
+        CashUpReportDTO report = service().cashUp(ORG, EVENT, DAY, DAY);
 
         assertThat(report.totals().currency()).isEqualTo("USD");
         assertThat(report.totals().net()).isEqualByComparingTo("0.00");

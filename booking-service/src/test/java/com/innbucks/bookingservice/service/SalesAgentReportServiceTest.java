@@ -12,6 +12,7 @@ import com.innbucks.bookingservice.exception.ApiProblemException;
 import com.innbucks.bookingservice.exception.BadRequestException;
 import com.innbucks.bookingservice.repository.AgentCashHandoverRepository;
 import com.innbucks.bookingservice.repository.OrganizerReportRepository;
+import com.innbucks.bookingservice.testsupport.ReportRowsInMemory;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
@@ -54,8 +55,9 @@ class SalesAgentReportServiceTest {
     private final OrganizerReportRepository reports = mock(OrganizerReportRepository.class);
     private final AgentCashHandoverRepository handovers = mock(AgentCashHandoverRepository.class);
 
-    private SalesAgentReportService service() {
-        return new SalesAgentReportService(reports, handovers, new MarketTimeZone("ZW"), "USD");
+    private SalesAgentReportService service(Booking... sales) {
+        return new SalesAgentReportService(new ReportRowsInMemory(sales), reports, handovers,
+                new MarketTimeZone("ZW"), "USD");
     }
 
     private static Booking sale(UUID agent, String name, String rail, Booking.BookingStatus status, String total,
@@ -111,13 +113,12 @@ class SalesAgentReportServiceTest {
         Booking expired = sale(TENDAI, "Tendai Moyo", null, Booking.BookingStatus.CANCELLED, "150.00", null,
                 DAY.atTime(7, 0), 1);
         expired.setCancelReason(Booking.CancelReason.EXPIRED);
-        when(reports.findAgentSalesWithItems(isNull(), eq(TENDAI_ACCOUNT), eq(EVENT), any(), any()))
-                .thenReturn(List.of(expired, voidedCash, cash, online, unpaid));
         when(reports.findAgentIdsSoldBy(TENDAI_ACCOUNT)).thenReturn(List.of(TENDAI));
         when(handovers.findLiveForAgents(eq(List.of(TENDAI)), eq(EVENT), any(), any()))
                 .thenReturn(List.of(handover(TENDAI, "200.00", EVENT)));
 
-        AgentSalesReportDTO report = service().mySales(TENDAI_ACCOUNT, EVENT, null, null);
+        AgentSalesReportDTO report = service(expired, voidedCash, cash, online, unpaid)
+                .mySales(TENDAI_ACCOUNT, EVENT, null, null);
 
         assertThat(report.entries()).extracting(AgentSalesReportDTO.Entry::status)
                 .containsExactly("PENDING", "CONFIRMED", "CONFIRMED", "VOIDED", "CANCELLED");
@@ -155,21 +156,40 @@ class SalesAgentReportServiceTest {
         Booking madeYesterdayVoidedToday = voided(sale(TENDAI, "Tendai Moyo", "CASH",
                 Booking.BookingStatus.CONFIRMED, "50.00", "2.50", DAY.minusDays(1).atTime(16, 0), 1),
                 DAY.atTime(7, 0));
-        when(reports.findAgentSalesWithItems(any(), any(), any(), any(), any()))
-                .thenReturn(List.of(madeYesterdayVoidedToday));
+        Booking lastOfTheDay = sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "10.00", null,
+                DAY.atTime(23, 59, 59), 1);
+        Booking tomorrow = sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "700.00", null,
+                DAY.plusDays(1).atStartOfDay(), 1);
         when(reports.findAgentIdsSoldBy(any())).thenReturn(List.of());
 
-        AgentSalesReportDTO report = service().mySales(TENDAI_ACCOUNT, null, DAY, DAY);
+        AgentSalesReportDTO report = service(madeYesterdayVoidedToday, lastOfTheDay, tomorrow)
+                .mySales(TENDAI_ACCOUNT, null, DAY, DAY);
 
-        assertThat(report.totals().cashTaken()).isEqualByComparingTo("0.00");
+        assertThat(report.totals().cashTaken()).isEqualByComparingTo("10.00");
         assertThat(report.totals().cashVoided()).isEqualByComparingTo("50.00");
-        assertThat(report.totals().cashOwed()).isEqualByComparingTo("-50.00");
-        ArgumentCaptor<LocalDateTime> start = ArgumentCaptor.forClass(LocalDateTime.class);
-        ArgumentCaptor<LocalDateTime> end = ArgumentCaptor.forClass(LocalDateTime.class);
-        verify(reports).findAgentSalesWithItems(isNull(), eq(TENDAI_ACCOUNT), isNull(), start.capture(),
-                end.capture());
-        assertThat(start.getValue()).isEqualTo(DAY.atStartOfDay());
-        assertThat(end.getValue()).isEqualTo(DAY.plusDays(1).atStartOfDay());
+        assertThat(report.totals().cashOwed()).isEqualByComparingTo("-40.00");
+        assertThat(report.entries()).extracting(AgentSalesReportDTO.Entry::confirmationNumber).containsExactly(
+                lastOfTheDay.getConfirmationNumber(), madeYesterdayVoidedToday.getConfirmationNumber());
+    }
+
+    @Test
+    void mySales_listsTheNewestSales_andCountsEveryOne() {
+        Booking[] sales = new Booking[SalesAgentReportService.MAX_ENTRIES + 1];
+        for (int i = 0; i < sales.length; i++) {
+            sales[i] = sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "10.00", "0.50",
+                    DAY.atTime(8, 0).plusSeconds(i), 1);
+        }
+
+        AgentSalesReportDTO report = service(sales).mySales(TENDAI_ACCOUNT, null, null, null);
+
+        assertThat(report.entriesTruncated()).isTrue();
+        assertThat(report.entries()).hasSize(SalesAgentReportService.MAX_ENTRIES);
+        assertThat(report.entries().get(0).createdAt()).isEqualTo(sales[sales.length - 1].getCreatedAt());
+        assertThat(report.totals().ticketsSold()).isEqualTo(sales.length);
+        assertThat(report.totals().cashTaken()).isEqualByComparingTo("50010.00");
+
+        assertThat(service(java.util.Arrays.copyOf(sales, SalesAgentReportService.MAX_ENTRIES))
+                .mySales(TENDAI_ACCOUNT, null, null, null).entriesTruncated()).isNull();
     }
 
     @Test
@@ -181,18 +201,18 @@ class SalesAgentReportServiceTest {
 
     @Test
     void salesAgents_isOneRowPerAgent_byName_withAHandoverOnlyAgentNamedFromTheirSales() {
-        when(reports.findAgentSalesWithItems(eq(ORG), isNull(), isNull(), any(), any())).thenReturn(List.of(
+        SalesAgentReportService service = service(
                 sale(TENDAI, "Tendai M", "CASH", Booking.BookingStatus.CONFIRMED, "300.00", "15.00",
                         DAY.atTime(9, 0), 2),
                 sale(TENDAI, "Tendai Moyo", "ZIMSWITCH_CARD", Booking.BookingStatus.CONFIRMED, "150.00", "7.50",
                         DAY.atTime(10, 0), 1),
                 voided(sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "150.00", "7.50",
-                        DAY.atTime(10, 30), 1), DAY.atTime(10, 45))));
+                        DAY.atTime(10, 30), 1), DAY.atTime(10, 45)));
         when(handovers.findLive(eq(ORG), isNull(), any(), any())).thenReturn(List.of(
                 handover(TENDAI, "200.00", null), handover(CHIPO, "600.00", EVENT)));
         when(reports.findAgentNames(List.of(CHIPO))).thenReturn(List.of(agentName(CHIPO, "Chipo Banda")));
 
-        SalesAgentsReportDTO report = service().salesAgents(ORG, null, null, null);
+        SalesAgentsReportDTO report = service.salesAgents(ORG, null, null, null);
 
         assertThat(report.agents()).extracting(SalesAgentsReportDTO.Agent::displayName)
                 .containsExactly("Chipo Banda", "Tendai Moyo");
@@ -372,12 +392,10 @@ class SalesAgentReportServiceTest {
                 DAY.atTime(9, 0), 3);
         Booking zwgCash = inZwg(sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "6080.00",
                 "304.00", DAY.atTime(10, 0), 2));
-        when(reports.findAgentSalesWithItems(eq(ORG), isNull(), isNull(), any(), any()))
-                .thenReturn(List.of(usdCash, zwgCash));
         when(handovers.findLive(eq(ORG), isNull(), any(), any())).thenReturn(List.of(
                 handoverIn(TENDAI, "200.00", "USD"), handoverIn(TENDAI, "3000.00", "ZWG")));
 
-        SalesAgentsReportDTO report = service().salesAgents(ORG, null, null, null);
+        SalesAgentsReportDTO report = service(usdCash, zwgCash).salesAgents(ORG, null, null, null);
 
         SalesAgentsReportDTO.Agent tendai = report.agents().get(0);
         // The row's own figures are USD alone: the ZWG handover does not reduce USD owed.
@@ -402,13 +420,27 @@ class SalesAgentReportServiceTest {
     }
 
     @Test
+    void salesAgents_nameEachAgentAsOnTheirNewestSale_whicheverCurrencyItWasIn() {
+        when(handovers.findLive(eq(ORG), isNull(), any(), any())).thenReturn(List.of());
+
+        SalesAgentsReportDTO report = service(
+                sale(TENDAI, "T. Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "10.00", null, DAY.atTime(9, 0), 1),
+                inZwg(sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "300.00", null,
+                        DAY.atTime(10, 0), 1)),
+                sale(TENDAI, null, "CASH", Booking.BookingStatus.CONFIRMED, "10.00", null, DAY.atTime(11, 0), 1))
+                .salesAgents(ORG, null, null, null);
+
+        assertThat(report.agents()).extracting(SalesAgentsReportDTO.Agent::displayName).containsExactly("Tendai Moyo");
+        verify(reports, never()).findAgentNames(any());
+    }
+
+    @Test
     void salesAgents_usdOnly_hasOneUsdEntryEqualToTheRow() {
         Booking usdCash = sale(TENDAI, "Tendai Moyo", "CASH", Booking.BookingStatus.CONFIRMED, "300.00", "15.00",
                 DAY.atTime(9, 0), 2);
-        when(reports.findAgentSalesWithItems(eq(ORG), isNull(), isNull(), any(), any())).thenReturn(List.of(usdCash));
         when(handovers.findLive(eq(ORG), isNull(), any(), any())).thenReturn(List.of());
 
-        SalesAgentsReportDTO.Agent tendai = service().salesAgents(ORG, null, null, null).agents().get(0);
+        SalesAgentsReportDTO.Agent tendai = service(usdCash).salesAgents(ORG, null, null, null).agents().get(0);
 
         assertThat(tendai.cashOwed()).isEqualByComparingTo("300.00");
         assertThat(tendai.currencies()).singleElement().satisfies(c -> {
@@ -423,12 +455,10 @@ class SalesAgentReportServiceTest {
                 DAY.atTime(9, 15), 2);
         Booking zwgOnline = inZwg(sale(TENDAI, "Tendai Moyo", "ECOCASH", Booking.BookingStatus.CONFIRMED,
                 "3040.00", "152.00", DAY.atTime(10, 2), 1));
-        when(reports.findAgentSalesWithItems(isNull(), eq(TENDAI_ACCOUNT), isNull(), any(), any()))
-                .thenReturn(List.of(usdCash, zwgOnline));
         when(reports.findAgentIdsSoldBy(TENDAI_ACCOUNT)).thenReturn(List.of(TENDAI));
         when(handovers.findLiveForAgents(eq(List.of(TENDAI)), isNull(), any(), any())).thenReturn(List.of());
 
-        AgentSalesReportDTO report = service().mySales(TENDAI_ACCOUNT, null, null, null);
+        AgentSalesReportDTO report = service(usdCash, zwgOnline).mySales(TENDAI_ACCOUNT, null, null, null);
 
         assertThat(report.entries()).extracting(AgentSalesReportDTO.Entry::currency).containsExactly("ZWG", "USD");
         assertThat(report.totals().onlineSales()).isEqualByComparingTo("0.00");

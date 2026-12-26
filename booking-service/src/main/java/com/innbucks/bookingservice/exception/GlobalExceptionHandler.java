@@ -4,6 +4,7 @@ import com.innbucks.bookingservice.dto.ApiResult;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
@@ -126,7 +127,8 @@ public class GlobalExceptionHandler {
     }
 
     private static ResponseEntity<ApiResult<Map<String, Object>>> problem(ApiProblemException ex) {
-        return ResponseEntity.status(ex.getStatus())
+        // JSON whatever the client accepts: a CSV download asked for as text/csv alone is refused in it too.
+        return ResponseEntity.status(ex.getStatus()).contentType(MediaType.APPLICATION_JSON)
                 .body(ApiResult.of(ex.getStatus(), ex.getMessage(), ex.data()));
     }
 
@@ -284,7 +286,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<ApiResult<Void>> handleBadRequest(BadRequestException ex) {
         log.warn("BadRequest: {}", ex.getMessage());
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
                 .body(ApiResult.error(HttpStatus.BAD_REQUEST, ex.getMessage()));
     }
 
