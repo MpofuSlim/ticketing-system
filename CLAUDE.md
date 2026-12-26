@@ -8641,6 +8641,15 @@ called-out reason, not a silent revert.**
 - **`.trivyignore` is a governed waiver list** — every entry needs an owner +
   reason + review-date comment (rules are in the file). Prefer fixing/upgrading
   over waiving; the root `pom.xml` carries the CVE version-overrides.
+- **No service decrypts a token, and none may start while jjwt's waiver stands**
+  (2026-12-25). CVE-2026-142242 is in jjwt's handling of ENCRYPTED tokens (JWE);
+  no release fixes it yet, so it is waived until 2027-01-31 in `osv-scanner.toml`
+  and `.trivyignore`. That holds because every `JwtUtil` refuses anything but a
+  three-part signed token before jjwt sees it, and the other parsers (the
+  sign-in assertion, the support note, the login ticket, the 2FA token) hold no
+  key to decrypt with: never give a parser `decryptWith`, or a private key from
+  its key locator. Pinned by `EncryptedTokensRefusedTest` in all five services.
+  When a fixed jjwt is out, raise `jjwt.version` and drop both entries.
 - **PR-time SCA**: `ci.yml`'s `dependency-review` job flags any *new* High/Critical
   direct dependency a PR introduces (diff-scoped — it won't fail on the existing
   baseline). Transitive/library CVEs are caught by the Release Trivy image scan.
