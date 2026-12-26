@@ -1,5 +1,6 @@
 package com.innbucks.bookingservice.dto.report;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
@@ -23,10 +24,16 @@ public record AgentSalesReportDTO(
         LocalDate to,
         @Schema(description = "The event the report is filtered to; null = every event", nullable = true)
         UUID eventId,
-        @Schema(description = "Every sale made or voided in the window, newest first") List<Entry> entries,
-        Totals totals,
+        @Schema(description = "The sales made or voided in the window, newest first: the newest 5,000 "
+                + "(see entriesTruncated)")
+        List<Entry> entries,
+        @Schema(description = "Counted over every sale of the window, listed or not") Totals totals,
         @Schema(description = "Cash the organisers recorded receiving from you in the window, oldest first")
-        List<AgentHandoverDTO> handovers) {
+        List<AgentHandoverDTO> handovers,
+        @Schema(description = "true when the window holds more sales than `entries` lists; absent otherwise. "
+                + "Choose a shorter period to list the older ones.", nullable = true, example = "true")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean entriesTruncated) {
 
     @Schema(name = "AgentSale", description = "One sale")
     public record Entry(

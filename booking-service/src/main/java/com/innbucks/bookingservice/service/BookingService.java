@@ -3151,7 +3151,11 @@ public class BookingService {
      * and read as none: a booking read never fails over its answers.
      */
     List<com.innbucks.bookingservice.dto.BookingAnswerDTO> openAnswers(BookingItem item) {
-        String sealed = item.getAnswersCiphertext();
+        return openAnswers(item.getId(), item.getAnswersCiphertext());
+    }
+
+    /** {@link #openAnswers(BookingItem)} for a ticket read without its row: its id and its sealed answers. */
+    List<com.innbucks.bookingservice.dto.BookingAnswerDTO> openAnswers(java.util.UUID bookingItemId, String sealed) {
         com.innbucks.bookingservice.answers.BookingAnswersCipher cipher = answersCipher;
         if (sealed == null || cipher == null) {
             return List.of();
@@ -3161,7 +3165,7 @@ public class BookingService {
                     ANSWERS_JSON.readValue(cipher.decrypt(sealed), ANSWER_LIST);
             return answers == null ? List.of() : answers;
         } catch (Exception e) {
-            log.warn("Booking answers could not be read bookingItemId={} reason={}", item.getId(),
+            log.warn("Booking answers could not be read bookingItemId={} reason={}", bookingItemId,
                     e.getClass().getSimpleName());
             return List.of();
         }

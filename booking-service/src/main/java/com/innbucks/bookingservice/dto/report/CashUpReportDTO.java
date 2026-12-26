@@ -1,5 +1,6 @@
 package com.innbucks.bookingservice.dto.report;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
@@ -9,8 +10,8 @@ import java.util.UUID;
 
 /**
  * The box office cash-up (V35): what each organiser account, and each sales
- * agent (V36), took and handed back in cash over the window, and every sale
- * and void behind it, so a till can be counted against it. A sale counts on
+ * agent (V36), took and handed back in cash over the window, and the sales
+ * and voids behind it, so a till can be counted against it. A sale counts on
  * the day the cash was taken, a void on the day it was handed back. An
  * agent's till is named with the name the organiser gave the agent.
  *
@@ -24,10 +25,16 @@ public record CashUpReportDTO(
         @Schema(description = "One row per account (or sales agent) that sold or voided in the window") List<Seller> sellers,
         @Schema(description = "The cell currency's (USD) totals: ZWG cash is only in `currencies`")
         Totals totals,
-        @Schema(description = "Every sale and void in the window, oldest first") List<Entry> entries,
+        @Schema(description = "The sales and voids in the window, oldest first: the newest 5,000 "
+                + "(see entriesTruncated). `sellers` and `totals` count every one.")
+        List<Entry> entries,
         @Schema(description = "The totals once per currency with activity in the window, the cell's (USD) "
                 + "first (TIC-180). Empty when nothing was sold or voided.")
-        List<Totals> currencies) {
+        List<Totals> currencies,
+        @Schema(description = "true when the window holds more sales and voids than `entries` lists; absent "
+                + "otherwise. Choose a shorter period to list the older ones.", nullable = true, example = "true")
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Boolean entriesTruncated) {
 
     @Schema(description = "One account's till")
     public record Seller(
@@ -41,7 +48,7 @@ public record CashUpReportDTO(
             @Schema(description = "A sales agent's till (V36): the agent's event-team row, as on "
                     + "GET /event-organizer/reports/sales-agents. Absent on an organiser account's till.",
                     nullable = true, example = "4b1e2c3d-5f60-4a7b-8c9d-0e1f2a3b4c5d")
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @JsonInclude(JsonInclude.Include.NON_NULL)
             UUID agentId,
             @Schema(description = "The currency of taken, returned and net (TIC-180). A seller who took USD and "
                     + "ZWG has one row per currency.", example = "USD")

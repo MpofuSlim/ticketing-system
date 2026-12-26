@@ -8,11 +8,15 @@ import com.innbucks.bookingservice.dto.report.RevenueSummaryDTO;
 import com.innbucks.bookingservice.dto.report.SalesBucketDTO;
 import com.innbucks.bookingservice.entity.Booking;
 import com.innbucks.bookingservice.entity.BookingItem;
+import com.innbucks.bookingservice.exception.ApiProblemException;
 import com.innbucks.bookingservice.exception.BadRequestException;
-import com.innbucks.bookingservice.repository.OrganizerReportRepository;
+import com.innbucks.bookingservice.repository.ReportScope;
+import com.innbucks.bookingservice.testsupport.ReportRowsInMemory;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -23,17 +27,13 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for {@link OrganizerReportService}. Pure Mockito over a mocked
- * {@link OrganizerReportRepository}; the service does all aggregation in Java,
- * so these pin the financial maths (gross/refund/net, tickets, cash/points,
- * grouping, time-bucketing, CSV) and the date-window handling.
+ * {@link OrganizerReportService} over bookings held in memory
+ * ({@link ReportRowsInMemory}): the financial maths (gross/refund/net, tickets,
+ * cash/points, grouping, time-bucketing, CSV) and the date-window handling.
+ * That Postgres adds the same bookings up to the same figures is
+ * {@code OrganizerReportRowsPostgresIT}'s.
  */
 class OrganizerReportServiceTest {
 
@@ -43,8 +43,27 @@ class OrganizerReportServiceTest {
     private static final UUID CAT_VIP = UUID.randomUUID();
     private static final UUID CAT_GA = UUID.randomUUID();
 
-    private OrganizerReportService service(OrganizerReportRepository repo) {
-        return new OrganizerReportService(repo, "USD");
+    /** A window every booking of these tests is in, for those whose window is not the point. */
+    private static final LocalDate FROM = LocalDate.of(2026, 1, 1);
+    private static final LocalDate TO = LocalDate.of(2026, 12, 31);
+
+    private static OrganizerReportService service(Booking... bookings) {
+        return new OrganizerReportService(new ReportRowsInMemory(bookings), "USD");
+    }
+
+    /** The bookings CSV of EVENT_A, by line. */
+    private static String[] csv(OrganizerReportService service) {
+        return csv(service, ReportEvents.event(EVENT_A)).strip().split("\n");
+    }
+
+    private static String csv(OrganizerReportService service, ReportEvents events) {
+        StringBuilder out = new StringBuilder();
+        try {
+            service.writeBookingsCsv(ORG, events, FROM, TO, out);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return out.toString();
     }
 
     private BookingItem item(UUID categoryId, String name, String price) {
@@ -88,19 +107,17 @@ class OrganizerReportServiceTest {
 
     @Test
     void revenueSummary_computesGrossRefundNetTicketsAndSplit() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 10).atTime(12, 0);
         // 2 confirmed: one pure-cash 2 tickets ($200), one cash+points 1 ticket ($100 = 80 cash + 20 pts)
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_A, "200.00", "200.00", null, t,
                         item(CAT_VIP, "VIP", "100.00"), item(CAT_VIP, "VIP", "100.00")),
                 confirmed(EVENT_A, "100.00", "80.00", "20.00", t,
-                        item(CAT_GA, "General", "100.00"))));
-        // 1 reversed: $50 refund
-        when(repo.findReversed(eq(ORG), any(), any(), any())).thenReturn(List.of(
-                reversed(EVENT_A, "50.00", t)));
+                        item(CAT_GA, "General", "100.00")),
+                // 1 reversed: $50 refund
+                reversed(EVENT_A, "50.00", t));
 
-        RevenueSummaryDTO s = service(repo).revenueSummary(ORG, EVENT_A,
+        RevenueSummaryDTO s = service.revenueSummary(ORG, EVENT_A,
                 LocalDate.of(2026, 5, 1), LocalDate.of(2026, 5, 31));
 
         assertThat(s.confirmedBookings()).isEqualTo(2);
@@ -117,38 +134,34 @@ class OrganizerReportServiceTest {
     }
 
     @Test
-    void aSeriesReport_keepsOnlyTheSeriesDates_andAsksForEveryEventOfTheOwner() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
+    void aSeriesReport_readsTheSeriesDatesOnly() {
         LocalDateTime t = LocalDate.of(2026, 12, 5).atTime(12, 0);
         UUID otherEvent = UUID.randomUUID();
-        // The repository is asked for every event (null): the series' dates are kept in Java.
-        when(repo.findConfirmedWithItems(eq(ORG), isNull(), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_A, "100.00", "100.00", null, t, item(CAT_VIP, "VIP", "100.00")),
                 confirmed(EVENT_B, "50.00", "50.00", null, t, item(CAT_GA, "General", "50.00")),
-                confirmed(otherEvent, "900.00", "900.00", null, t, item(CAT_GA, "General", "900.00"))));
-        when(repo.findReversed(eq(ORG), isNull(), any(), any())).thenReturn(List.of(
-                reversed(EVENT_B, "20.00", t), reversed(otherEvent, "300.00", t)));
+                confirmed(otherEvent, "900.00", "900.00", null, t, item(CAT_GA, "General", "900.00")),
+                reversed(EVENT_B, "20.00", t), reversed(otherEvent, "300.00", t));
         UUID seriesId = UUID.randomUUID();
         ReportEvents series = ReportEvents.series(seriesId, java.util.Set.of(EVENT_A, EVENT_B));
 
-        RevenueSummaryDTO s = service(repo).revenueSummary(ORG, series,
+        RevenueSummaryDTO s = service.revenueSummary(ORG, series,
                 LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31));
         assertThat(s.confirmedBookings()).isEqualTo(2);
         assertThat(s.netRevenue()).isEqualByComparingTo("150.00");
         assertThat(s.refundedAmount()).isEqualByComparingTo("20.00");
         assertThat(s.eventId()).isNull();
 
-        assertThat(service(repo).revenueByEvent(ORG, series, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31)))
+        assertThat(service.revenueByEvent(ORG, series, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31)))
                 .extracting(EventRevenueDTO::eventId).containsExactlyInAnyOrder(EVENT_A, EVENT_B);
-        assertThat(service(repo).confirmedBookingsCsv(ORG, series, LocalDate.of(2026, 12, 1),
-                LocalDate.of(2026, 12, 31))).doesNotContain(otherEvent.toString());
-        assertThat(service(repo).resolvedMeta(ORG, series, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31))
+        assertThat(csv(service, series)).contains(EVENT_A.toString(), EVENT_B.toString())
+                .doesNotContain(otherEvent.toString());
+        assertThat(service.resolvedMeta(ORG, series, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31))
                 .seriesId()).isEqualTo(seriesId);
     }
 
     @Test
     void aSeriesByCategory_addsUpEachTicketTypeByName_acrossDatesWithTheirOwnIds() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 12, 5).atTime(12, 0);
         // Each date copied the template's types by name, so each has its own VIP and tier ids.
         BookingItem vipA = item(UUID.randomUUID(), "VIP", "80.00");
@@ -158,11 +171,11 @@ class OrganizerReportServiceTest {
         vipB.setPriceTierId(UUID.randomUUID());
         vipB.setPriceTierName("Early bird");
         BookingItem vipFull = item(UUID.randomUUID(), "VIP", "120.00");
-        when(repo.findConfirmedWithItems(eq(ORG), isNull(), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_A, "80.00", "80.00", null, t, vipA),
-                confirmed(EVENT_B, "200.00", "200.00", null, t, vipB, vipFull)));
+                confirmed(EVENT_B, "200.00", "200.00", null, t, vipB, vipFull));
 
-        List<CategoryRevenueDTO> rows = service(repo).revenueByCategory(ORG,
+        List<CategoryRevenueDTO> rows = service.revenueByCategory(ORG,
                 ReportEvents.series(UUID.randomUUID(), java.util.Set.of(EVENT_A, EVENT_B)),
                 LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 31));
 
@@ -185,19 +198,18 @@ class OrganizerReportServiceTest {
 
     @Test
     void revenueSummary_splitsNetByPaymentMethod_andTheRowsAddUpToTheTotals() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 10, 20).atTime(12, 0);
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 paidBy("INNBUCKS_CODE", "200.00", t, item(CAT_GA, "GA", "100.00"), item(CAT_GA, "GA", "100.00")),
                 paidBy("INNBUCKS_CODE", "100.00", t, item(CAT_GA, "GA", "100.00")),
                 paidBy("ECOCASH", "300.00", t,
                         item(CAT_GA, "GA", "100.00"), item(CAT_GA, "GA", "100.00"), item(CAT_GA, "GA", "100.00")),
                 paidBy("ZIMSWITCH_CARD", "100.00", t, item(CAT_GA, "GA", "100.00")),
-                paidBy(null, "50.00", t, item(CAT_GA, "GA", "50.00"))));
-        // A refund is not money kept, so it is in no payment-method row.
-        when(repo.findReversed(eq(ORG), any(), any(), any())).thenReturn(List.of(reversed(EVENT_A, "100.00", t)));
+                paidBy(null, "50.00", t, item(CAT_GA, "GA", "50.00")),
+                // A refund is not money kept, so it is in no payment-method row.
+                reversed(EVENT_A, "100.00", t));
 
-        RevenueSummaryDTO s = service(repo).revenueSummary(ORG, EVENT_A,
+        RevenueSummaryDTO s = service.revenueSummary(ORG, EVENT_A,
                 LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 31));
 
         assertThat(s.byPaymentMethod())
@@ -218,11 +230,7 @@ class OrganizerReportServiceTest {
 
     @Test
     void revenueSummary_emptyPeriod_isAllZeroNotNullAndNoDivideByZero() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of());
-        when(repo.findReversed(eq(ORG), any(), any(), any())).thenReturn(List.of());
-
-        RevenueSummaryDTO s = service(repo).revenueSummary(ORG, (UUID) null, null, null);
+        RevenueSummaryDTO s = service().revenueSummary(ORG, (UUID) null, null, null);
 
         assertThat(s.confirmedBookings()).isZero();
         assertThat(s.netRevenue()).isEqualByComparingTo("0.00");
@@ -232,16 +240,14 @@ class OrganizerReportServiceTest {
 
     @Test
     void revenueByEvent_groupsPerEventAndSortsByNetDescending() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 10).atTime(9, 0);
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_B, "100.00", "100.00", null, t, item(CAT_GA, "General", "100.00")),
                 confirmed(EVENT_A, "300.00", "300.00", null, t,
-                        item(CAT_VIP, "VIP", "150.00"), item(CAT_VIP, "VIP", "150.00"))));
-        when(repo.findReversed(eq(ORG), any(), any(), any())).thenReturn(List.of(
-                reversed(EVENT_A, "20.00", t)));
+                        item(CAT_VIP, "VIP", "150.00"), item(CAT_VIP, "VIP", "150.00")),
+                reversed(EVENT_A, "20.00", t));
 
-        List<EventRevenueDTO> rows = service(repo).revenueByEvent(ORG, null, null);
+        List<EventRevenueDTO> rows = service.revenueByEvent(ORG, FROM, TO);
 
         assertThat(rows).hasSize(2);
         // EVENT_A first (net 300 > 100)
@@ -256,15 +262,14 @@ class OrganizerReportServiceTest {
 
     @Test
     void revenueByCategory_sumsItemPricesPerClass() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 10).atTime(9, 0);
-        when(repo.findConfirmedWithItems(eq(ORG), eq(EVENT_A), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_A, "300.00", "300.00", null, t,
                         item(CAT_VIP, "VIP", "150.00"), item(CAT_VIP, "VIP", "150.00")),
                 confirmed(EVENT_A, "100.00", "100.00", null, t,
-                        item(CAT_GA, "General", "100.00"))));
+                        item(CAT_GA, "General", "100.00")));
 
-        List<CategoryRevenueDTO> rows = service(repo).revenueByCategory(ORG, EVENT_A, null, null);
+        List<CategoryRevenueDTO> rows = service.revenueByCategory(ORG, EVENT_A, FROM, TO);
 
         assertThat(rows).hasSize(2);
         assertThat(rows.get(0).categoryName()).isEqualTo("VIP"); // 300 > 100, sorted desc
@@ -283,17 +288,16 @@ class OrganizerReportServiceTest {
 
     @Test
     void revenueByCategory_splitsEachClassByPriceTier_inTheOrderTheyFirstSold_fullPriceLast() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         UUID early = UUID.randomUUID();
         UUID phase = UUID.randomUUID();
         LocalDateTime t = LocalDate.of(2026, 9, 1).atTime(9, 0);
-        when(repo.findConfirmedWithItems(eq(ORG), eq(EVENT_A), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_A, "200.00", "200.00", null, t,
                         tiered(CAT_VIP, "100.00", early, "Early bird"), tiered(CAT_VIP, "100.00", early, "Early bird")),
                 confirmed(EVENT_A, "270.00", "270.00", null, t.plusDays(1),
-                        tiered(CAT_VIP, "150.00", null, null), tiered(CAT_VIP, "120.00", phase, "Phase 1"))));
+                        tiered(CAT_VIP, "150.00", null, null), tiered(CAT_VIP, "120.00", phase, "Phase 1")));
 
-        CategoryRevenueDTO vip = service(repo).revenueByCategory(ORG, EVENT_A, null, null).get(0);
+        CategoryRevenueDTO vip = service.revenueByCategory(ORG, EVENT_A, FROM, TO).get(0);
 
         assertThat(vip.ticketsSold()).isEqualTo(4);
         assertThat(vip.revenue()).isEqualByComparingTo("470.00");
@@ -308,12 +312,11 @@ class OrganizerReportServiceTest {
 
     @Test
     void revenueByCategory_aClassWithoutTiers_isOneFullPriceRow() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 10).atTime(9, 0);
-        when(repo.findConfirmedWithItems(eq(ORG), eq(EVENT_A), any(), any())).thenReturn(List.of(
-                confirmed(EVENT_A, "100.00", "100.00", null, t, item(CAT_GA, "General", "100.00"))));
+        OrganizerReportService service = service(
+                confirmed(EVENT_A, "100.00", "100.00", null, t, item(CAT_GA, "General", "100.00")));
 
-        CategoryRevenueDTO general = service(repo).revenueByCategory(ORG, EVENT_A, null, null).get(0);
+        CategoryRevenueDTO general = service.revenueByCategory(ORG, EVENT_A, FROM, TO).get(0);
 
         assertThat(general.priceTiers()).hasSize(1);
         assertThat(general.priceTiers().get(0).name()).isEqualTo("Full price");
@@ -322,25 +325,23 @@ class OrganizerReportServiceTest {
 
     @Test
     void revenueByCategory_requiresEventId() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
-        assertThatThrownBy(() -> service(repo).revenueByCategory(ORG, (UUID) null, null, null))
+        assertThatThrownBy(() -> service().revenueByCategory(ORG, (UUID) null, null, null))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("eventId or seriesId is required");
     }
 
     @Test
     void salesTimeSeries_bucketsByDay_andOmitsEmptyDays() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime d4 = LocalDate.of(2026, 5, 4).atTime(10, 0);
         LocalDateTime d4b = LocalDate.of(2026, 5, 4).atTime(18, 0);
         LocalDateTime d6 = LocalDate.of(2026, 5, 6).atTime(11, 0);
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_A, "100.00", "100.00", null, d4, item(CAT_GA, "General", "100.00")),
                 confirmed(EVENT_A, "200.00", "200.00", null, d4b,
                         item(CAT_VIP, "VIP", "100.00"), item(CAT_VIP, "VIP", "100.00")),
-                confirmed(EVENT_A, "100.00", "100.00", null, d6, item(CAT_GA, "General", "100.00"))));
+                confirmed(EVENT_A, "100.00", "100.00", null, d6, item(CAT_GA, "General", "100.00")));
 
-        List<SalesBucketDTO> series = service(repo).salesTimeSeries(ORG, (UUID) null,
+        List<SalesBucketDTO> series = service.salesTimeSeries(ORG, (UUID) null,
                 LocalDate.of(2026, 5, 1), LocalDate.of(2026, 5, 31), BucketSize.DAY);
 
         assertThat(series).hasSize(2); // May 4 and May 6; May 5 omitted (no sales)
@@ -353,15 +354,14 @@ class OrganizerReportServiceTest {
 
     @Test
     void salesTimeSeries_weekBucketKeysOnMonday() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         // 2026-05-06 is a Wednesday; its ISO week starts Monday 2026-05-04.
         LocalDateTime wed = LocalDate.of(2026, 5, 6).atTime(11, 0);
         LocalDateTime fri = LocalDate.of(2026, 5, 8).atTime(11, 0);
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_A, "100.00", "100.00", null, wed, item(CAT_GA, "General", "100.00")),
-                confirmed(EVENT_A, "100.00", "100.00", null, fri, item(CAT_GA, "General", "100.00"))));
+                confirmed(EVENT_A, "100.00", "100.00", null, fri, item(CAT_GA, "General", "100.00")));
 
-        List<SalesBucketDTO> series = service(repo).salesTimeSeries(ORG, (UUID) null,
+        List<SalesBucketDTO> series = service.salesTimeSeries(ORG, (UUID) null,
                 LocalDate.of(2026, 5, 1), LocalDate.of(2026, 5, 31), BucketSize.WEEK);
 
         assertThat(series).hasSize(1);
@@ -371,14 +371,12 @@ class OrganizerReportServiceTest {
 
     @Test
     void csv_hasHeaderAndOneRowPerConfirmedBookingWithMaskedPhone() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 2).atTime(15, 45);
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
+        OrganizerReportService service = service(
                 confirmed(EVENT_A, "200.00", "200.00", null, t,
-                        item(CAT_VIP, "VIP", "100.00"), item(CAT_VIP, "VIP", "100.00"))));
+                        item(CAT_VIP, "VIP", "100.00"), item(CAT_VIP, "VIP", "100.00")));
 
-        String csv = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null);
-        String[] lines = csv.strip().split("\n");
+        String[] lines = csv(service);
 
         assertThat(lines[0]).isEqualTo(
                 "confirmationNumber,eventId,createdAt,ticketsSold,totalAmount,cashAmount,pointsUsed,phone,customerName,attendees,promoCode,discountAmount,paymentMethod,assignedNumbers,seats,fares,currency");
@@ -391,7 +389,6 @@ class OrganizerReportServiceTest {
 
     @Test
     void csv_carriesThePurchaserName_andTheNamedAttendees_namesOnly() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 2).atTime(15, 45);
         BookingItem own = item(CAT_VIP, "VIP", "100.00");
         BookingItem guest = item(CAT_VIP, "VIP", "100.00");
@@ -402,10 +399,9 @@ class OrganizerReportServiceTest {
         guest2.setAttendeeName("Rudo, Sibanda"); // comma forces CSV quoting
         Booking b = confirmed(EVENT_A, "300.00", "300.00", null, t, own, guest, guest2);
         b.setCustomerName("Alice Moyo");
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(b));
+        OrganizerReportService service = service(b);
 
-        String csv = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null);
-        String[] lines = csv.strip().split("\n");
+        String[] lines = csv(service);
 
         assertThat(lines[1]).endsWith(",Alice Moyo,\"Tendai Ncube; Rudo, Sibanda\",,,,,,,USD");
         // The ledger is names-only: attendee contact belongs to /bookings/by-event.
@@ -414,32 +410,30 @@ class OrganizerReportServiceTest {
 
     @Test
     void csv_carriesThePromoCode_andItsDiscount_atTheEnd() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 2).atTime(15, 45);
         Booking b = confirmed(EVENT_A, "180.00", "180.00", null, t,
                 item(CAT_VIP, "VIP", "90.00"), item(CAT_VIP, "VIP", "90.00"));
         b.setPromoCode("EARLY10");
         b.setDiscountAmount(new BigDecimal("20.00"));
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(b));
+        OrganizerReportService service = service(b);
 
-        String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
+        String[] lines = csv(service);
 
         assertThat(lines[1]).contains(",2,180.00,180.00,0.00,").endsWith(",EARLY10,20.00,,,,,USD");
     }
 
     @Test
     void csv_carriesThePaymentMethod_inWords_atTheEnd() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 2).atTime(15, 45);
         Booking ecocash = confirmed(EVENT_A, "100.00", "100.00", null, t, item(CAT_VIP, "VIP", "100.00"));
         ecocash.setPaymentRail("ECOCASH");
-        Booking card = confirmed(EVENT_A, "100.00", "100.00", null, t, item(CAT_VIP, "VIP", "100.00"));
+        Booking card = confirmed(EVENT_A, "100.00", "100.00", null, t.plusMinutes(1), item(CAT_VIP, "VIP", "100.00"));
         card.setPaymentRail("ZIMSWITCH_CARD");
-        Booking code = confirmed(EVENT_A, "100.00", "100.00", null, t, item(CAT_VIP, "VIP", "100.00"));
+        Booking code = confirmed(EVENT_A, "100.00", "100.00", null, t.plusMinutes(2), item(CAT_VIP, "VIP", "100.00"));
         code.setPaymentRail("INNBUCKS_CODE");
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(ecocash, card, code));
+        OrganizerReportService service = service(ecocash, card, code);
 
-        String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
+        String[] lines = csv(service);
 
         assertThat(lines[1]).endsWith(",,,EcoCash,,,,USD");
         assertThat(lines[2]).endsWith(",,,Bank card (ZimSwitch),,,,USD");
@@ -448,7 +442,6 @@ class OrganizerReportServiceTest {
 
     @Test
     void csv_endsWithTheBookingsAssignedNumbers_inTicketOrder() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 2).atTime(15, 45);
         BookingItem second = item(CAT_VIP, "VIP", "100.00");
         second.setSeatNumber(2);
@@ -456,17 +449,16 @@ class OrganizerReportServiceTest {
         BookingItem first = item(CAT_VIP, "VIP", "100.00");
         first.setSeatNumber(1);
         first.setAssignedNumber("T014");
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
-                confirmed(EVENT_A, "200.00", "200.00", null, t, second, first)));
+        OrganizerReportService service = service(
+                confirmed(EVENT_A, "200.00", "200.00", null, t, second, first));
 
-        String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
+        String[] lines = csv(service);
 
         assertThat(lines[1]).endsWith(",T014; T015,,,USD");
     }
 
     @Test
     void csv_endsWithTheBookingsSeats_andTheirGates_inTicketOrder() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 2).atTime(15, 45);
         BookingItem second = item(CAT_VIP, "VIP", "100.00");
         second.setSeatNumber(2);
@@ -479,10 +471,10 @@ class OrganizerReportServiceTest {
         first.setSeatingSection("N1");
         first.setSeatKey("N1:A:12");
         first.setSeatingGates(List.of(new com.innbucks.bookingservice.dto.SeatingGateDTO("G3", "Gate 3")));
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
-                confirmed(EVENT_A, "200.00", "200.00", null, t, second, first)));
+        OrganizerReportService service = service(
+                confirmed(EVENT_A, "200.00", "200.00", null, t, second, first));
 
-        String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
+        String[] lines = csv(service);
 
         // Quoted: the places carry commas.
         assertThat(lines[1]).endsWith(",\"Section N1, Row A, Seat 12 (Gate 3); Section N1, Row A, Seat 13\",,USD");
@@ -490,7 +482,6 @@ class OrganizerReportServiceTest {
 
     @Test
     void csv_endsWithTheBookingsFares_countedByName() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDateTime t = LocalDate.of(2026, 5, 2).atTime(15, 45);
         BookingItem adult = item(CAT_VIP, "VIP", "100.00");
         adult.setSeatNumber(1);
@@ -507,24 +498,29 @@ class OrganizerReportServiceTest {
         infant.setFareType("INFANT");
         infant.setFareName("Infant on a lap");
         infant.setPlaceTaken(false);
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of(
-                confirmed(EVENT_A, "200.00", "200.00", null, t, infant, child, adult, child2)));
+        OrganizerReportService service = service(
+                confirmed(EVENT_A, "200.00", "200.00", null, t, infant, child, adult, child2));
 
-        String[] lines = service(repo).confirmedBookingsCsv(ORG, EVENT_A, null, null).strip().split("\n");
+        String[] lines = csv(service);
 
         assertThat(lines[1]).endsWith(",2 x Child; 1 x Infant on a lap,USD");
     }
 
+    private static void soldForCash(Booking b, String seller) {
+        b.setPaymentRail("CASH");
+        b.setSoldByUserUuid(UUID.randomUUID());
+        b.setSoldByName(seller);
+    }
+
     @Test
     void cashUp_countsEachSaleOnTheDayItWasMade_andEachVoidOnItsOwnDay_perSeller() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDate day = LocalDate.of(2026, 11, 20);
         Booking kept = confirmed(EVENT_A, "300.00", "300.00", null, day.atTime(8, 2),
                 item(CAT_VIP, "VIP", "150.00"), item(CAT_VIP, "VIP", "150.00"));
-        kept.setSoldByName("alice@example.com");
+        soldForCash(kept, "alice@example.com");
         Booking voidedSameDay = confirmed(EVENT_A, "150.00", "150.00", null, day.atTime(9, 40),
                 item(CAT_VIP, "VIP", "150.00"));
-        voidedSameDay.setSoldByName("bob@example.com");
+        soldForCash(voidedSameDay, "bob@example.com");
         voidedSameDay.setStatus(Booking.BookingStatus.CANCELLED);
         voidedSameDay.setCancelReason(Booking.CancelReason.CASH_VOIDED);
         voidedSameDay.setVoidedByName("alice@example.com");
@@ -532,15 +528,13 @@ class OrganizerReportServiceTest {
         voidedSameDay.setVoidReason("Buyer changed their mind");
         Booking voidedToday = confirmed(EVENT_A, "50.00", "50.00", null, day.minusDays(1).atTime(16, 0),
                 item(CAT_GA, "GA", "50.00"));
-        voidedToday.setSoldByName("bob@example.com");
+        soldForCash(voidedToday, "bob@example.com");
         voidedToday.setStatus(Booking.BookingStatus.CANCELLED);
         voidedToday.setCancelReason(Booking.CancelReason.CASH_VOIDED);
         voidedToday.setVoidedByName("bob@example.com");
         voidedToday.setVoidedAt(day.atTime(7, 0));
-        when(repo.findCashSalesWithItems(eq(ORG), eq(EVENT_A), any(), any()))
-                .thenReturn(List.of(voidedToday, kept, voidedSameDay));
 
-        var report = service(repo).cashUp(ORG, EVENT_A, day, day);
+        var report = service(voidedToday, kept, voidedSameDay).cashUp(ORG, EVENT_A, day, day);
 
         assertThat(report.sellers()).extracting("seller").containsExactly("alice@example.com", "bob@example.com");
         var alice = report.sellers().get(0);
@@ -564,16 +558,15 @@ class OrganizerReportServiceTest {
 
     @Test
     void cashUp_putsAnAgentsSaleAndItsVoid_onTheAgentsOwnTill_evenWhenTwoAgentsShareAName() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
         LocalDate day = LocalDate.of(2026, 11, 20);
         UUID agentOne = UUID.fromString("00000000-0000-4000-8000-000000000001");
         UUID agentTwo = UUID.fromString("00000000-0000-4000-8000-000000000002");
         Booking organizers = confirmed(EVENT_A, "100.00", "100.00", null, day.atTime(8, 0),
                 item(CAT_VIP, "VIP", "100.00"));
-        organizers.setSoldByName("organizer@example.com");
+        soldForCash(organizers, "organizer@example.com");
         Booking agentSale = confirmed(EVENT_A, "150.00", "150.00", null, day.atTime(9, 0),
                 item(CAT_VIP, "VIP", "150.00"));
-        agentSale.setSoldByName("Tendai Moyo");
+        soldForCash(agentSale, "Tendai Moyo");
         agentSale.setSoldByAgentId(agentOne);
         agentSale.setStatus(Booking.BookingStatus.CANCELLED);
         agentSale.setCancelReason(Booking.CancelReason.CASH_VOIDED);
@@ -581,12 +574,10 @@ class OrganizerReportServiceTest {
         agentSale.setVoidedAt(day.atTime(9, 30));
         Booking namesake = confirmed(EVENT_A, "50.00", "50.00", null, day.atTime(10, 0),
                 item(CAT_GA, "GA", "50.00"));
-        namesake.setSoldByName("Tendai Moyo");
+        soldForCash(namesake, "Tendai Moyo");
         namesake.setSoldByAgentId(agentTwo);
-        when(repo.findCashSalesWithItems(eq(ORG), eq(EVENT_A), any(), any()))
-                .thenReturn(List.of(organizers, agentSale, namesake));
 
-        var report = service(repo).cashUp(ORG, EVENT_A, day, day);
+        var report = service(organizers, agentSale, namesake).cashUp(ORG, EVENT_A, day, day);
 
         assertThat(report.sellers()).extracting("seller")
                 .containsExactly("organizer@example.com", "Tendai Moyo", "Tendai Moyo");
@@ -606,8 +597,7 @@ class OrganizerReportServiceTest {
 
     @Test
     void resolveRange_rejectsFromAfterTo() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
-        assertThatThrownBy(() -> service(repo).revenueSummary(ORG, (UUID) null,
+        assertThatThrownBy(() -> service().revenueSummary(ORG, (UUID) null,
                 LocalDate.of(2026, 6, 1), LocalDate.of(2026, 5, 1)))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("must not be after");
@@ -615,18 +605,81 @@ class OrganizerReportServiceTest {
 
     @Test
     void resolveRange_defaultsToLast30DaysWhenUnset() {
-        OrganizerReportRepository repo = mock(OrganizerReportRepository.class);
-        when(repo.findConfirmedWithItems(eq(ORG), any(), any(), any())).thenReturn(List.of());
-        when(repo.findReversed(eq(ORG), any(), any(), any())).thenReturn(List.of());
+        // [from 00:00, (to+1) 00:00): 30 calendar days, today and the first one whole.
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate first = today.minusDays(29);
+        OrganizerReportService service = service(
+                confirmed(EVENT_A, "1.00", null, null, first.atStartOfDay().minusNanos(1000)),
+                confirmed(EVENT_A, "10.00", null, null, first.atStartOfDay()),
+                confirmed(EVENT_A, "100.00", null, null, today.plusDays(1).atStartOfDay().minusNanos(1000)),
+                confirmed(EVENT_A, "1000.00", null, null, today.plusDays(1).atStartOfDay()));
 
-        service(repo).revenueSummary(ORG, (UUID) null, null, null);
+        assertThat(service.revenueSummary(ORG, (UUID) null, null, null).netRevenue())
+                .isEqualByComparingTo("110.00");
+    }
 
-        ArgumentCaptor<LocalDateTime> start = ArgumentCaptor.forClass(LocalDateTime.class);
-        ArgumentCaptor<LocalDateTime> end = ArgumentCaptor.forClass(LocalDateTime.class);
-        org.mockito.Mockito.verify(repo).findConfirmedWithItems(eq(ORG), any(), start.capture(), end.capture());
-        // [from 00:00, (to+1) 00:00) — 30 calendar days inclusive == 30 day-starts span.
-        long days = ChronoUnit.DAYS.between(start.getValue(), end.getValue());
-        assertThat(days).isEqualTo(30);
+    // ------------------------------------------------------------------
+    // What a report lists is bounded; what it adds up is not.
+    // ------------------------------------------------------------------
+
+    @Test
+    void cashUp_listsTheNewestSales_andCountsEveryOne() {
+        LocalDate day = LocalDate.of(2026, 11, 20);
+        Booking[] sales = new Booking[OrganizerReportService.MAX_CASH_UP_ENTRIES + 2];
+        for (int i = 0; i < sales.length; i++) {
+            sales[i] = confirmed(EVENT_A, "10.00", "10.00", null, day.atTime(8, 0).plusSeconds(i));
+            soldForCash(sales[i], "alice@example.com");
+        }
+
+        var report = service(sales).cashUp(ORG, EVENT_A, day, day);
+
+        assertThat(report.entriesTruncated()).isTrue();
+        assertThat(report.entries()).hasSize(OrganizerReportService.MAX_CASH_UP_ENTRIES);
+        assertThat(report.entries().get(0).at()).as("oldest of the newest first").isEqualTo(day.atTime(8, 0, 2));
+        assertThat(report.sellers()).singleElement().satisfies(s -> assertThat(s.sales()).isEqualTo(sales.length));
+        assertThat(report.totals().taken()).isEqualByComparingTo(new BigDecimal("10.00")
+                .multiply(BigDecimal.valueOf(sales.length)));
+
+        Booking[] whole = java.util.Arrays.copyOf(sales, OrganizerReportService.MAX_CASH_UP_ENTRIES);
+        assertThat(service(whole).cashUp(ORG, EVENT_A, day, day).entriesTruncated()).isNull();
+    }
+
+    @Test
+    void csv_isReadAPageAtATime_everyBookingOnce_oldestFirst() {
+        Booking[] sold = new Booking[2 * OrganizerReportService.LEDGER_PAGE + 1];
+        for (int i = 0; i < sold.length; i++) {
+            // In fives of one moment, so a page ends between bookings of the same one.
+            sold[i] = confirmed(EVENT_A, "10.00", "10.00", null, FROM.atTime(8, 0).plusSeconds(i / 5));
+        }
+
+        String[] lines = csv(service(sold));
+
+        assertThat(lines).hasSize(sold.length + 1);
+        assertThat(java.util.Arrays.stream(lines).skip(1).map(l -> l.split(",")[0]).toList())
+                .containsExactlyInAnyOrderElementsOf(java.util.Arrays.stream(sold)
+                        .map(Booking::getConfirmationNumber).toList());
+        assertThat(java.util.Arrays.stream(lines).skip(1).map(l -> l.split(",")[2]).toList()).isSorted();
+    }
+
+    @Test
+    void csv_ofMoreBookingsThanOneFileHolds_isRefused_andNothingIsWritten() {
+        OrganizerReportService service = new OrganizerReportService(new ReportRowsInMemory() {
+            @Override
+            public long countConfirmed(ReportScope scope) {
+                return OrganizerReportService.MAX_EXPORT_BOOKINGS + 1L;
+            }
+        }, "USD");
+        StringBuilder out = new StringBuilder();
+
+        assertThatThrownBy(() -> service.writeBookingsCsv(ORG, ReportEvents.all(), FROM, TO, out))
+                .isInstanceOfSatisfying(ApiProblemException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.data()).containsEntry("errorCode", "EXPORT_TOO_LARGE")
+                            .containsEntry("bookings", 100_001L).containsEntry("maxBookings", 100_000);
+                })
+                .hasMessage("This export has 100,001 bookings and one file holds at most 100,000. "
+                        + "Choose a shorter period or one event.");
+        assertThat(out).isEmpty();
     }
 
     // ------------------------------------------------------------------
@@ -640,8 +693,7 @@ class OrganizerReportServiceTest {
         // The whole point: a caller who names no window gets a report over the
         // last 30 days, and the meta has to say so. Echoing the request back
         // would print "null to null" on a report that plainly covers a period.
-        var meta = service(mock(OrganizerReportRepository.class))
-                .resolvedMeta(ORG, (UUID) null, null, null);
+        var meta = service().resolvedMeta(ORG, (UUID) null, null, null);
 
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         assertThat(meta.to()).isEqualTo(today);
@@ -652,8 +704,7 @@ class OrganizerReportServiceTest {
 
     @Test
     void resolvedMeta_passesAnExplicitWindowThrough() {
-        var meta = service(mock(OrganizerReportRepository.class))
-                .resolvedMeta(ORG, EVENT_A, LocalDate.of(2026, 5, 1), LocalDate.of(2026, 5, 31));
+        var meta = service().resolvedMeta(ORG, EVENT_A, LocalDate.of(2026, 5, 1), LocalDate.of(2026, 5, 31));
 
         assertThat(meta.from()).isEqualTo(LocalDate.of(2026, 5, 1));
         assertThat(meta.to()).isEqualTo(LocalDate.of(2026, 5, 31));
@@ -665,8 +716,7 @@ class OrganizerReportServiceTest {
         // A null organizerUuid means platform staff reading across every
         // organizer. platformWide states that explicitly rather than leaving a
         // client to infer it from the null, which reads equally like "unknown".
-        var meta = service(mock(OrganizerReportRepository.class))
-                .resolvedMeta(null, (UUID) null, null, null);
+        var meta = service().resolvedMeta(null, (UUID) null, null, null);
 
         assertThat(meta.organizerUuid()).isNull();
         assertThat(meta.platformWide()).isTrue();
@@ -674,8 +724,7 @@ class OrganizerReportServiceTest {
 
     @Test
     void resolvedMeta_isNotPlatformWideForAnOrganizer() {
-        var meta = service(mock(OrganizerReportRepository.class))
-                .resolvedMeta(ORG, (UUID) null, null, null);
+        var meta = service().resolvedMeta(ORG, (UUID) null, null, null);
 
         assertThat(meta.organizerUuid()).isEqualTo(ORG);
         assertThat(meta.platformWide()).isFalse();
@@ -685,8 +734,7 @@ class OrganizerReportServiceTest {
     void resolvedMeta_rejectsAnInvertedWindow_likeTheQueriesDo() {
         // Shares resolveRange with the queries, so a bad range fails the same
         // way whether or not the caller reads the meta.
-        assertThatThrownBy(() -> service(mock(OrganizerReportRepository.class))
-                .resolvedMeta(ORG, (UUID) null, LocalDate.of(2026, 6, 1), LocalDate.of(2026, 5, 31)))
+        assertThatThrownBy(() -> service().resolvedMeta(ORG, (UUID) null, LocalDate.of(2026, 6, 1), LocalDate.of(2026, 5, 31)))
                 .isInstanceOf(BadRequestException.class);
     }
 }

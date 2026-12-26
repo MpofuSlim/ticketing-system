@@ -8,6 +8,7 @@ import com.innbucks.bookingservice.dto.report.EventRevenueDTO;
 import com.innbucks.bookingservice.dto.report.RevenueSummaryDTO;
 import com.innbucks.bookingservice.dto.report.SalesBucketDTO;
 import com.innbucks.bookingservice.exception.BadRequestException;
+import com.innbucks.bookingservice.export.CsvExports;
 import com.innbucks.bookingservice.security.AuthenticatedCaller;
 import com.innbucks.bookingservice.service.OrganizerReportService;
 import com.innbucks.bookingservice.service.SeriesReportScope;
@@ -17,10 +18,10 @@ import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -63,8 +64,9 @@ import java.util.UUID;
 public class OrganizerReportController {
 
     private final OrganizerReportService reportService;
+    private final CsvExports csvExports;
 
-    /** Series reports (TIC-72); a setter so the one-service constructor tests use stays. */
+    /** Series reports (TIC-72); a setter so the plain constructor tests use stays. */
     private com.innbucks.bookingservice.service.SeriesReportScope seriesReportScope;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -81,7 +83,7 @@ public class OrganizerReportController {
     static final String SERIES_UNAVAILABLE_EXAMPLE = """
             { "code": "503 SERVICE_UNAVAILABLE", "message": "We're having trouble reaching part of the system right now. Please try again in a moment.", "data": null }""";
 
-    /** Booking questions (V32); a setter so the one-service constructor tests use stays. */
+    /** Booking questions (V32); a setter so the plain constructor tests use stays. */
     private com.innbucks.bookingservice.service.BookingQuestionReportService bookingQuestionReportService;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -92,9 +94,11 @@ public class OrganizerReportController {
 
     @GetMapping("/cash-up")
     @Operation(summary = "Box office cash-up",
-            description = "Cash taken and handed back at the box office (V35), per organiser account, with every "
-                    + "sale and void behind it, oldest first. A sale counts on the day it was made, a void on the "
+            description = "Cash taken and handed back at the box office (V35), per organiser account, with the "
+                    + "sales and voids behind it, oldest first. A sale counts on the day it was made, a void on the "
                     + "day it was made: a sale voided the next day is in both days' cash-ups, each on its side. "
+                    + "`sellers` and `totals` count every sale and void of the window; `entries` lists the newest "
+                    + "5,000, with `entriesTruncated: true` when there are more. "
                     + "`net` is what the account's till should hold. For one day, send `from` and `to` the same "
                     + "date; days are UTC days, like every organiser report. Optional `eventId`; `from`/`to` "
                     + "default to the last 30 days." + SERIES_FILTER)
@@ -558,10 +562,13 @@ public class OrganizerReportController {
 
     @GetMapping(value = "/bookings/export", produces = "text/csv")
     @Operation(summary = "Export confirmed bookings as CSV",
-            description = "Streams the confirmed-bookings ledger for the window as CSV (one row per booking, " +
+            description = "The confirmed-bookings ledger for the window as CSV (one row per booking, " +
                           "ascending by createdAt) for the organizer's accountant. Phone numbers are masked. " +
                           "Returns Content-Disposition: attachment so browsers download. Optional `eventId`; " +
                           "`from`/`to` default to the last 30 days.\n\n" +
+                          "The file is always whole: a window with more than 100,000 bookings is refused " +
+                          "(`EXPORT_TOO_LARGE`), never cut. An account runs one export at a time and a few run " +
+                          "at once: past that it is 429 `EXPORT_BUSY`, try again after `retryAfterSeconds`.\n\n" +
                           "V22 appends two columns: `customerName` (the purchaser) and `attendees` (named guests " +
                           "on the booking's tickets, `; `-joined, names only — for contacts use GET /bookings/by-event/{id}). " +
                           "V27 appends `promoCode` and `discountAmount` (empty when no code was used); `totalAmount` " +
@@ -583,20 +590,35 @@ public class OrganizerReportController {
                                     INN-20260503-CD34EF,3fa85f64-5717-4562-b3fc-2c963f66afa6,2026-05-03T09:12:00,1,100.00,80.00,20.00,+2637****0000,Carol Dube,,,,InnBucks,,,,USD
                                     INN-20260503-EF56AB,3fa85f64-5717-4562-b3fc-2c963f66afa6,2026-05-03T10:30:00,1,3040.00,3040.00,0.00,+2637****1111,Farai Chikwanha,,,,EcoCash,,,,ZWG
                                     """))),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Invalid range"),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Not an EVENT_ORGANIZER")
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400",
+                    description = "Invalid range, or more bookings than one file holds",
+                    content = @Content(mediaType = "application/json", examples = {
+                            @ExampleObject(name = "Too large", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "This export has 128,540 bookings and one file holds at most 100,000. Choose a shorter period or one event.",
+                                      "data": { "errorCode": "EXPORT_TOO_LARGE", "bookings": 128540, "maxBookings": 100000 } }
+                                    """),
+                            @ExampleObject(name = "Invalid range", value = """
+                                    { "code": "400 BAD_REQUEST", "message": "'from' (2026-06-01) must not be after 'to' (2026-05-31).", "data": null }
+                                    """)})),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "Not an EVENT_ORGANIZER"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+                    description = "An export of this account is running, or every place is taken",
+                    content = @Content(mediaType = "application/json", examples = @ExampleObject(value = """
+                            { "code": "429 TOO_MANY_REQUESTS", "message": "An export is already running. Please wait for it to finish, then try again.",
+                              "data": { "errorCode": "EXPORT_BUSY", "retryAfterSeconds": 30 } }
+                            """)))
     })
-    public ResponseEntity<String> exportCsv(
+    public void exportCsv(
             Authentication authentication,
             @RequestParam(required = false) UUID eventId,
             @io.swagger.v3.oas.annotations.Parameter(description = SERIES_PARAM) @RequestParam(required = false) UUID seriesId,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            HttpServletResponse response) {
         UUID organizerUuid = resolveScope(authentication);
         SeriesReportScope.Resolved scope = scope(organizerUuid, eventId, seriesId);
         log.info("CSV export /event-organizer/reports/bookings/export organizer={} eventId={} from={} to={}",
                 organizerUuid, eventId, from, to);
-        String csv = reportService.confirmedBookingsCsv(scope.organizerUuid(), scope.events(), from, to);
         // Provenance for the export. A CSV has nowhere to put the JSON `meta`
         // the other report endpoints now carry, and prepending a preamble row
         // would break every naive parser that reads line 1 as the header — so
@@ -605,10 +627,9 @@ public class OrganizerReportController {
         // as the JSON reports, so the dates cannot disagree with the rows.
         ReportMetaDTO meta = reportService.resolvedMeta(scope.organizerUuid(), scope.events(), from, to);
         String filename = "organizer-bookings_" + meta.from() + "_to_" + meta.to() + ".csv";
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType("text/csv"))
-                .header("Content-Disposition", "attachment; filename=\"" + filename + "\"")
-                .body(csv);
+        csvExports.send(CsvExports.Export.BOOKINGS, authentication, filename,
+                out -> reportService.writeBookingsCsv(scope.organizerUuid(), scope.events(), meta.from(), meta.to(),
+                        out), response);
     }
 
     /**

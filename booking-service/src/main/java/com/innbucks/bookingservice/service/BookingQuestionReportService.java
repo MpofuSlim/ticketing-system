@@ -2,10 +2,9 @@ package com.innbucks.bookingservice.service;
 
 import com.innbucks.bookingservice.dto.BookingAnswerDTO;
 import com.innbucks.bookingservice.dto.report.BookingQuestionReportDTO;
-import com.innbucks.bookingservice.entity.Booking;
-import com.innbucks.bookingservice.entity.BookingItem;
-import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
+import com.innbucks.bookingservice.repository.OrganizerReportRows;
+import com.innbucks.bookingservice.repository.ReportScope;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -13,12 +12,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -30,47 +26,41 @@ import java.util.UUID;
  *
  * <p>Built from the stored answers alone, so a question removed from the event
  * still shows while tickets hold answers to it, under the label it was last
- * answered with. Each answer is opened in memory; an event's tickets are
- * thousands at most.
+ * answered with. Answers are sealed in the database, so each one is opened
+ * here, a few hundred tickets at a time: only the counts are kept.
  */
 @Service
 @RequiredArgsConstructor
 public class BookingQuestionReportService {
 
-    private final BookingItemRepository bookingItemRepository;
+    private final OrganizerReportRows rows;
     private final BookingRepository bookingRepository;
     private final BookingService bookingService;
 
     @Transactional(readOnly = true)
     public BookingQuestionReportDTO report(UUID organizerUuid, UUID eventId) {
+        ReportScope scope = new ReportScope(organizerUuid, List.of(eventId), null, null);
+        long confirmedTickets = rows.countConfirmedTickets(scope);
         // Newest booking first, so the first label seen for a question is the latest.
-        List<BookingItem> items = organizerUuid == null
-                ? bookingItemRepository.findConfirmedWithBookingByEventId(eventId)
-                : bookingItemRepository.findConfirmedWithBookingByEventIdAndOrganizer(eventId, organizerUuid);
-
         Map<UUID, Tally> tallies = new LinkedHashMap<>();
-        Map<Integer, Set<UUID>> bookingsByTerms = new TreeMap<>(Comparator.reverseOrder());
-        for (BookingItem item : items) {
-            Booking booking = item.getBooking();
-            if (booking.getTermsVersion() != null) {
-                bookingsByTerms.computeIfAbsent(booking.getTermsVersion(), v -> new HashSet<>()).add(booking.getId());
-            }
-            for (BookingAnswerDTO answer : bookingService.openAnswers(item)) {
+        rows.forEachAnswers(scope, (ticketId, sealed) -> {
+            for (BookingAnswerDTO answer : bookingService.openAnswers(ticketId, sealed)) {
                 tallies.computeIfAbsent(answer.getQuestionId(), id -> new Tally(answer.getLabel(), answer.getType()))
                         .add(answer.getValue());
             }
-        }
+        });
 
         List<BookingQuestionReportDTO.Question> questions = new ArrayList<>();
         tallies.forEach((id, t) -> questions.add(t.toQuestion(id)));
-        List<BookingQuestionReportDTO.TermsCount> terms = new ArrayList<>();
-        bookingsByTerms.forEach((version, bookings) -> terms.add(
-                BookingQuestionReportDTO.TermsCount.builder().version(version).bookings(bookings.size()).build()));
+        List<BookingQuestionReportDTO.TermsCount> terms = rows.termsAccepted(scope).stream()
+                .map(t -> BookingQuestionReportDTO.TermsCount.builder()
+                        .version(t.version()).bookings(t.bookings()).build())
+                .toList();
 
-        boolean deleted = questions.isEmpty() && !items.isEmpty() && bookingRepository.anyAnswersPurged(eventId);
+        boolean deleted = questions.isEmpty() && confirmedTickets > 0 && bookingRepository.anyAnswersPurged(eventId);
         return BookingQuestionReportDTO.builder()
                 .eventId(eventId)
-                .confirmedTickets(items.size())
+                .confirmedTickets(confirmedTickets)
                 .answersDeleted(deleted)
                 .questions(questions)
                 .termsAccepted(terms)

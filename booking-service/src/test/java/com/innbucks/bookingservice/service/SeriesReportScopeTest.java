@@ -55,8 +55,8 @@ class SeriesReportScopeTest {
         SeriesReportScope.Resolved r = scope.resolve(OWNER, null, SERIES);
         assertThat(r.organizerUuid()).isEqualTo(OWNER);
         assertThat(r.events().isSeries()).isTrue();
-        assertThat(r.events().queryEventId()).isNull();
-        assertThat(r.events().seriesEventIds()).isEqualTo(Set.of(DATE_1, DATE_2));
+        assertThat(r.events().eventId()).isNull();
+        assertThat(r.events().eventIds()).isEqualTo(Set.of(DATE_1, DATE_2));
     }
 
     @Test
