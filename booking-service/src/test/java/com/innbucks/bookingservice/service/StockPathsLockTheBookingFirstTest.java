@@ -12,6 +12,7 @@ import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
 import com.innbucks.bookingservice.repository.ExpiryCandidate;
+import com.innbucks.bookingservice.security.Buyer;
 import com.innbucks.bookingservice.testsupport.RecordingTransactionManager;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -51,6 +53,7 @@ class StockPathsLockTheBookingFirstTest {
     // Postgres order: LOW < HIGH (Java's UUID.compareTo says the opposite).
     private static final UUID LOW = UUID.fromString("7fffffff-0000-0000-0000-000000000000");
     private static final UUID HIGH = UUID.fromString("80000000-0000-0000-0000-000000000000");
+    private static final String PHONE = "+263772000111";
 
     private final BookingRepository bookingRepo = mock(BookingRepository.class);
     private final CategoryInventoryRepository inventory = mock(CategoryInventoryRepository.class);
@@ -63,7 +66,7 @@ class StockPathsLockTheBookingFirstTest {
         Booking booking = booking(Booking.BookingStatus.PENDING);
         when(bookingRepo.lockById(booking.getId())).thenReturn(Optional.of(booking));
 
-        bookingService().cancelBooking(booking.getId(), "u@example.com");
+        bookingService().cancelBooking(booking.getId(), new Buyer(PHONE, Set.of(PHONE)), false);
 
         InOrder order = inOrder(bookingRepo, inventory);
         order.verify(bookingRepo).lockById(booking.getId());
@@ -139,6 +142,7 @@ class StockPathsLockTheBookingFirstTest {
                 .id(UUID.randomUUID())
                 .version(1L)
                 .userEmail("u@example.com")
+                .phoneNumber(PHONE)
                 .eventId(UUID.randomUUID())
                 .confirmationNumber("INN-LOCK")
                 .status(status)

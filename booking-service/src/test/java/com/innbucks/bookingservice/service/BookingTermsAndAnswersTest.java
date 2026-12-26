@@ -16,6 +16,7 @@ import com.innbucks.bookingservice.exception.ApiProblemException;
 import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
+import com.innbucks.bookingservice.security.Buyer;
 import com.innbucks.bookingservice.testsupport.OnSaleEvents;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -166,17 +168,19 @@ class BookingTermsAndAnswersTest {
                         "[{\"questionId\":\"" + SIZE + "\",\"label\":\"T-shirt size\",\"type\":\"CHOICE\",\"value\":\"L\"}]"))
                 .build();
         Booking booking = Booking.builder().id(id).eventId(eventId).userEmail("buyer@example.com")
+                .phoneNumber("+263772000111")
                 .status(Booking.BookingStatus.CONFIRMED).totalAmount(new BigDecimal("30.00"))
                 .termsVersion(2).termsAcceptedAt(LocalDateTime.now(ZoneOffset.UTC))
                 .items(new ArrayList<>(List.of(item))).build();
         item.setBooking(booking);
         when(bookingRepo.findByIdWithItems(id)).thenReturn(Optional.of(booking));
 
-        BookingResponseDTO buyer = service.getBookingById(id, "buyer@example.com");
+        BookingResponseDTO buyer = service.getBookingById(id,
+                new Buyer("+263772000111", Set.of("buyer@example.com")), false);
         assertEquals("L", buyer.getItems().get(0).getAnswers().get(0).getValue());
         assertEquals(2, buyer.getTermsVersion());
 
-        BookingResponseDTO staff = service.getBookingById(id, "admin@innbucks.co.zw", true);
+        BookingResponseDTO staff = service.getBookingById(id, Buyer.NOBODY, true);
         assertEquals("L", staff.getItems().get(0).getAnswers().get(0).getValue());
 
         assertNull(service.getBookingForService(id).getItems().get(0).getAnswers(),

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.innbucks.bookingservice.dto.ApiResult;
 import com.innbucks.bookingservice.dto.ApprovedLayoutDTO;
 import com.innbucks.bookingservice.dto.CategoryLookupDTO;
+import com.innbucks.bookingservice.security.Buyer;
 import com.innbucks.bookingservice.service.BookingExpirationService;
 import com.innbucks.bookingservice.service.BookingService;
 import com.innbucks.bookingservice.testsupport.BookingStockPostgresTestBase;
@@ -245,7 +246,7 @@ class SeatedBookingPostgresIT extends BookingStockPostgresTestBase {
     void everyWayABookingEnds_putsItsPlacesBack() throws Exception {
         // A customer's cancel of a hold.
         UUID cancelled = bookingId(book("+263771234567", tickets(general, null, 2) + "," + tickets(floor, null, 1)));
-        bookingService.cancelBooking(cancelled, null, true);
+        bookingService.cancelBooking(cancelled, Buyer.NOBODY, true);
         assertThat(claims("HELD")).isEmpty();
         assertThat(floorStock()).containsEntry("held", 0);
 
@@ -279,7 +280,7 @@ class SeatedBookingPostgresIT extends BookingStockPostgresTestBase {
     void aLatePayment_takesItsSeatsBack_whileTheyAreStillFree() throws Exception {
         UUID first = bookingId(book("+263771234567", tickets(general, null, 2) + "," + tickets(floor, null, 1)));
         List<String> seats = seatKeys(first);
-        bookingService.cancelBooking(first, null, true);
+        bookingService.cancelBooking(first, Buyer.NOBODY, true);
         assertThat(claims("HELD")).isEmpty();
 
         bookingService.confirmBooking(first, null);
@@ -291,7 +292,7 @@ class SeatedBookingPostgresIT extends BookingStockPostgresTestBase {
 
         // Taken by someone else meanwhile: the late payment gets no ticket.
         UUID second = bookingId(book("+263771234568", tickets(vip, null, 1)));
-        bookingService.cancelBooking(second, null, true);
+        bookingService.cancelBooking(second, Buyer.NOBODY, true);
         UUID third = bookingId(book("+263771234569", tickets(vip, null, 1)));
         assertThat(seatKeys(third)).containsExactly("VIP:T1");
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> bookingService.confirmBooking(second, null))

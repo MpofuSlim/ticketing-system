@@ -10,7 +10,7 @@ import com.innbucks.bookingservice.refund.PostponementRefundService;
 import com.innbucks.bookingservice.refund.RefundOwedDTO;
 import com.innbucks.bookingservice.refund.RefundsOwedService;
 import com.innbucks.bookingservice.security.AuthenticatedCaller;
-import com.innbucks.bookingservice.security.JwtAuthDetails;
+import com.innbucks.bookingservice.security.Buyer;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -158,7 +158,8 @@ public class EventRefundController {
     @PostMapping("/{bookingId}/postponement-refund")
     @PreAuthorize("isAuthenticated()")
     @Operation(summary = "Ask for a refund after a postponement (signed in)", description = REFUND_DESCRIPTION
-            + "\nThe booking must be the caller's (its email or phone). Anyone else gets 404, like an unknown booking.")
+            + "\nThe booking must be on the phone number the caller signed in to the app with. Any other booking is "
+            + "404, like an unknown one; a buyer who isn't signed in uses their ticket link.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", content = @Content(examples = @ExampleObject(value = """
                     {"code":"200 OK","message":"Refund on its way","data":{"confirmationNumber":"INN-20261130-4F2A9C",
@@ -190,13 +191,8 @@ public class EventRefundController {
             Authentication authentication) {
         boolean isAdmin = authentication.getAuthorities().stream()
                 .anyMatch(a -> "ROLE_SUPER_ADMIN".equals(a.getAuthority()));
-        // TIC-174: the number counts as the caller's only when a phone proved it.
-        String phone = authentication.getDetails() instanceof JwtAuthDetails d ? d.provenPhone() : null;
-        String canonicalPhone = phone == null || phone.isBlank() ? null
-                : com.innbucks.bookingservice.util.MsisdnValidator.normalizeToE164(phone, deploymentCountry)
-                        .orElse(null);
         PostponementRefundService.Result result = postponementRefunds.refundForCaller(bookingId,
-                authentication.getName(), canonicalPhone, isAdmin);
+                Buyer.of(authentication, deploymentCountry), isAdmin);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(ApiResult.ok("Refund on its way", PostponementRefundDTO.of(result)));
     }

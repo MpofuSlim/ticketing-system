@@ -479,7 +479,7 @@ class BookingPaymentWindowPostgresIT extends BookingStockPostgresTestBase {
     }
 
     private String buyer() {
-        return bearer("buyer@example.com", List.of("CUSTOMER"), Map.of());
+        return appSession("buyer@example.com", BUYER_PHONE);
     }
 
     private String cancelReasonOf(UUID bookingId) {

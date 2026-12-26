@@ -152,7 +152,7 @@ class BookingRowLockPostgresIT extends BookingStockPostgresTestBase {
     void cancel_takesTheBookingRowBeforeAnyCounterRow() throws Exception {
         Booking hold = seedBooking(Booking.BookingStatus.PENDING,
                 LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10), category, category);
-        String customer = bearer("buyer@example.com", List.of("CUSTOMER"), Map.of());
+        String customer = appSession("buyer@example.com", BUYER_PHONE);
 
         try (Connection other = lockBookingRowElsewhere(hold.getId())) {
             Future<MvcResult> cancel = caller.submit(() -> mvc.perform(

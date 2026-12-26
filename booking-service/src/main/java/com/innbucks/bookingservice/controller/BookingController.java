@@ -15,6 +15,7 @@ import com.innbucks.bookingservice.dto.TicketWindow;
 import com.innbucks.bookingservice.dto.EventActiveCountDTO;
 import com.innbucks.bookingservice.dto.CategoryActiveCountDTO;
 import com.innbucks.bookingservice.security.AuthenticatedCaller;
+import com.innbucks.bookingservice.security.Buyer;
 import com.innbucks.bookingservice.security.JwtAuthDetails;
 import com.innbucks.bookingservice.service.BookingService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -583,7 +584,9 @@ public class BookingController {
     }
 
     @GetMapping("/my")
-    @Operation(summary = "List my bookings", description = "Returns all bookings for the authenticated user.")
+    @Operation(summary = "List my bookings", description = "The bookings the caller made in the app on the phone "
+            + "number they signed in with, whatever their status. A session no phone proved (a Foundry password "
+            + "sign-in) gets an empty list.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -637,15 +640,14 @@ public class BookingController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Missing/invalid JWT")
     })
     public ResponseEntity<ApiResult<List<BookingResponseDTO>>> getMyBookings(Authentication authentication) {
-        String userEmail = authentication.getName();
-        log.debug("GET /bookings/my userEmail={}", userEmail);
-        List<BookingResponseDTO> result = bookingService.getMyBookings(userEmail);
+        List<BookingResponseDTO> result = bookingService.getMyBookings(Buyer.of(authentication, deploymentCountry));
         return ResponseEntity.ok(ApiResult.ok("Bookings retrieved successfully", result));
     }
 
     @GetMapping("/{id}")
-    @Operation(summary = "Get booking by id", description = "Returns a specific booking if it belongs to the "
-            + "authenticated user. Read by platform staff (not the buyer), every `ticketNumber` is masked "
+    @Operation(summary = "Get booking by id", description = "Returns a specific booking if it is on the phone "
+            + "number the caller signed in to the app with. Read by platform staff (not the buyer), every "
+            + "`ticketNumber` is masked "
             + "(`20260502-*****-**K2D`) and `qrCode` is null: a ticket number is the gate credential.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
@@ -696,11 +698,10 @@ public class BookingController {
             @PathVariable UUID id,
             Authentication authentication
     ) {
-        String userEmail = authentication.getName();
         boolean isAdmin = AuthenticatedCaller.isPlatformStaff(authentication);
-        log.debug("GET /bookings/{} userEmail={} isAdmin={}", id, userEmail, isAdmin);
+        log.debug("GET /bookings/{} isAdmin={}", id, isAdmin);
         return ResponseEntity.ok(ApiResult.ok("Booking retrieved successfully",
-                bookingService.getBookingById(id, userEmail, isAdmin)));
+                bookingService.getBookingById(id, Buyer.of(authentication, deploymentCountry), isAdmin)));
     }
 
     /**
@@ -1651,8 +1652,8 @@ public class BookingController {
     @GetMapping("/confirmation/{number}")
     @Operation(summary = "Lookup by confirmation number",
             description = "Authenticated, owner-scoped lookup of a booking by its confirmation number. " +
-                    "A CUSTOMER may only retrieve a booking they own — the booking's email or phone must " +
-                    "match the identity on their JWT; a non-owner receives 404 (never 403), so the endpoint " +
+                    "A CUSTOMER may only retrieve a booking they own: it must be on the phone number they " +
+                    "signed in to the app with; a non-owner receives 404 (never 403), so the endpoint " +
                     "does not confirm whether a given confirmation number exists to someone who doesn't own it. " +
                     "An EVENT_ORGANIZER may also look up bookings of their OWN events, for support; any other " +
                     "booking is the same 404. Platform staff (SUPER_ADMIN, PRODUCT_OFFICER, PRODUCT_MANAGER) " +
@@ -1713,8 +1714,6 @@ public class BookingController {
     public ResponseEntity<ApiResult<BookingResponseDTO>> getByConfirmationNumber(
             @PathVariable String number,
             Authentication authentication) {
-        String callerEmail = authentication.getName();
-        String callerPhone = normalizePhone(extractProvenPhone(authentication));
         // Only platform staff read every booking. An organizer is scoped to the
         // events they own, by the booking's own tenantUserUuid.
         boolean isAdmin = AuthenticatedCaller.isPlatformStaff(authentication);
@@ -1722,7 +1721,8 @@ public class BookingController {
                 ? AuthenticatedCaller.organizerUuid(authentication) : null;
         log.debug("GET /bookings/confirmation/{} isAdmin={}", number, isAdmin);
         return ResponseEntity.ok(ApiResult.ok("Booking retrieved successfully",
-                bookingService.getByConfirmationNumber(number, callerEmail, callerPhone, isAdmin, organizerUuid)));
+                bookingService.getByConfirmationNumber(number, Buyer.of(authentication, deploymentCountry),
+                        isAdmin, organizerUuid)));
     }
 
     @GetMapping("/phone/{phoneNumber}")
@@ -1930,11 +1930,10 @@ public class BookingController {
             @PathVariable UUID id,
             Authentication authentication
     ) {
-        String userEmail = authentication.getName();
         boolean isAdmin = hasRole(authentication, "ROLE_SUPER_ADMIN");
-        log.info("PATCH /bookings/{}/cancel userEmail={} isAdmin={}", id, userEmail, isAdmin);
+        log.info("PATCH /bookings/{}/cancel isAdmin={}", id, isAdmin);
         return ResponseEntity.ok(ApiResult.ok("Booking cancelled successfully",
-                bookingService.cancelBooking(id, userEmail, isAdmin)));
+                bookingService.cancelBooking(id, Buyer.of(authentication, deploymentCountry), isAdmin)));
     }
 
     @PatchMapping("/{id}/reverse")

@@ -15,6 +15,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -75,9 +77,7 @@ class BookingControllerPublicLookupTest {
         // The ownership-scoped variant must NOT be called — that's the whole
         // point of the public path (would 403 a non-owner / NPE without an auth).
         verify(bookingService).getBookingByIdPublic(eq(id));
-        verify(bookingService, never()).getBookingById(eq(id), org.mockito.ArgumentMatchers.anyString());
-        verify(bookingService, never()).getBookingById(eq(id), org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyBoolean());
+        verify(bookingService, never()).getBookingById(any(), any(), anyBoolean());
     }
 
     @Test
