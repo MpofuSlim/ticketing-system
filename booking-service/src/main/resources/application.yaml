@@ -236,12 +236,22 @@ app:
     # above the longest rail (card, 33 min), so raise it with any rail TTL
     # (alert HoldExtensionRefused). Explicit lines, like the one above: relaxed
     # binding does not reach these dashed names from the env vars.
-    # The on-sale queue (TIC-52). pass-ttl: how long a buyer whose turn came
-    # has to book; key-ttl: how long every queue key lives in Redis; tick-ms:
+    # The on-sale queue (TIC-52, QueueProperties). pass-ttl: how long a buyer
+    # whose turn came has to book. turn-ttl: how long, at least, a place is kept
+    # once its turn came. keep-after-close: how long a line is kept once its
+    # event is not on sale any more. key-ttl: the longest any queue key outlives
+    # its last use. max-waiting: the most buyers waiting for one event.
+    # max-places: the most places of all events together, about 700 bytes each
+    # of the cell's one Redis (150000 = about 110 of its 256 MB); raise it only
+    # together with the Redis. Past either, a join is 409 QUEUE_FULL. tick-ms:
     # how often the admission job moves the lines.
     queue:
       pass-ttl: ${BOOKING_QUEUE_PASS_TTL:PT10M}
+      turn-ttl: ${BOOKING_QUEUE_TURN_TTL:PT30M}
+      keep-after-close: ${BOOKING_QUEUE_KEEP_AFTER_CLOSE:PT1H}
       key-ttl: ${BOOKING_QUEUE_KEY_TTL:P7D}
+      max-waiting: ${BOOKING_QUEUE_MAX_WAITING:100000}
+      max-places: ${BOOKING_QUEUE_MAX_PLACES:150000}
       tick-ms: ${BOOKING_QUEUE_TICK_MS:5000}
     max-total-hold: ${BOOKING_MAX_TOTAL_HOLD:PT60M}
     max-hold-extension: ${BOOKING_MAX_HOLD_EXTENSION:PT45M}

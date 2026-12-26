@@ -55,7 +55,8 @@ public class QueueController {
                     before the queue opens is put in a random order at the open; after it, first come, first
                     served. One place per phone number: joining again with your token returns your place, and
                     without it is 409 ALREADY_IN_QUEUE (unless your turn has ended, when you join again at the
-                    back). No sign-in.
+                    back). A queue holds a limited number of buyers: 409 QUEUE_FULL means there is no room right
+                    now, so ask again after `retryAfterSeconds`. No sign-in.
                     """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "In the queue", content = @Content(examples = {
@@ -81,10 +82,14 @@ public class QueueController {
                     @ExampleObject(name = "No event", value = """
                             {"code":"404 NOT_FOUND","message":"Event not found.","data":{"errorCode":"EVENT_NOT_FOUND"}}
                             """)})),
-            @ApiResponse(responseCode = "409", description = "Already in line, or not on sale", content = @Content(examples = {
+            @ApiResponse(responseCode = "409", description = "Already in line, no room, or not on sale", content = @Content(examples = {
                     @ExampleObject(name = "Already in line", value = """
                             {"code":"409 CONFLICT","message":"This phone number is already in the queue for this event. Carry on from the device you joined on.",
                              "data":{"errorCode":"ALREADY_IN_QUEUE"}}
+                            """),
+                    @ExampleObject(name = "Full", value = """
+                            {"code":"409 CONFLICT","message":"The queue for this event is full right now. Please try again in a few minutes.",
+                             "data":{"errorCode":"QUEUE_FULL","retryAfterSeconds":60}}
                             """),
                     @ExampleObject(name = "Closed", value = """
                             {"code":"409 CONFLICT","message":"Tickets for this event are not on sale, so its queue is closed.",
@@ -115,7 +120,9 @@ public class QueueController {
                     Send the queueToken as X-Queue-Token. Ask no more often than pollAfterSeconds. When it is
                     your turn the answer is ADMITTED with an admissionPass: book with POST /bookings, the
                     header X-Admission-Pass and the same phone number, before passExpiresAt. The pass may be
-                    used again until then (to retry a booking). After it, PASS_EXPIRED: join again.
+                    used again until then (to retry a booking). After it, PASS_EXPIRED: join again. A place is
+                    kept for at least 30 minutes after its turn came; then it is 404 NOT_IN_QUEUE, and joining
+                    again gives a new one.
                     """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Your place", content = @Content(examples = {

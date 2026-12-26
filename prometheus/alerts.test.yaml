@@ -300,6 +300,33 @@ tests:
               description: "0.30 bookings a second refused by the per-number, per-buyer or queue limits over 5m, for 10m."
               runbook: "prometheus/slo.md#bookinglimitsrefusing"
 
+  # The first buyer a full queue turns away raises it; ten minutes after the
+  # last one it clears. Any number of joins that got a place never do.
+  - interval: 1m
+    input_series:
+      - series: 'booking_queue_join_total{job="booking-service",outcome="full"}'
+        values: '0x20 1x40'
+      - series: 'booking_queue_join_total{job="booking-service",outcome="joined"}'
+        values: '0+3000x60'
+      - series: 'booking_queue_join_total{job="booking-service",outcome="already_in_queue"}'
+        values: '0+30x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OnSaleQueueFull
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: OnSaleQueueFull
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "An on-sale queue is full and is turning buyers away"
+              description: "Buyers who asked to join an event's queue in the last 10 minutes were told it is full. Everyone already in it keeps their place."
+              runbook: "prometheus/slo.md#onsalequeuefull"
+      - eval_time: 35m
+        alertname: OnSaleQueueFull
+        exp_alerts: []
+
   # Prompts count EcoCash charges and OneMoney / O'mari starts together; card
   # starts put nothing on a phone and do not count.
   - interval: 1m
