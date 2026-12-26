@@ -5,6 +5,7 @@ import com.innbucks.userservice.entity.Organization;
 import com.innbucks.userservice.entity.OrganizationMember;
 import com.innbucks.userservice.entity.OrganizationProduct;
 import com.innbucks.userservice.entity.SuspendedLoyaltyMerchant;
+import com.innbucks.userservice.entity.SuspendedOrganizer;
 import com.innbucks.userservice.entity.User;
 import com.innbucks.userservice.exception.OrganizationException;
 import com.innbucks.userservice.integration.EventServiceClient;
@@ -13,9 +14,11 @@ import com.innbucks.userservice.repository.OrganizationMemberRepository;
 import com.innbucks.userservice.repository.OrganizationProductRepository;
 import com.innbucks.userservice.repository.OrganizationRepository;
 import com.innbucks.userservice.repository.SuspendedLoyaltyMerchantRepository;
+import com.innbucks.userservice.repository.SuspendedOrganizerRepository;
 import com.innbucks.userservice.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -54,6 +57,7 @@ class ServiceSuspensionServiceTest {
     private final OrganizationMemberRepository members = mock(OrganizationMemberRepository.class);
     private final UserRepository users = mock(UserRepository.class);
     private final SuspendedLoyaltyMerchantRepository suspended = mock(SuspendedLoyaltyMerchantRepository.class);
+    private final SuspendedOrganizerRepository organizers = mock(SuspendedOrganizerRepository.class);
     private final TokenVersionBumper tokens = mock(TokenVersionBumper.class);
     private final PosApiKeyService posKeys = mock(PosApiKeyService.class);
     private final EventServiceClient events = mock(EventServiceClient.class);
@@ -61,7 +65,8 @@ class ServiceSuspensionServiceTest {
     private final AuditService audit = mock(AuditService.class);
     private final ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
     private final ServiceSuspensionService service = new ServiceSuspensionService(organizations, products, members,
-            users, suspended, tokens, posKeys, events, loyalty, audit, publisher, mock(PlatformTransactionManager.class));
+            users, suspended, organizers, tokens, posKeys, events, loyalty, audit, publisher,
+            mock(PlatformTransactionManager.class));
 
     private final User owner = User.builder().id(1L).userUuid(UUID.randomUUID()).email("rudo@moyo.example")
             .password("x").roles(new LinkedHashSet<>(Set.of("MERCHANT_ADMIN", "EVENT_ORGANIZER"))).build();
@@ -78,10 +83,7 @@ class ServiceSuspensionServiceTest {
         when(members.findByOrganizationIdOrderByCreatedAtAsc(ORG)).thenReturn(List.of(
                 OrganizationMember.builder().organizationId(ORG).userId(1L).role(OrganizationMember.Role.OWNER).build(),
                 OrganizationMember.builder().organizationId(ORG).userId(2L).role(OrganizationMember.Role.ADMIN).build()));
-        when(members.findByOrganizationIdAndRoleIn(eq(ORG), any())).thenReturn(List.of(
-                OrganizationMember.builder().organizationId(ORG).userId(1L).role(OrganizationMember.Role.OWNER).build()));
         when(users.findAllById(List.of(1L, 2L))).thenReturn(List.of(owner, colleague));
-        when(users.findAllById(List.of(1L))).thenReturn(List.of(owner));
         return row;
     }
 
@@ -90,6 +92,7 @@ class ServiceSuspensionServiceTest {
         verify(products, never()).saveAndFlush(any());
         verifyNoInteractions(tokens, posKeys, audit, publisher);
         verify(suspended, never()).save(any());
+        verifyNoInteractions(organizers);
     }
 
     // ---- suspend ------------------------------------------------------------
@@ -106,7 +109,7 @@ class ServiceSuspensionServiceTest {
                 "<b>" + REASON + "</b>", ADMIN, AuditContext.none());
 
         assertThat(result).isEqualTo(new OrganizationDTOs.ServiceSuspensionResult(ORG, "Moyo Fresh Foods",
-                "loyalty", "SUSPENDED", REASON, 2, 6, 1));
+                "loyalty", "SUSPENDED", REASON, 2, 6, 1, List.of()));
         assertThat(row.getStatus()).isEqualTo(OrganizationProduct.Status.SUSPENDED);
         assertThat(row.getSuspendedBy()).isEqualTo(ADMIN);
         assertThat(row.getSuspensionReason()).isEqualTo(REASON);
@@ -126,7 +129,7 @@ class ServiceSuspensionServiceTest {
                 .containsEntry("tillKeysStopped", 1);
         verify(publisher).publishEvent(new ServiceSuspensionService.ServiceSuspensionChanged(
                 ORG, "Moyo Fresh Foods", "loyalty", true, REASON));
-        verifyNoInteractions(events);
+        verifyNoInteractions(events, organizers);
     }
 
     @Test
@@ -163,7 +166,7 @@ class ServiceSuspensionServiceTest {
     }
 
     @Test
-    void ticketing_withNothingOnSale_isSuspended_andSignsTheMembersOut() {
+    void ticketing_withNothingOnSale_isSuspended_listsItsOwners_andSignsTheMembersOut() {
         OrganizationProduct row = granted(Services.TICKETING, OrganizationProduct.Status.ACTIVE);
         when(events.liveEventCount(List.of(owner.getUserUuid()))).thenReturn(OptionalLong.of(0));
 
@@ -172,19 +175,84 @@ class ServiceSuspensionServiceTest {
         assertThat(row.getStatus()).isEqualTo(OrganizationProduct.Status.SUSPENDED);
         assertThat(result.membersSignedOut()).isEqualTo(2);
         assertThat(result.cashiersSignedOut()).isZero();
+        assertThat(result.otherOrganizers()).isEmpty();
+        // The owner alone is listed, afresh: whatever an earlier suspension left goes first.
+        ArgumentCaptor<SuspendedOrganizer> listed = ArgumentCaptor.forClass(SuspendedOrganizer.class);
+        InOrder order = inOrder(organizers);
+        order.verify(organizers).deleteByOrganization(ORG);
+        order.verify(organizers).save(listed.capture());
+        assertThat(listed.getValue()).isEqualTo(new SuspendedOrganizer(ORG, 1L, row.getSuspendedAt()));
+        verify(organizers, times(1)).save(any());
+        assertThat(suspendedMetadata()).containsEntry("product", "ticketing")
+                .containsEntry("organizersSuspended", List.of(owner.getUserUuid().toString()))
+                .doesNotContainKeys("otherOrganizers", "merchants", "cashiersSignedOut", "tillKeysStopped");
         verify(tokens, times(2)).bump(any(User.class));
         verify(tokens, never()).bumpAllAtMerchants(anyCollection());
-        verifyNoInteractions(posKeys, loyalty);
+        verifyNoInteractions(posKeys, loyalty, suspended);
+    }
+
+    /** Who owns the business is not who runs its ticketing: the owner here organizes nothing. */
+    @Test
+    void ticketing_isPlacedOnAMemberWhoseOnlyTicketingBusinessThisIs_andTheirEventsCount() {
+        owner.getRoles().remove("EVENT_ORGANIZER");
+        colleague.getRoles().add("EVENT_ORGANIZER");
+        granted(Services.TICKETING, OrganizationProduct.Status.ACTIVE);
+        when(members.findInAnotherTicketingBusiness(ORG, List.of(2L))).thenReturn(List.of());
+        when(events.liveEventCount(List.of(colleague.getUserUuid()))).thenReturn(OptionalLong.of(1), OptionalLong.of(0));
+
+        assertThatThrownBy(() -> service.suspend(ORG, "ticketing", REASON, ADMIN, null))
+                .isInstanceOfSatisfying(OrganizationException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo("events_on_sale"));
+        assertNothingWritten();
+
+        assertThat(service.suspend(ORG, "ticketing", REASON, ADMIN, null).otherOrganizers()).isEmpty();
+
+        ArgumentCaptor<SuspendedOrganizer> listed = ArgumentCaptor.forClass(SuspendedOrganizer.class);
+        verify(organizers, times(2)).save(listed.capture());
+        assertThat(listed.getAllValues()).extracting(SuspendedOrganizer::getUserId).containsExactly(1L, 2L);
+        assertThat(suspendedMetadata()).containsEntry("organizersSuspended",
+                List.of(owner.getUserUuid().toString(), colleague.getUserUuid().toString()));
     }
 
     @Test
-    void ticketing_whenNoOwnerIsAnOrganizer_asksEventServiceNothing() {
+    void ticketing_leavesAMemberOfAnotherTicketingBusinessAlone_andNamesThem() {
+        colleague.getRoles().add("EVENT_ORGANIZER");
+        granted(Services.TICKETING, OrganizationProduct.Status.ACTIVE);
+        when(members.findInAnotherTicketingBusiness(ORG, List.of(2L))).thenReturn(List.of(2L));
+        when(events.liveEventCount(List.of(owner.getUserUuid()))).thenReturn(OptionalLong.of(0));
+
+        OrganizationDTOs.ServiceSuspensionResult result = service.suspend(ORG, "ticketing", REASON, ADMIN, null);
+
+        assertThat(result.otherOrganizers()).singleElement().satisfies(other -> {
+            assertThat(other.userUuid()).isEqualTo(colleague.getUserUuid());
+            assertThat(other.email()).isEqualTo("tafadzwa@moyo.example");
+            assertThat(other.role()).isEqualTo("ADMIN");
+        });
+        ArgumentCaptor<SuspendedOrganizer> listed = ArgumentCaptor.forClass(SuspendedOrganizer.class);
+        verify(organizers).save(listed.capture());
+        assertThat(listed.getValue().getUserId()).isEqualTo(1L);
+        // The audit row names people by userUuid, never by email.
+        assertThat(suspendedMetadata())
+                .containsEntry("otherOrganizers", List.of(colleague.getUserUuid().toString()));
+    }
+
+    @Test
+    void ticketing_whenNobodyIsAnOrganizer_asksEventServiceNothing_andStillListsTheOwner() {
         owner.getRoles().remove("EVENT_ORGANIZER");
         granted(Services.TICKETING, OrganizationProduct.Status.ACTIVE);
 
         service.suspend(ORG, "ticketing", REASON, ADMIN, null);
 
         verifyNoInteractions(events);
+        verify(organizers).save(any(SuspendedOrganizer.class));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> suspendedMetadata() {
+        ArgumentCaptor<Map<String, Object>> metadata = ArgumentCaptor.forClass(Map.class);
+        verify(audit).recordRequired(eq(AuditEventType.ORGANIZATION_PRODUCT_SUSPENDED), eq(ADMIN), any(),
+                eq(ORG.toString()), any(), metadata.capture(), any());
+        return metadata.getValue();
     }
 
     @Test
@@ -193,7 +261,7 @@ class ServiceSuspensionServiceTest {
 
         assertThat(service.suspend(ORG, "marketplace", REASON, ADMIN, null).status()).isEqualTo("SUSPENDED");
 
-        verifyNoInteractions(events, loyalty, posKeys);
+        verifyNoInteractions(events, loyalty, posKeys, organizers);
     }
 
     @Test
@@ -247,11 +315,25 @@ class ServiceSuspensionServiceTest {
         assertThat(row.getSuspensionReason()).isNull();
         assertThat(row.getSuspendedBy()).isNull();
         verify(suspended).deleteByOrganization(ORG);
+        verifyNoInteractions(organizers);
         verify(tokens, never()).bump(any(User.class));
         verify(audit).recordRequired(eq(AuditEventType.ORGANIZATION_PRODUCT_REINSTATED), eq(ADMIN), any(),
                 eq(ORG.toString()), any(), anyMap(), any());
         verify(publisher).publishEvent(new ServiceSuspensionService.ServiceSuspensionChanged(
                 ORG, "Moyo Fresh Foods", "loyalty", false, null));
+    }
+
+    @Test
+    void reinstate_ofTicketing_releasesThePeopleItWasOn() {
+        granted(Services.TICKETING, OrganizationProduct.Status.SUSPENDED);
+        when(organizers.deleteByOrganization(ORG)).thenReturn(1);
+
+        assertThat(service.reinstate(ORG, "ticketing", null, ADMIN, null).otherOrganizers()).isEmpty();
+
+        verify(organizers).deleteByOrganization(ORG);
+        verifyNoInteractions(suspended);
+        verify(audit).recordRequired(eq(AuditEventType.ORGANIZATION_PRODUCT_REINSTATED), eq(ADMIN), any(),
+                eq(ORG.toString()), any(), eq(Map.of("product", "ticketing", "organizersReleased", 1)), any());
     }
 
     @Test

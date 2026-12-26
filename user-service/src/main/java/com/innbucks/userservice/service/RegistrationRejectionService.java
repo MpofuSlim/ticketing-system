@@ -91,7 +91,8 @@ import java.util.UUID;
  *       {@code service_requests} (as requester; {@code reviewed_by} is
  *       SET NULL), {@code organization_members} (the created organizations'
  *       and the account's memberships elsewhere),
- *       {@code organization_products}, {@code team_member_event_assignment};
+ *       {@code organization_products}, {@code suspended_loyalty_merchants},
+ *       {@code suspended_organizers}, {@code team_member_event_assignment};
  *       {@code organizations.created_by_user_id} is SET NULL for a business
  *       the account created but no longer owns;</li>
  *   <li>refused (409): another member in a business the registration created,

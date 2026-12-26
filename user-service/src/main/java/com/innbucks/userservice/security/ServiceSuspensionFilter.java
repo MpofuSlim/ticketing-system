@@ -1,9 +1,8 @@
 package com.innbucks.userservice.security;
 
 import com.innbucks.userservice.entity.User;
-import com.innbucks.userservice.repository.OrganizationProductRepository;
 import com.innbucks.userservice.repository.SuspendedLoyaltyMerchantRepository;
-import com.innbucks.userservice.service.Services;
+import com.innbucks.userservice.repository.SuspendedOrganizerRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
@@ -20,9 +19,12 @@ import java.util.List;
  *   <li><b>Ticketing.</b> event, booking and seat-service authorise on the
  *       account's own {@code EVENT_ORGANIZER} role (and the
  *       {@code organizerUuid} claim it brings), not on the business's product
- *       list, so the role itself is withheld from the OWNER of a business whose
- *       ticketing is suspended. Fail closed: events belong to the person, so an
- *       owner of a second business loses ticketing there too.</li>
+ *       list, so the role itself is withheld from the people the suspension was
+ *       placed on: who ran the business's ticketing at that moment, listed in
+ *       {@code suspended_organizers} (V63). What happens to their membership
+ *       afterwards changes nothing, and somebody made an owner later is not
+ *       reached. Fail closed: events belong to the person, so an owner of a
+ *       second business loses ticketing there too.</li>
  *   <li><b>Loyalty cashiers.</b> Shop staff carry their merchant and shop from
  *       their own row, so {@code SHOP_ADMIN} / {@code SHOP_USER} (and with them
  *       the merchant and shop claims) are withheld while their merchant is in
@@ -39,12 +41,12 @@ import java.util.List;
 @Slf4j
 public class ServiceSuspensionFilter {
 
-    private final OrganizationProductRepository products;
+    private final SuspendedOrganizerRepository suspendedOrganizers;
     private final SuspendedLoyaltyMerchantRepository suspendedMerchants;
 
-    public ServiceSuspensionFilter(OrganizationProductRepository products,
+    public ServiceSuspensionFilter(SuspendedOrganizerRepository suspendedOrganizers,
                                    SuspendedLoyaltyMerchantRepository suspendedMerchants) {
-        this.products = products;
+        this.suspendedOrganizers = suspendedOrganizers;
         this.suspendedMerchants = suspendedMerchants;
     }
 
@@ -56,7 +58,7 @@ public class ServiceSuspensionFilter {
         List<String> kept = new ArrayList<>(roleNames);
         String organizer = User.Role.EVENT_ORGANIZER.name();
         if (kept.contains(organizer) && user.getId() != null
-                && products.ownsBusinessWithProductSuspended(user.getId(), Services.TICKETING)) {
+                && suspendedOrganizers.isSuspended(user.getId())) {
             kept.remove(organizer);
             log.info("Organizer role withheld, ticketing suspended userUuid={}", user.getUserUuid());
         }

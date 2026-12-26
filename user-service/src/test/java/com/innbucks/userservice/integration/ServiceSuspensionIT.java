@@ -33,13 +33,16 @@ import static com.innbucks.userservice.controller.AdminServiceSuspensionControll
 import static com.innbucks.userservice.controller.AdminServiceSuspensionController.EXAMPLE_NOT_SUSPENDED;
 import static com.innbucks.userservice.controller.AdminServiceSuspensionController.EXAMPLE_UNKNOWN_PRODUCT;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -47,7 +50,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Suspending and reinstating one service of a business (V53), end to end
  * against real Postgres and the real sign-in: what a suspension reaches (the
- * owners' organizer role, a merchant's cashiers and till keys), the refusals
+ * organizer role of the people who run the business's ticketing, a merchant's
+ * cashiers and till keys), that a ticketing one stays on the people it was
+ * placed on (V63), the refusals
  * compared strictly with their Swagger examples, and a reinstate that gives it
  * all back. InnRewards and event-service are the only mocks.
  */
@@ -84,6 +89,11 @@ class ServiceSuspensionIT extends StaffItSupport {
         products.save(OrganizationProduct.builder().id(UUID.randomUUID()).organizationId(org.getId())
                 .product(product).status(OrganizationProduct.Status.ACTIVE).build());
         return org;
+    }
+
+    private void colleague(Organization org, User person, OrganizationMember.Role role) {
+        members.save(OrganizationMember.builder().id(UUID.randomUUID()).organizationId(org.getId())
+                .userId(person.getId()).role(role).build());
     }
 
     private ResultActions suspend(UUID org, String product) throws Exception {
@@ -192,6 +202,188 @@ class ServiceSuspensionIT extends StaffItSupport {
         JsonNode back = claims(refresh(rotated).at("/token").asText());
         assertThat(strings(back.path("roles"))).contains("EVENT_ORGANIZER");
         assertThat(back.path("organizerUuid").asText()).isEqualTo(owner.getUserUuid().toString());
+    }
+
+    @Test
+    void ticketing_staysOnAnOwnerWhoHandsTheBusinessOver_andLeavesIt_untilReinstated() throws Exception {
+        User owner = owner(User.Role.EVENT_ORGANIZER);
+        User partner = owner(User.Role.EVENT_ORGANIZER);
+        Organization org = business(owner, "ticketing");
+        JsonNode session = signIn(owner.getEmail());
+        when(events.liveEventCount(anyCollection())).thenReturn(OptionalLong.of(0));
+        suspend(org.getId(), "ticketing").andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.otherOrganizers").doesNotExist());
+        session = refresh(session);
+        assertThat(roles(session)).doesNotContain("EVENT_ORGANIZER");
+
+        // Another owner, and no longer one themselves: the same calls the portal makes.
+        mockMvc.perform(post("/organizations/{id}/members", org.getId()).header("Authorization", bearer(session))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"%s\",\"role\":\"OWNER\"}".formatted(partner.getEmail())))
+                .andExpect(status().isCreated());
+        mockMvc.perform(put("/organizations/{id}/members/{person}", org.getId(), owner.getUserUuid())
+                        .header("Authorization", bearer(session)).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"role\":\"STAFF\"}"))
+                .andExpect(status().isOk());
+        session = refresh(session);
+        assertThat(roles(session)).doesNotContain("EVENT_ORGANIZER");
+        assertThat(claims(session.at("/token").asText()).has("organizerUuid")).isFalse();
+
+        mockMvc.perform(delete("/organizations/{id}/members/{person}", org.getId(), owner.getUserUuid())
+                        .header("Authorization", bearer(session)))
+                .andExpect(status().isOk());
+        session = refresh(session);
+        assertThat(roles(session)).doesNotContain("EVENT_ORGANIZER");
+
+        // The partner became an owner afterwards: the suspension was never placed on them.
+        assertThat(roles(signIn(partner.getEmail()))).contains("EVENT_ORGANIZER");
+
+        reinstate(org.getId(), "ticketing").andExpect(status().isOk());
+        session = refresh(session);
+        assertThat(roles(session)).contains("EVENT_ORGANIZER");
+        assertThat(listed(org)).isZero();
+    }
+
+    /** Who owns the business is not who runs its ticketing: the owner here organizes nothing. */
+    @Test
+    void ticketing_reachesAMemberWhoseOnlyTicketingBusinessThisIs_andCountsTheirEvents() throws Exception {
+        User owner = owner(User.Role.MERCHANT_ADMIN);
+        User organizer = owner(User.Role.EVENT_ORGANIZER);
+        Organization org = business(owner, "ticketing");
+        colleague(org, organizer, OrganizationMember.Role.ADMIN);
+        // A business of their own, and not one with ticketing: the role is for this one.
+        business(organizer, "marketplace");
+        when(events.liveEventCount(List.of(organizer.getUserUuid()))).thenReturn(OptionalLong.of(1));
+
+        suspend(org.getId(), "ticketing").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.data.errorCode").value("events_on_sale"));
+
+        when(events.liveEventCount(List.of(organizer.getUserUuid()))).thenReturn(OptionalLong.of(0));
+        suspend(org.getId(), "ticketing").andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.otherOrganizers").doesNotExist());
+        assertThat(listed(org)).isEqualTo(2);
+        assertThat(organizerRole(organizer)).isFalse();
+    }
+
+    @Test
+    void ticketing_leavesAMemberOfAnotherTicketingBusinessAlone_andNamesThem() throws Exception {
+        User owner = owner(User.Role.EVENT_ORGANIZER);
+        User organizer = owner(User.Role.EVENT_ORGANIZER);
+        User cashier = owner(User.Role.MERCHANT_ADMIN);
+        Organization org = business(owner, "ticketing");
+        colleague(org, organizer, OrganizationMember.Role.ADMIN);
+        colleague(org, cashier, OrganizationMember.Role.STAFF);
+        business(organizer, "ticketing");
+        when(events.liveEventCount(List.of(owner.getUserUuid()))).thenReturn(OptionalLong.of(0));
+
+        suspend(org.getId(), "ticketing").andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.membersSignedOut").value(3))
+                .andExpect(jsonPath("$.data.otherOrganizers", hasSize(1)))
+                .andExpect(jsonPath("$.data.otherOrganizers[0].userUuid").value(organizer.getUserUuid().toString()))
+                .andExpect(jsonPath("$.data.otherOrganizers[0].email").value(organizer.getEmail()))
+                .andExpect(jsonPath("$.data.otherOrganizers[0].role").value("ADMIN"));
+
+        assertThat(organizerRole(owner)).isFalse();
+        assertThat(organizerRole(organizer)).isTrue();
+        assertThat(listed(org)).isEqualTo(1);
+    }
+
+    @Test
+    void anotherTicketingBusiness_isOneWhoseTicketingIsOn() {
+        User person = owner(User.Role.EVENT_ORGANIZER);
+        List<Long> asked = List.of(person.getId());
+        Organization org = business(owner(User.Role.EVENT_ORGANIZER), "ticketing");
+        colleague(org, person, OrganizationMember.Role.ADMIN);
+        assertThat(members.findInAnotherTicketingBusiness(org.getId(), asked)).isEmpty();
+
+        // Any place in it counts, not only owning it.
+        Organization other = business(owner(User.Role.EVENT_ORGANIZER), "ticketing");
+        colleague(other, person, OrganizationMember.Role.STAFF);
+        assertThat(members.findInAnotherTicketingBusiness(org.getId(), asked)).containsExactly(person.getId());
+
+        suspendedAlready(other);
+        assertThat(members.findInAnotherTicketingBusiness(org.getId(), asked)).isEmpty();
+
+        sql("UPDATE organization_products SET status = 'ACTIVE' WHERE organization_id = ?1", other.getId());
+        sql("UPDATE organizations SET status = 'SUSPENDED' WHERE id = ?1", other.getId());
+        assertThat(members.findInAnotherTicketingBusiness(org.getId(), asked)).isEmpty();
+    }
+
+    @Test
+    void someoneSuspendedInTwoBusinesses_waitsForBoth() throws Exception {
+        User owner = owner(User.Role.EVENT_ORGANIZER);
+        Organization first = business(owner, "ticketing");
+        Organization second = business(owner, "ticketing");
+        when(events.liveEventCount(anyCollection())).thenReturn(OptionalLong.of(0));
+        suspend(first.getId(), "ticketing").andExpect(status().isOk());
+        suspend(second.getId(), "ticketing").andExpect(status().isOk());
+
+        reinstate(first.getId(), "ticketing").andExpect(status().isOk());
+        assertThat(organizerRole(owner)).isFalse();
+
+        reinstate(second.getId(), "ticketing").andExpect(status().isOk());
+        assertThat(organizerRole(owner)).isTrue();
+    }
+
+    /** A build from before V63 changes the product row alone, during a rollout or after a rollback. */
+    @Test
+    void whatABuildThatDoesNotKnowTheListLeavesBehind_isReadRight() throws Exception {
+        User owner = owner(User.Role.EVENT_ORGANIZER);
+        User organizer = owner(User.Role.EVENT_ORGANIZER);
+        User former = owner(User.Role.EVENT_ORGANIZER);
+        Organization org = business(owner, "ticketing");
+        colleague(org, organizer, OrganizationMember.Role.ADMIN);
+        business(organizer, "ticketing");
+
+        // It suspended ticketing and listed nobody: the owners are withheld, as it had it.
+        suspendedAlready(org);
+        assertThat(organizerRole(owner)).isFalse();
+        assertThat(organizerRole(organizer)).isTrue();
+
+        // It reinstated ticketing and left the list: nobody is withheld.
+        sql("INSERT INTO suspended_organizers (organization_id, user_id, suspended_at) VALUES (?1, ?2, now()), "
+                + "(?1, ?3, now())", org.getId(), owner.getId(), former.getId());
+        sql("UPDATE organization_products SET status = 'ACTIVE' WHERE organization_id = ?1", org.getId());
+        assertThat(organizerRole(owner)).isTrue();
+        assertThat(organizerRole(former)).isTrue();
+
+        // The next suspension lists the owners afresh: a former one is not taken up again.
+        when(events.liveEventCount(anyCollection())).thenReturn(OptionalLong.of(0));
+        suspend(org.getId(), "ticketing").andExpect(status().isOk());
+        assertThat(listed(org)).isEqualTo(1);
+        assertThat(organizerRole(owner)).isFalse();
+        assertThat(organizerRole(former)).isTrue();
+    }
+
+    /** As a build from before V63 leaves a suspended service: the product row, and nobody listed. */
+    private void suspendedAlready(Organization org) {
+        sql("UPDATE organization_products SET status = 'SUSPENDED' WHERE organization_id = ?1", org.getId());
+    }
+
+    private static String bearer(JsonNode session) {
+        return "Bearer " + session.at("/token").asText();
+    }
+
+    private List<String> roles(JsonNode session) throws Exception {
+        return strings(claims(session.at("/token").asText()).path("roles"));
+    }
+
+    /** Whether the next token minted for this account carries the organizer role. */
+    private boolean organizerRole(User person) {
+        return suspensionFilter.withholdSuspended(users.findById(person.getId()).orElseThrow(),
+                List.of("EVENT_ORGANIZER")).contains("EVENT_ORGANIZER");
+    }
+
+    private long listed(Organization org) {
+        return count("SELECT count(*) FROM suspended_organizers WHERE organization_id = ?1", org.getId());
+    }
+
+    private void sql(String statement, Object... args) {
+        tx().executeWithoutResult(status -> {
+            var query = em.createNativeQuery(statement);
+            for (int i = 0; i < args.length; i++) query.setParameter(i + 1, args[i]);
+            query.executeUpdate();
+        });
     }
 
     @Test
