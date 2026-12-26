@@ -8,10 +8,9 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
-// One row per booked seat in a given category. Returned by
-// GET /bookings/by-category/{id} for cross-service analytics. Includes both
-// booking-level fields (who, when, status) and seat-level fields
-// (seatId, ticketNumber) so the consumer can build a full picture.
+// One ticket of an event's guest list (GuestListController), as its organizer
+// and InnBucks staff see it: booking-level fields (who, when, status) and
+// ticket-level ones. seat-service passes a page of them on in its analytics.
 @Data
 @Builder
 @NoArgsConstructor

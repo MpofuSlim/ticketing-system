@@ -89,9 +89,8 @@ class TicketNumberMaskingTest {
     @Test
     void guestList_masked_carriesTheItemId_andNoFullNumber() {
         Booking booking = booking();
-        when(itemRepo.findByEventIdWithBooking(eventId)).thenReturn(booking.getItems());
 
-        CategoryBookingDTO row = service().getBookingsByEvent(eventId, null, true).get(0);
+        CategoryBookingDTO row = service().guestListRow(booking.getItems().get(0));
 
         assertThat(row.getTicketNumber()).isEqualTo(MASKED);
         assertThat(row.getBookingItemId()).isEqualTo(booking.getItems().get(0).getId());

@@ -1776,89 +1776,35 @@ class BookingServiceTest {
     }
 
     @Test
-    void getBookingsByCategory_returnsOneRowPerBookingItemFlattened() {
-        BookingRepository bookingRepo = mock(BookingRepository.class);
-        BookingItemRepository itemRepo = mock(BookingItemRepository.class);
-        BookingService service = newService(bookingRepo, itemRepo, mock(SeatServiceClient.class));
-
+    void guestListRow_carriesTheBookingAndTheTicket() {
+        BookingService service = newService(mock(BookingRepository.class), mock(BookingItemRepository.class),
+                mock(SeatServiceClient.class));
         UUID categoryId = UUID.randomUUID();
-        UUID eventId = UUID.randomUUID();
-        UUID bookingId1 = UUID.randomUUID();
-        UUID bookingId2 = UUID.randomUUID();
-        Booking b1 = Booking.builder()
-                .id(bookingId1).userEmail("alice@example.com").eventId(eventId)
-                .confirmationNumber("INN-1").status(Booking.BookingStatus.CONFIRMED)
+        // A guest checkout: no email captured, which is exactly why the list
+        // needs the phone number to identify the buyer at all.
+        Booking booking = Booking.builder()
+                .id(UUID.randomUUID()).userEmail(null).phoneNumber("263771234567").eventId(UUID.randomUUID())
+                .confirmationNumber("INN-1").status(Booking.BookingStatus.CANCELLED)
                 .totalAmount(new BigDecimal("100.00")).build();
-        Booking b2 = Booking.builder()
-                .id(bookingId2).userEmail("bob@example.com").eventId(eventId)
-                .confirmationNumber("INN-2").status(Booking.BookingStatus.CANCELLED)
-                .totalAmount(new BigDecimal("50.00")).build();
-        BookingItem item1 = BookingItem.builder()
-                .booking(b1).seatId(UUID.randomUUID()).categoryId(categoryId)
+        BookingItem item = BookingItem.builder()
+                .id(UUID.randomUUID()).booking(booking).seatId(UUID.randomUUID()).categoryId(categoryId)
                 .categoryName("VIP").rowLabel("A").seatNumber(1).ticketNumber("20261030-CH2F0-5V7CB")
                 .priceAtBooking(new BigDecimal("100.00")).build();
-        BookingItem item2 = BookingItem.builder()
-                .booking(b2).seatId(UUID.randomUUID()).categoryId(categoryId)
-                .categoryName("VIP").rowLabel("A").seatNumber(2).ticketNumber("20261030-K3D8P-5TV1A")
-                .priceAtBooking(new BigDecimal("50.00")).build();
-        when(itemRepo.findByCategoryIdWithBooking(categoryId)).thenReturn(List.of(item1, item2));
 
-        // Admin path — second arg is the requester's organizerUuid, irrelevant when isAdmin=true.
-        List<CategoryBookingDTO> result = service.getBookingsByCategory(categoryId, UUID.randomUUID(), true);
+        CategoryBookingDTO row = service.guestListRow(item);
 
-        assertEquals(2, result.size());
-        // Booking-level fields surface on every row.
-        assertEquals("alice@example.com", result.get(0).getUserEmail());
-        assertEquals(Booking.BookingStatus.CONFIRMED, result.get(0).getStatus());
-        assertEquals("INN-1", result.get(0).getConfirmationNumber());
-        // Seat-level fields surface too.
-        // The guest list is read by organizers and staff: masked, always.
-        assertEquals("20261030-*****-**7CB", result.get(0).getTicketNumber());
-        assertEquals(0, new BigDecimal("100.00").compareTo(result.get(0).getPriceAtBooking()));
-        // Cancelled bookings are NOT filtered out — caller decides.
-        assertEquals(Booking.BookingStatus.CANCELLED, result.get(1).getStatus());
-    }
-
-    @Test
-    void getBookingsByCategory_surfacesPurchaserPhoneNumber() {
-        BookingItemRepository itemRepo = mock(BookingItemRepository.class);
-        BookingService service = newService(mock(BookingRepository.class), itemRepo, mock(SeatServiceClient.class));
-        UUID categoryId = UUID.randomUUID();
-
-        // A guest checkout: no email captured, which is exactly why the report
-        // needs the phone number to identify the buyer at all.
-        Booking guest = Booking.builder()
-                .id(UUID.randomUUID()).eventId(UUID.randomUUID())
-                .userEmail(null).phoneNumber("263771234567")
-                .confirmationNumber("INN-20260901-3C8849")
-                .status(Booking.BookingStatus.CONFIRMED)
-                .totalAmount(new BigDecimal("0.50")).build();
-        BookingItem item = BookingItem.builder()
-                .booking(guest).seatId(UUID.randomUUID()).categoryId(categoryId)
-                .categoryName("Standard").rowLabel("GA").seatNumber(1)
-                .ticketNumber("20260901-69065M")
-                .priceAtBooking(new BigDecimal("0.50")).build();
-        when(itemRepo.findByCategoryIdWithBooking(categoryId)).thenReturn(List.of(item));
-
-        List<CategoryBookingDTO> result = service.getBookingsByCategory(categoryId, UUID.randomUUID(), true);
-
-        assertEquals(1, result.size());
-        assertEquals("263771234567", result.get(0).getPhoneNumber());
-        // Still null-safe: an email-only booking must not break the mapping.
-        assertNull(result.get(0).getUserEmail());
-    }
-
-    @Test
-    void getBookingsByCategory_returnsEmptyListWhenNoneFound() {
-        BookingItemRepository itemRepo = mock(BookingItemRepository.class);
-        BookingService service = newService(mock(BookingRepository.class), itemRepo, mock(SeatServiceClient.class));
-        UUID categoryId = UUID.randomUUID();
-        when(itemRepo.findByCategoryIdWithBooking(categoryId)).thenReturn(List.of());
-
-        List<CategoryBookingDTO> result = service.getBookingsByCategory(categoryId, UUID.randomUUID(), true);
-
-        assertNotNull(result);
-        assertTrue(result.isEmpty());
+        assertEquals(booking.getId(), row.getBookingId());
+        assertEquals(item.getId(), row.getBookingItemId());
+        assertEquals(booking.getEventId(), row.getEventId());
+        assertEquals(Booking.BookingStatus.CANCELLED, row.getStatus());
+        assertEquals("INN-1", row.getConfirmationNumber());
+        assertEquals("263771234567", row.getPhoneNumber());
+        assertNull(row.getUserEmail());
+        assertEquals(categoryId, row.getCategoryId());
+        assertEquals("VIP", row.getCategoryName());
+        assertEquals(0, new BigDecimal("100.00").compareTo(row.getPriceAtBooking()));
+        // Read by organizers and staff, never the holder: masked, always.
+        assertEquals("20261030-*****-**7CB", row.getTicketNumber());
     }
 
     @Test

@@ -3498,7 +3498,8 @@ organizer's bookings view from a list of MSISDNs into a guest list.
     reassignment" must rotate the link's key too.
 - The organizer CSV export gained `customerName` + `attendees` (names, `; `-joined)
   and stays one row per BOOKING — it is the accountant's ledger; the per-ticket
-  guest list with contacts is `GET /bookings/by-event/{id}`.
+  guest list with contacts has its own page and file ("An event's guest list is
+  read in blocks, pages and totals").
 - **Not done, deliberately:** attendees do NOT get the pre-event reminders or the
   event-change/cancel notifications — those still go to the purchaser only.
   Extending them is a separate decision (it multiplies SMS cost per booking).
@@ -3564,13 +3565,13 @@ ticket shapes are defined once, in common's `TicketNumbers`.
 first scan wins), so every surface an organizer or staff member reads shows it
 masked, `20261030-*****-**7CB` (`TicketNumbers.forDisplay`, the log mask), and
 carries no QR** (owner's go, 2026-10-30). Shown whole, it reached everyone who
-could see the console or the export the console builds from it (the bookings
-CSV, Excel and PDF are the guest-list JSON), and any of them could walk in on it
-before the real holder.
+could see the console or a file made from it, and any of them could walk in on
+it before the real holder.
 
-- **Masked** (`TicketNumbers.forDisplay`, always: there is no switch): the guest list (`/bookings/by-event`,
-  `/by-category`, and through it seat-service's analytics, which passes the field
-  through), a booking read by anyone but its buyer (`/bookings/{id}` by staff,
+- **Masked** (`TicketNumbers.forDisplay`, always: there is no switch): the guest list in every form
+  (`/bookings/by-event`, `/by-category`, its page, its CSV, and the ticket types'
+  tickets, which seat-service's analytics pass on), a booking read by anyone but
+  its buyer (`/bookings/{id}` by staff,
   `/confirmation/{n}` by an organizer or staff, `/phone/{p}` for someone else's
   number: number masked, `qrCode` null), the scan reports (`/scans/**`, where a
   refused scan's number can still get in), and the attendee edit's answer.
@@ -3585,9 +3586,12 @@ before the real holder.
   (`PUT /bookings/{bookingId}/items/{bookingItemId}/attendee`; the by-number
   path `PUT /bookings/{bookingId}/tickets/{ticketNumber}/attendee` put the
   credential in every access log and is deleted, after 0 calls on both hosts
-  in the retained nginx logs, 2026-11-06), and
+  in the retained nginx logs, 2026-11-06), and a search by the whole number:
+  `search` on the guest list's page, or
   `GET /bookings/by-event/{id}?ticketNumber=` (any case, dashes optional; that
-  ticket's row or `[]`, ownership checked first).
+  ticket's row or `[]`, ownership checked first). **Never match a ticket number
+  in part**: "whose number contains 7K" gives a masked number away a symbol at a
+  time.
 - **There is no switch any more.** `app.booking.mask-ticket-numbers`
   (`BOOKINGS_MASK_TICKET_NUMBERS`) was the rollout device while the console
   moved off edit-by-number and in-browser search; both cells ran it `true`
@@ -4913,7 +4917,8 @@ heap five times over while tickets were selling on the same pod.
   `app.booking.csv-export.max-concurrent` (`BOOKING_CSV_EXPORT_MAX_CONCURRENT`,
   2) per pod; past that 429 `EXPORT_BUSY` with `data.retryAfterSeconds`, never a
   wait. A refusal is JSON even for a client that accepts `text/csv` alone.
-  Counted on `booking.csv_export{export,outcome}`, registered at 0.
+  Counted on `booking.csv_export{export=bookings|guest_list,outcome}`,
+  registered at 0.
 - **A CSV column that joins a booking's tickets lists them in ticket order**
   (`attendees` too, which took whatever order the rows came back in).
 - **Deploy:** booking-service alone, no migration. Rollback is a clean
@@ -4922,6 +4927,60 @@ heap five times over while tickets were selling on the same pod.
   `OrganizerReportServiceTest`, `OrganizerReportCurrencyTest`,
   `SalesAgentReportServiceTest`, `BookingQuestionReportServiceTest` and
   `LazyAssociationsPostgresIT` (no report loads a booking).
+
+## An event's guest list is read in blocks, pages and totals (booking-service, seat-service, 2026-12-26)
+
+**Nothing holds an event's whole guest list in memory: the whole list is read
+500 tickets at a time while it is written out, a screen asks for a page, a file
+is made by the backend, and seat-service's analytics ask for totals.** No ticket
+(review batch 3, finding 22). An event keeps every ticket ever booked on it,
+lapsed holds included, so its list is longer than its sales.
+
+- **Endpoints** (`GuestListController`, `GuestListService`; the event's
+  organizer and platform staff, everyone else 403):
+  - `POST /bookings/by-event/{eventId}/guest-list`: a page, newest booking first
+    (`page`, `size` 1 to 200, default 50), narrowed by `status`, `categoryId` and
+    `search`, all optional. A POST because what is searched for is a person's
+    details and a URL is logged; it changes nothing, and the search is never in
+    a log line of ours.
+  - `GET /bookings/by-event/{eventId}/guest-list/export?status=&categoryId=`: the
+    CSV, one row per ticket, oldest booking first, with a column per booking
+    question that was answered. `CsvExports` sends it: whole or refused, past
+    100,000 tickets 400 `EXPORT_TOO_LARGE`, one at a time per account.
+  - `GET /bookings/by-event/{eventId}/ticket-types?page=&size=`: per ticket type
+    its tickets pending, paid and cancelled, its places pending and paid, its
+    revenue per currency, and one page of its tickets.
+  - `GET /bookings/by-event/{eventId}` and `GET /bookings/by-category/{categoryId}`
+    still answer the whole list, for clients that have not moved yet.
+- **A new read of an event's tickets is a page, a total or a `ReadInBlocks`**,
+  never a finder that returns them all. `GuestListRows` takes the tickets' ids in
+  the list's order and loads them block by block, each in a short transaction
+  of its own, so a client that reads slowly holds no connection.
+- **A list that fails half way is unreadable, never short.** Its status is
+  already 200 by then. Jackson would close the open array, and half a guest list
+  would read as a whole one, so `UnfinishedJsonConfig` switches that off for
+  every answer of the service. A list that can't be read at all is the usual JSON
+  error, because its first block is read before the answer starts.
+- **What a search matches** (`GuestListRows.Search`): part of the buyer's or the
+  guest's name or email, or of the confirmation number; four or more digits of
+  either's phone, typed any way; a whole assigned number; a whole ticket number.
+  `%`, `_` and `\` are only themselves.
+- **seat-service adds nothing up ticket by ticket.** `GET /seat-categories/analytics`
+  asks for the ticket types with the caller's own session and passes their page
+  of tickets on; its answer has the shape it had. When booking-service can't
+  answer it counts its seats per status in one query. An infant on a lap is a
+  booking there and no seat (it used to count as a booked one).
+- **Measured** at 50,000 bookings and 100,000 tickets: a page 35 to 85 ms, a
+  search 0.3 s, the ticket types 0.15 s, the CSV about 6 s (the gateway waits at
+  most 60), the whole list 6 to 8 s with its first ticket after 0.1 s.
+- **Deploy order:** booking-service, then seat-service. The other way round the
+  analytics show no bookings and say so (`bookingServiceReachable: false`) until
+  booking-service follows. No migration. Rollback: seat-service first.
+- Pinned by `GuestListPostgresIT` (over HTTP: every ticket once and in order,
+  broken lists, pages, searches, the file, the totals, who may read),
+  `ReadInBlocksTest`, `UnfinishedJsonConfigTest`, `GuestListSearchTest`,
+  `GuestListServiceTest`, and in seat-service `BookingServiceTicketTypesContractTest`,
+  `SeatCategoryAnalyticsServiceTest` and `RemoteCallsOutsideTransactionsPostgresIT`.
 
 ## Notifications are a RESOURCE, not three list fetches (user-service V37)
 
@@ -5059,7 +5118,8 @@ query per category under every seat query.
   paths are measured at two sizes and must cost the same. Before → after:
   `/bookings/my`, `/bookings/phone/{p}`, the wallet (now `/bookings/me/tickets`) 13 → 2
   for 12 bookings; guest list `/bookings/by-event/{id}` and `/by-category`
-  13 → 1; gate lookup 2 → 1; scan 4 → 3; reminders (4 bookings) 14 → 6;
+  13 → 1 (since 2026-12-26 1 per 500 tickets, after the list of their ids); gate
+  lookup 2 → 1; scan 4 → 3; reminders (4 bookings) 14 → 6;
   event-change broadcast (4 bookings) 5 → 1; expiry sweep (5 holds, with their
   notices) 17 → 13; seat category listing 2 + one per category → 2 (3 since
   price tiers: one more query for every category's tiers; 4 since add-ons, one
@@ -5563,8 +5623,8 @@ the confirm body (`{"paymentRail": ...}`, through `OrderGateway.confirm(…, rai
 the same hook loyalty's voucher report uses) and booking-service records it once.
 
 - **Shown as a payment method**: `paymentMethod` (`INNBUCKS` / `ECOCASH` /
-  `CARD`) and `paymentMethodLabel` on the guest list (`GET /bookings/by-event`,
-  `/by-category`) and on `BookingResponseDTO`; the organizer CSV appends
+  `CARD`) and `paymentMethodLabel` on the guest list and on
+  `BookingResponseDTO`; the organizer CSV appends
   `paymentMethod` in words at the END. `PaymentMethods` is the one mapping.
   **The card label is "Bank card (ZimSwitch)", never "Visa/Mastercard"**:
   ZimSwitch takes ZimSwitch-enabled cards only on our channel
@@ -8454,9 +8514,10 @@ the cell's (`innbucks.currency`, USD).
     [{currency, pendingRecords, paidRecords, pendingRevenue, paidRevenue}]` per
     category and in the totals. Record counts still count every booking, so
     `projectedRevenue` leaves ZWG sales out (stated, not fixed: a projection in
-    one currency cannot include them). seat-service reads `currency` off
-    booking-service's `CategoryBookingDTO` (null = the cell's) and its own
-    `innbucks.currency` (`INNBUCKS_CURRENCY`).
+    one currency cannot include them). booking-service adds the revenue up per
+    currency (`revenue` on `GET /bookings/by-event/{id}/ticket-types`) and
+    seat-service compares each with its own `innbucks.currency`
+    (`INNBUCKS_CURRENCY`).
 - **Invoices: one per (organizer, period, currency)** (V51). Design chosen
   over a multi-currency invoice with currency on the line items because an
   invoice carries one total, one tax amount and one "amount due", and an

@@ -6,8 +6,9 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
-// Mirror of booking-service's CategoryBookingDTO. Returned by
-// GET /bookings/by-category/{id}; used to populate the analytics response.
+// Mirror of booking-service's CategoryBookingDTO: one ticket of the page that
+// GET /bookings/by-event/{id}/ticket-types returns per ticket type, passed on
+// in the analytics response.
 @Data
 @Builder
 @NoArgsConstructor

@@ -15,6 +15,8 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import static com.innbucks.bookingservice.export.Csv.cell;
+
 /**
  * The refunds-owed list and its CSV (TIC-58). {@code organizerUuid} null = every
  * organizer (platform staff); otherwise only that organizer's events.
@@ -109,25 +111,5 @@ public class RefundsOwedService {
                 .status(r.getStatus())
                 .createdAt(r.getCreatedAt())
                 .build();
-    }
-
-    /**
-     * One CSV cell: quoted when it holds a comma, quote or line break, and a
-     * leading {@code = + - @} is defused so a spreadsheet never runs it (a
-     * phone number like +263771234567 is left as it is).
-     */
-    static String cell(Object value) {
-        if (value == null) {
-            return "";
-        }
-        String text = value.toString();
-        if (!text.isEmpty() && "=+-@".indexOf(text.charAt(0)) >= 0 && !(value instanceof Number)
-                && !text.matches("\\+\\d{6,15}")) {
-            text = "'" + text;
-        }
-        if (text.contains(",") || text.contains("\"") || text.contains("\n") || text.contains("\r")) {
-            return "\"" + text.replace("\"", "\"\"") + "\"";
-        }
-        return text;
     }
 }

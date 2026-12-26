@@ -1298,35 +1298,6 @@ public class BookingService {
         return booking;
     }
 
-    // Returns one DTO per booked seat in the category, regardless of booking
-    // status. Consumers (e.g. seat-service analytics) decide whether to
-    // exclude CANCELLED themselves.
-    //
-    // Ownership: callers other than SUPER_ADMIN must own the event the category
-    // belongs to. We resolve ownership from the first booking's eventId — every
-    // BookingItem in the same category points at the same event, so this is
-    // safe. If there are no bookings yet we still verify the category's event
-    // by going to event-service via the category's eventId on the booking item
-    // (best-effort). When no bookings exist we just return an empty list (no
-    // data to leak).
-    public List<CategoryBookingDTO> getBookingsByCategory(UUID categoryId,
-                                                          UUID requesterOrganizerUuid,
-                                                          boolean isAdmin) {
-        log.debug("Fetching bookings by category categoryId={} requesterOrganizerUuid={} isAdmin={}",
-                categoryId, requesterOrganizerUuid, isAdmin);
-        var items = bookingItemRepository.findByCategoryIdWithBooking(categoryId);
-        if (items.isEmpty()) {
-            return List.of();
-        }
-        if (!isAdmin) {
-            UUID eventId = items.get(0).getBooking().getEventId();
-            requireEventOwnership(eventId, requesterOrganizerUuid);
-        }
-        return items.stream()
-                .map(this::toCategoryBookingDTO)
-                .collect(Collectors.toList());
-    }
-
     // Returns the count of active (PENDING + CONFIRMED, i.e. anything not
     // CANCELLED) booking items per eventId. event-service uses this to compute
     // availableTickets on read so its responses tally with seat-service's
@@ -1393,29 +1364,10 @@ public class BookingService {
         return new ArrayList<>(rows.values());
     }
 
-    // Same shape as getBookingsByCategory but scoped to a whole event. Lets
-    // seat-service build event-level analytics in one round trip instead of
-    // calling per-category.
-    //
-    // Ownership: callers other than SUPER_ADMIN must own the event.
-    public List<CategoryBookingDTO> getBookingsByEvent(UUID eventId,
-                                                       UUID requesterOrganizerUuid,
-                                                       boolean isAdmin) {
-        log.debug("Fetching bookings by event eventId={} requesterOrganizerUuid={} isAdmin={}",
-                eventId, requesterOrganizerUuid, isAdmin);
-        if (!isAdmin) {
-            requireEventOwnership(eventId, requesterOrganizerUuid);
-        }
-        return bookingItemRepository.findByEventIdWithBooking(eventId)
-                .stream()
-                .map(this::toCategoryBookingDTO)
-                .collect(Collectors.toList());
-    }
-
     /**
      * The guest-list row of one ticket number a person typed, within one event:
      * the server-side search that replaces filtering the loaded list, which
-     * cannot match a masked number. Same scope as {@link #getBookingsByEvent}
+     * cannot match a masked number. Same scope as {@link GuestListService#ofEvent}
      * (ownership first, so a non-owner learns nothing). The typed value is
      * read as issued ({@link TicketNumbers#canonical}: any case, dashes
      * optional, no letter swapped). Empty when it is not a ticket number or the
@@ -1431,14 +1383,14 @@ public class BookingService {
         return TicketNumbers.canonical(typedTicketNumber)
                 .flatMap(bookingItemRepository::findByTicketNumberWithBooking)
                 .filter(item -> eventId.equals(item.getBooking().getEventId()))
-                .map(item -> List.of(toCategoryBookingDTO(item)))
+                .map(item -> List.of(guestListRow(item)))
                 .orElse(List.of());
     }
 
     /**
      * The guest-list rows of an assigned number (V34) within one event, e.g.
      * "T014", in any letter case. Two categories can each have a 14, so this
-     * can be more than one row. Same scope as {@link #getBookingsByEvent}.
+     * can be more than one row. Same scope as {@link GuestListService#ofEvent}.
      */
     public List<CategoryBookingDTO> findInEventByAssignedNumber(UUID eventId,
                                                                 String assignedNumber,
@@ -1452,7 +1404,7 @@ public class BookingService {
             return List.of();
         }
         return bookingItemRepository.findByEventIdAndAssignedNumberWithBooking(eventId, wanted).stream()
-                .map(this::toCategoryBookingDTO)
+                .map(this::guestListRow)
                 .toList();
     }
 
@@ -1468,7 +1420,7 @@ public class BookingService {
      * the organizer wait one backfill tick than to silently allow the first
      * EVENT_ORGANIZER through.
      */
-    private void requireEventOwnership(UUID eventId, UUID requesterOrganizerUuid) {
+    void requireEventOwnership(UUID eventId, UUID requesterOrganizerUuid) {
         if (requesterOrganizerUuid == null) {
             log.warn("Event ownership check refused: missing organizerUuid on caller token eventId={}", eventId);
             throw new org.springframework.security.access.AccessDeniedException(
@@ -1506,7 +1458,8 @@ public class BookingService {
         }
     }
 
-    private CategoryBookingDTO toCategoryBookingDTO(BookingItem item) {
+    /** One ticket as a guest list row, for its organizer and staff: its number masked. Its booking must be loaded. */
+    CategoryBookingDTO guestListRow(BookingItem item) {
         Booking b = item.getBooking();
         return CategoryBookingDTO.builder()
                 .bookingId(b.getId())

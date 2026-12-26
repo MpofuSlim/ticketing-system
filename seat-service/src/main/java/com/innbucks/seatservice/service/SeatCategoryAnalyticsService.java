@@ -1,8 +1,8 @@
 package com.innbucks.seatservice.service;
 
 import com.innbucks.seatservice.client.BookingServiceClient;
+import com.innbucks.seatservice.client.BookingServiceClient.TicketTypeBookings;
 import com.innbucks.seatservice.client.EventServiceClient;
-import com.innbucks.seatservice.dto.CategoryBookingDTO;
 import com.innbucks.seatservice.dto.EventAnalyticsDTO;
 import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
@@ -23,12 +23,13 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -36,14 +37,19 @@ import java.util.stream.Collectors;
  *
  * <p><b>No transaction is open during a remote call.</b> {@link #getEventAnalytics}
  * used to be {@code @Transactional(readOnly = true)}, so its two remote calls —
- * the event-service ownership lookup and the booking-service fetch of every
- * booking for the event — each held a pooled connection for as long as the
+ * the event-service ownership lookup and the booking-service one for the
+ * event's bookings — each held a pooled connection for as long as the
  * other service took to answer (up to the client's read timeout). Both now run
  * first, with no transaction; seat-service's own reads (the categories, and the
  * seat-table fallback when booking-service is down) then run in ONE short
  * read-only transaction. Nothing here writes, and the categories and the
  * bookings are read from two databases that were never one snapshot, so the
  * order of the two reads changes nothing in the answer.
+ *
+ * <p><b>booking-service counts, this service adds nothing up ticket by
+ * ticket.</b> An event keeps every ticket ever booked on it, lapsed holds
+ * included, so its bookings arrive as totals per ticket type with one page of
+ * tickets, never as the whole list.
  */
 @Service
 @RequiredArgsConstructor
@@ -52,6 +58,9 @@ public class SeatCategoryAnalyticsService {
 
     public static final int DEFAULT_PAGE_SIZE = 20;
     public static final int MAX_PAGE_SIZE = 100;
+
+    private static final TicketTypeBookings NEVER_BOOKED =
+            new TicketTypeBookings(null, 0, 0, 0, 0, 0, 0, null, List.of(), List.of());
 
     private final SeatCategoryRepository categoryRepository;
     private final SeatRepository seatRepository;
@@ -106,36 +115,34 @@ public class SeatCategoryAnalyticsService {
 
         // One booking-service round trip covers every category in the event.
         // Made BEFORE the read transaction opens, so no connection waits on it.
-        Optional<List<CategoryBookingDTO>> allBookings =
-                bookingServiceClient.fetchBookingsByEvent(eventId, authHeader);
-        boolean reachable = allBookings.isPresent();
-
-        // Group bookings by categoryId so each per-category block sees only
-        // its own rows. Missing entries → empty list.
-        Map<UUID, List<CategoryBookingDTO>> bookingsByCategory = allBookings
-                .orElseGet(List::of)
-                .stream()
-                .filter(b -> b.getCategoryId() != null)
-                .collect(Collectors.groupingBy(CategoryBookingDTO::getCategoryId));
+        Optional<List<TicketTypeBookings>> booked =
+                bookingServiceClient.fetchTicketTypes(eventId, safePage, safeSize, authHeader);
+        boolean reachable = booked.isPresent();
+        Map<UUID, TicketTypeBookings> bookingsByCategory = booked.orElseGet(List::of).stream()
+                .filter(t -> t.categoryId() != null)
+                .collect(Collectors.toMap(TicketTypeBookings::categoryId, Function.identity(), (a, b) -> a));
 
         // seat-service's own reads, in one short read-only transaction: the
-        // categories, and — only when booking-service was unreachable — each
-        // category's seat-status fallback from the seats table.
-        record LocalReads(List<SeatCategory> categories, List<EventAnalyticsDTO.CategoryAnalytics> blocks,
+        // categories, and, only when booking-service was unreachable, their
+        // seats counted per status.
+        record LocalReads(List<SeatCategory> categories, Map<UUID, Map<Seat.SeatStatus, Long>> seats,
                           Map<UUID, List<CategoryPricing.Tier>> tiers) {
         }
         LocalReads local = TransactionPhases.inTransaction(readTx, () -> {
-            List<SeatCategory> categories = categoryRepository.findByEventIdAndDeletedFalse(eventId);
-            List<EventAnalyticsDTO.CategoryAnalytics> blocks = new ArrayList<>(categories.size());
-            for (SeatCategory category : categories) {
-                List<CategoryBookingDTO> categoryBookings =
-                        bookingsByCategory.getOrDefault(category.getId(), List.of());
-                blocks.add(buildCategoryBlock(category, categoryBookings, reachable, safePage, safeSize));
-            }
-            return new LocalReads(categories, blocks, tiersOf(categories));
+            List<SeatCategory> found = categoryRepository.findByEventIdAndDeletedFalse(eventId);
+            return new LocalReads(found, reachable ? Map.of() : seatsByStatus(found), tiersOf(found));
         });
         List<SeatCategory> categories = local.categories();
-        List<EventAnalyticsDTO.CategoryAnalytics> blocks = local.blocks();
+        List<EventAnalyticsDTO.CategoryAnalytics> blocks = new ArrayList<>(categories.size());
+        for (SeatCategory category : categories) {
+            TicketTypeBookings bookings = bookingsByCategory.getOrDefault(category.getId(), NEVER_BOOKED);
+            blocks.add(EventAnalyticsDTO.CategoryAnalytics.builder()
+                    .category(toCategoryInfo(category))
+                    .seatStatusCounts(reachable ? seatStatusCounts(category, bookings)
+                            : storedSeatStatusCounts(local.seats().getOrDefault(category.getId(), Map.of())))
+                    .bookings(bookingStats(bookings, category, safePage, safeSize))
+                    .build());
+        }
         Map<UUID, BookingServiceClient.PlanSeating> plan = reachable && !categories.isEmpty()
                 ? bookingServiceClient.fetchSeatingByCategories(
                         categories.stream().map(SeatCategory::getId).toList()).orElse(Map.of())
@@ -192,7 +199,7 @@ public class SeatCategoryAnalyticsService {
 
     /** Each category's tiers, in order; empty for a category with none. */
     private Map<UUID, List<CategoryPricing.Tier>> tiersOf(List<SeatCategory> categories) {
-        Map<UUID, List<CategoryPricing.Tier>> tiers = new java.util.HashMap<>();
+        Map<UUID, List<CategoryPricing.Tier>> tiers = new HashMap<>();
         if (priceTierRepository == null || categories.isEmpty()) {
             return tiers;
         }
@@ -252,9 +259,10 @@ public class SeatCategoryAnalyticsService {
             if (seating == null && category.getTotalSeats() == null) {
                 continue;
             }
-            // On a plan, what is unsold is what is left on it; otherwise seats minus bookings.
+            // On a plan, what is unsold is what is left on it; otherwise seats minus those held or sold.
+            EventAnalyticsDTO.SeatStatusCounts seats = blocks.get(i).getSeatStatusCounts();
             long unsold = seating != null ? seating.left()
-                    : category.getTotalSeats() - (long) stats.getPendingRecords() - stats.getPaidRecords();
+                    : category.getTotalSeats() - seats.getLocked() - seats.getBooked();
             Map<UUID, CategoryPricing.Sold> soldByTier = sold == null
                     ? null : sold.getOrDefault(category.getId(), Map.of());
             BigDecimal unsoldValue = CategoryPricing.valueIfSoldNow(category.getPrice(),
@@ -263,16 +271,6 @@ public class SeatCategoryAnalyticsService {
                 stats.setProjectedRevenue(stats.getPendingRevenue().add(stats.getPaidRevenue()).add(unsoldValue));
             }
         }
-    }
-
-    private EventAnalyticsDTO.CategoryAnalytics buildCategoryBlock(
-            SeatCategory category, List<CategoryBookingDTO> categoryBookings,
-            boolean bookingsReachable, int page, int size) {
-        return EventAnalyticsDTO.CategoryAnalytics.builder()
-                .category(toCategoryInfo(category))
-                .seatStatusCounts(countSeatStatuses(category, categoryBookings, bookingsReachable))
-                .bookings(buildBookingStats(categoryBookings, category, page, size))
-                .build();
     }
 
     private EventAnalyticsDTO.CategoryInfo toCategoryInfo(SeatCategory c) {
@@ -289,146 +287,91 @@ public class SeatCategoryAnalyticsService {
                 .build();
     }
 
-    // When booking-service is reachable, derive seat status counts from the
-    // booking items so the response reflects live booking state instead of the
-    // seat-table mirror (which can drift when seat status flips aren't
-    // synchronously applied on confirm/cancel). Falls back to the seats table
-    // when booking-service is down.
-    private EventAnalyticsDTO.SeatStatusCounts countSeatStatuses(
-            SeatCategory category, List<CategoryBookingDTO> categoryBookings, boolean reachable) {
-        if (!reachable) {
-            Map<Seat.SeatStatus, Long> grouped = seatRepository.findByCategoryId(category.getId())
-                    .stream()
-                    .collect(Collectors.groupingBy(Seat::getStatus, Collectors.counting()));
-            long available = grouped.getOrDefault(Seat.SeatStatus.AVAILABLE, 0L);
-            long locked = grouped.getOrDefault(Seat.SeatStatus.LOCKED, 0L);
-            long booked = grouped.getOrDefault(Seat.SeatStatus.BOOKED, 0L);
-            return EventAnalyticsDTO.SeatStatusCounts.builder()
-                    .total(available + locked + booked)
-                    .available(available)
-                    .locked(locked)
-                    .booked(booked)
-                    .build();
-        }
-
-        long booked = categoryBookings.stream()
-                .filter(b -> b.getStatus() == CategoryBookingDTO.BookingStatus.CONFIRMED)
-                .map(CategoryBookingDTO::getSeatId)
-                .filter(Objects::nonNull)
-                .distinct()
-                .count();
-        long locked = categoryBookings.stream()
-                .filter(b -> b.getStatus() == CategoryBookingDTO.BookingStatus.PENDING)
-                .map(CategoryBookingDTO::getSeatId)
-                .filter(Objects::nonNull)
-                .distinct()
-                .count();
+    /**
+     * What is booked and held as booking-service counts it, and not the seats
+     * table's copy, which drifts when a seat's status isn't flipped on confirm
+     * or cancel. An infant on a lap takes no seat.
+     */
+    private static EventAnalyticsDTO.SeatStatusCounts seatStatusCounts(SeatCategory category,
+                                                                       TicketTypeBookings bookings) {
+        long booked = bookings.paidPlaces();
+        long locked = bookings.pendingPlaces();
         long total = category.getTotalSeats() == null ? (booked + locked) : category.getTotalSeats();
-        long available = Math.max(0L, total - booked - locked);
         return EventAnalyticsDTO.SeatStatusCounts.builder()
                 .total(total)
+                .available(Math.max(0L, total - booked - locked))
+                .locked(locked)
+                .booked(booked)
+                .build();
+    }
+
+    /** The fallback when booking-service could not be asked: the seats table's own statuses. */
+    private static EventAnalyticsDTO.SeatStatusCounts storedSeatStatusCounts(Map<Seat.SeatStatus, Long> seats) {
+        long available = seats.getOrDefault(Seat.SeatStatus.AVAILABLE, 0L);
+        long locked = seats.getOrDefault(Seat.SeatStatus.LOCKED, 0L);
+        long booked = seats.getOrDefault(Seat.SeatStatus.BOOKED, 0L);
+        return EventAnalyticsDTO.SeatStatusCounts.builder()
+                .total(available + locked + booked)
                 .available(available)
                 .locked(locked)
                 .booked(booked)
                 .build();
     }
 
-    private EventAnalyticsDTO.BookingStats buildBookingStats(
-            List<CategoryBookingDTO> items, SeatCategory category, int page, int size) {
-        // Aggregates across the full set so totals don't change as the
-        // consumer pages through.
-        // Revenue counts only the cell currency's bookings; the others are
-        // listed apart (TIC-180).
-        String cell = cell();
-        BigDecimal pending = sumPrices(items, b -> b.getStatus() == CategoryBookingDTO.BookingStatus.PENDING
-                && currencyOf(b).equals(cell));
-        BigDecimal paid    = sumPrices(items, b -> b.getStatus() == CategoryBookingDTO.BookingStatus.CONFIRMED
-                && currencyOf(b).equals(cell));
-        int pendingCount   = (int) items.stream()
-                .filter(b -> b.getStatus() == CategoryBookingDTO.BookingStatus.PENDING)
-                .count();
-        int paidCount      = (int) items.stream()
-                .filter(b -> b.getStatus() == CategoryBookingDTO.BookingStatus.CONFIRMED)
-                .count();
-        int cancelled = (int) items.stream()
-                .filter(b -> b.getStatus() == CategoryBookingDTO.BookingStatus.CANCELLED)
-                .count();
-        LocalDateTime mostRecent = items.stream()
-                .map(CategoryBookingDTO::getBookedAt)
-                .filter(Objects::nonNull)
-                .max(Comparator.naturalOrder())
-                .orElse(null);
-        BigDecimal potential = potentialRevenue(category);
-
-        List<CategoryBookingDTO> sorted = items.stream()
-                .sorted(Comparator.comparing(CategoryBookingDTO::getBookedAt,
-                        Comparator.nullsLast(Comparator.reverseOrder())))
-                .toList();
-        int totalPages = items.isEmpty() ? 0 : (int) Math.ceil((double) items.size() / size);
-        int from = Math.min(page * size, sorted.size());
-        int to = Math.min(from + size, sorted.size());
-        List<CategoryBookingDTO> pageItems = sorted.subList(from, to);
-
-        return EventAnalyticsDTO.BookingStats.builder()
-                .totalRecords(items.size())
-                .pendingRecords(pendingCount)
-                .paidRecords(paidCount)
-                .cancelledRecords(cancelled)
-                .pendingRevenue(pending)
-                .paidRevenue(paid)
-                .potentialRevenue(potential)
-                .mostRecentBookingAt(mostRecent)
-                .currency(cell)
-                .otherCurrencies(otherCurrencies(items, cell))
-                .pageNumber(page)
-                .pageSize(size)
-                .totalPages(totalPages)
-                .items(pageItems)
-                .build();
+    private Map<UUID, Map<Seat.SeatStatus, Long>> seatsByStatus(List<SeatCategory> categories) {
+        Map<UUID, Map<Seat.SeatStatus, Long>> seats = new HashMap<>();
+        if (!categories.isEmpty()) {
+            for (SeatRepository.StatusCount c : seatRepository.countStatuses(
+                    categories.stream().map(SeatCategory::getId).toList())) {
+                seats.computeIfAbsent(c.getCategoryId(), k -> new EnumMap<>(Seat.SeatStatus.class))
+                        .put(c.getStatus(), c.getSeatCount());
+            }
+        }
+        return seats;
     }
 
-    private static BigDecimal sumPrices(List<CategoryBookingDTO> items,
-                                        java.util.function.Predicate<CategoryBookingDTO> include) {
-        return items.stream()
-                .filter(include)
-                .map(CategoryBookingDTO::getPriceAtBooking)
-                .filter(Objects::nonNull)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    /**
+     * A category's bookings. The counts and revenue are of all of them, so they
+     * don't change as the consumer pages through {@code items}. Revenue counts
+     * only the cell currency's bookings; the others are listed apart (TIC-180).
+     */
+    private EventAnalyticsDTO.BookingStats bookingStats(TicketTypeBookings bookings, SeatCategory category, int page,
+                                                        int size) {
+        String cell = cell();
+        BigDecimal pending = BigDecimal.ZERO;
+        BigDecimal paid = BigDecimal.ZERO;
+        List<EventAnalyticsDTO.CurrencyRevenue> others = new ArrayList<>();
+        for (TicketTypeBookings.Revenue r : bookings.revenue()) {
+            if (cell.equals(r.currency())) {
+                pending = r.pending();
+                paid = r.paid();
+            } else {
+                others.add(EventAnalyticsDTO.CurrencyRevenue.builder().currency(r.currency())
+                        .pendingRecords((int) r.pendingTickets()).pendingRevenue(r.pending())
+                        .paidRecords((int) r.paidTickets()).paidRevenue(r.paid()).build());
+            }
+        }
+        return EventAnalyticsDTO.BookingStats.builder()
+                .totalRecords((int) bookings.tickets())
+                .pendingRecords((int) bookings.pendingTickets())
+                .paidRecords((int) bookings.paidTickets())
+                .cancelledRecords((int) bookings.cancelledTickets())
+                .pendingRevenue(pending)
+                .paidRevenue(paid)
+                .potentialRevenue(potentialRevenue(category))
+                .mostRecentBookingAt(bookings.lastBookedAt())
+                .currency(cell)
+                .otherCurrencies(others)
+                .pageNumber(page)
+                .pageSize(size)
+                .totalPages((int) ((bookings.tickets() + size - 1) / size))
+                .items(bookings.items())
+                .build();
     }
 
     private String cell() {
         return cellCurrency == null || cellCurrency.isBlank()
                 ? "USD" : cellCurrency.strip().toUpperCase(java.util.Locale.ROOT);
-    }
-
-    private String currencyOf(CategoryBookingDTO b) {
-        return b.getCurrency() == null || b.getCurrency().isBlank()
-                ? cell() : b.getCurrency().strip().toUpperCase(java.util.Locale.ROOT);
-    }
-
-    /** Pending and paid revenue of the bookings paid in each currency other than the cell's, by code. */
-    private List<EventAnalyticsDTO.CurrencyRevenue> otherCurrencies(List<CategoryBookingDTO> items, String cell) {
-        Map<String, EventAnalyticsDTO.CurrencyRevenue> byCurrency = new java.util.TreeMap<>();
-        for (CategoryBookingDTO b : items) {
-            String cur = currencyOf(b);
-            boolean pending = b.getStatus() == CategoryBookingDTO.BookingStatus.PENDING;
-            boolean paid = b.getStatus() == CategoryBookingDTO.BookingStatus.CONFIRMED;
-            if (cur.equals(cell) || !(pending || paid)) {
-                continue;
-            }
-            EventAnalyticsDTO.CurrencyRevenue r = byCurrency.computeIfAbsent(cur, k ->
-                    EventAnalyticsDTO.CurrencyRevenue.builder().currency(k)
-                            .pendingRevenue(BigDecimal.ZERO).paidRevenue(BigDecimal.ZERO).build());
-            BigDecimal price = b.getPriceAtBooking() == null ? BigDecimal.ZERO : b.getPriceAtBooking();
-            if (pending) {
-                r.setPendingRecords(r.getPendingRecords() + 1);
-                r.setPendingRevenue(r.getPendingRevenue().add(price));
-            } else {
-                r.setPaidRecords(r.getPaidRecords() + 1);
-                r.setPaidRevenue(r.getPaidRevenue().add(price));
-            }
-        }
-        return new ArrayList<>(byCurrency.values());
     }
 
     /** The categories' other-currency revenue added up per currency (never into the cell's). */

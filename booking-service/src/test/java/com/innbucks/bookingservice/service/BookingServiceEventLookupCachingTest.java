@@ -43,7 +43,6 @@ class BookingServiceEventLookupCachingTest {
     private static final UUID OWNER = UUID.randomUUID();
 
     private final BookingRepository bookingRepo = mock(BookingRepository.class);
-    private final BookingItemRepository itemRepo = mock(BookingItemRepository.class);
     private final EventServiceClient eventClient = mock(EventServiceClient.class);
     private BookingService service;
 
@@ -52,7 +51,7 @@ class BookingServiceEventLookupCachingTest {
     void setUp() {
         ObjectProvider<EventServiceClient> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(eventClient);
-        service = new BookingService(bookingRepo, itemRepo,
+        service = new BookingService(bookingRepo, mock(BookingItemRepository.class),
                 mock(CategoryInventoryRepository.class), mock(SeatServiceClient.class),
                 mock(ApplicationEventPublisher.class), new QrCodeGenerator(),
                 provider, mock(PlatformTransactionManager.class));
@@ -72,7 +71,6 @@ class BookingServiceEventLookupCachingTest {
         booking.setItems(List.of(BookingItem.builder().seatId(UUID.randomUUID()).categoryName("VIP")
                 .priceAtBooking(new BigDecimal("100.00")).ticketNumber("T-1").build()));
         when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE)).thenReturn(List.of(booking));
-        when(itemRepo.findByEventIdWithBooking(EVENT)).thenReturn(List.of());
     }
 
     @Test
@@ -88,13 +86,13 @@ class BookingServiceEventLookupCachingTest {
     void theOwnershipCheck_alwaysAsksEventService_evenWithTheLookupCached() {
         service.getPublicTicketsByPhoneNumber(PHONE, null); // lookup now cached
 
-        service.getBookingsByEvent(EVENT, OWNER, false);
-        service.getBookingsByEvent(EVENT, OWNER, false);
+        service.requireEventOwnership(EVENT, OWNER);
+        service.requireEventOwnership(EVENT, OWNER);
         verify(eventClient, times(3)).getEventInternal(eq(EVENT), any());
 
         // ...and it still fails CLOSED when event-service cannot answer.
         when(eventClient.getEventInternal(eq(EVENT), any())).thenThrow(new RuntimeException("down"));
-        assertThatThrownBy(() -> service.getBookingsByEvent(EVENT, OWNER, false))
+        assertThatThrownBy(() -> service.requireEventOwnership(EVENT, OWNER))
                 .isInstanceOf(AccessDeniedException.class);
     }
 

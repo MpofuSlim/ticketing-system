@@ -49,6 +49,7 @@ import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -238,13 +239,14 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
                         .andExpect(jsonPath("$.data.sections[*].section", contains("STAND", "BOX", "LAWN")))
                         .andExpect(jsonPath("$.data.sections[*].seatCount", contains(5, 3, 2))));
 
-        // booking-service unreachable -> the per-category seat-status fallback
-        // reads the seats table.
-        when(bookingServiceClient.fetchBookingsByEvent(any(), any())).thenReturn(Optional.empty());
+        // booking-service unreachable -> the seat-status fallback counts the
+        // seats table: categories, tiers and one count for all of them.
+        when(bookingServiceClient.fetchTicketTypes(any(), anyInt(), anyInt(), any())).thenReturn(Optional.empty());
         measure("GET /seat-categories/analytics (seat fallback)", get("/seat-categories/analytics")
                         .param("eventId", eventId.toString()).header("Authorization", bearer("SUPER_ADMIN")),
                 r -> r.andExpect(jsonPath("$.data.categories", hasSize(2)))
                         .andExpect(jsonPath("$.data.categories[0].seatStatusCounts.available").value(10)));
+        assertThat(measured.get("GET /seat-categories/analytics (seat fallback)")).isEqualTo(3);
     }
 
     // ---- helpers -------------------------------------------------------------

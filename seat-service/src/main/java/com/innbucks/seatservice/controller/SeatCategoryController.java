@@ -1065,6 +1065,7 @@ public class SeatCategoryController {
                     "the bookings sections reflect no-data, not zero-bookings. " +
                     "Pagination applies per-category: each category's `bookings.items` is sliced to " +
                     "the requested page; the aggregate counts/revenue stay computed across the full set. " +
+                    "An infant on a lap is a booking record and takes no seat, so it is not in `seatStatusCounts`. " +
                     "`potentialRevenue` is every seat at the full price; `projectedRevenue` is what the " +
                     "category would take if every remaining ticket sold now: the tickets held or sold at the " +
                     "price they were booked at, plus the unsold ones at the price each would cost now (the " +
@@ -1152,7 +1153,7 @@ public class SeatCategoryController {
                                                   "categoryName": "VIP",
                                                   "rowLabel": "A",
                                                   "seatNumber": 12,
-                                                  "ticketNumber": "20260502-3FQ7M-X9K2D",
+                                                  "ticketNumber": "20260502-*****-**K2D",
                                                   "priceAtBooking": 100.00,
                                                   "bookedAt": "2026-05-02T15:45:00",
                                                   "updatedAt": "2026-05-02T15:45:00",
@@ -1170,7 +1171,7 @@ public class SeatCategoryController {
                                                   "categoryName": "VIP",
                                                   "rowLabel": "A",
                                                   "seatNumber": 13,
-                                                  "ticketNumber": "20260502-8TN4W-2HC6R",
+                                                  "ticketNumber": "20260502-*****-**C6R",
                                                   "priceAtBooking": 100.00,
                                                   "bookedAt": "2026-05-02T15:43:30",
                                                   "updatedAt": "2026-05-02T15:43:30",

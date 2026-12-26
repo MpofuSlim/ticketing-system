@@ -2,7 +2,6 @@ package com.innbucks.seatservice.service;
 
 import com.innbucks.seatservice.client.BookingServiceClient;
 import com.innbucks.seatservice.client.EventServiceClient;
-import com.innbucks.seatservice.dto.CategoryBookingDTO;
 import com.innbucks.seatservice.dto.CreateCategoryRequestDTO;
 import com.innbucks.seatservice.dto.CreateCategoryResponseDTO;
 import com.innbucks.seatservice.dto.EventAnalyticsDTO;
@@ -32,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -67,12 +67,10 @@ class RemoteCallsOutsideTransactionTest {
     void analytics_asksEventServiceAndBookingServiceFirst_thenReadsInOneReadOnlyTransaction() {
         SeatCategory vip = category(UUID.randomUUID());
         ownedEvent();
-        when(bookingClient.fetchBookingsByEvent(eq(eventId), any())).thenAnswer(inv -> {
+        when(bookingClient.fetchTicketTypes(eq(eventId), eq(0), eq(20), eq("Bearer x"))).thenAnswer(inv -> {
             record("booking-service");
-            return Optional.of(List.of(CategoryBookingDTO.builder()
-                    .bookingId(UUID.randomUUID()).categoryId(vip.getId()).seatId(UUID.randomUUID())
-                    .status(CategoryBookingDTO.BookingStatus.CONFIRMED)
-                    .priceAtBooking(new BigDecimal("50.00")).build()));
+            return Optional.of(List.of(new BookingServiceClient.TicketTypeBookings(vip.getId(), 1, 0, 1, 0, 0, 1,
+                    null, List.of(), List.of())));
         });
         when(categoryRepo.findByEventIdAndDeletedFalse(eventId)).thenAnswer(inv -> {
             record("categories");
@@ -91,7 +89,7 @@ class RemoteCallsOutsideTransactionTest {
     @Test
     void analytics_bookingServiceDown_readsTheSeatFallbackInsideTheSameReadTransaction() {
         SeatCategory vip = category(UUID.randomUUID());
-        when(bookingClient.fetchBookingsByEvent(eq(eventId), any())).thenAnswer(inv -> {
+        when(bookingClient.fetchTicketTypes(eq(eventId), anyInt(), anyInt(), any())).thenAnswer(inv -> {
             record("booking-service");
             return Optional.empty();
         });
@@ -99,9 +97,13 @@ class RemoteCallsOutsideTransactionTest {
             record("categories");
             return List.of(vip);
         });
-        when(seatRepo.findByCategoryId(vip.getId())).thenAnswer(inv -> {
+        when(seatRepo.countStatuses(List.of(vip.getId()))).thenAnswer(inv -> {
             record("seats");
-            return List.of(Seat.builder().status(Seat.SeatStatus.AVAILABLE).build());
+            SeatRepository.StatusCount available = mock(SeatRepository.StatusCount.class);
+            when(available.getCategoryId()).thenReturn(vip.getId());
+            when(available.getStatus()).thenReturn(Seat.SeatStatus.AVAILABLE);
+            when(available.getSeatCount()).thenReturn(1L);
+            return List.of(available);
         });
 
         EventAnalyticsDTO result = analytics().getEventAnalytics(eventId, null, "admin@example.com",
@@ -121,7 +123,7 @@ class RemoteCallsOutsideTransactionTest {
         assertThatThrownBy(() -> analytics().getEventAnalytics(eventId, organizer, "o@example.com",
                 false, 0, 20, "Bearer x")).isInstanceOf(AccessDeniedException.class);
 
-        verify(bookingClient, never()).fetchBookingsByEvent(any(), any());
+        verify(bookingClient, never()).fetchTicketTypes(any(), anyInt(), anyInt(), any());
         verify(categoryRepo, never()).findByEventIdAndDeletedFalse(any());
         assertThat(txManager.outcomes()).isEmpty();
     }
