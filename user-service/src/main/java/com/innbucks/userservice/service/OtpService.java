@@ -483,13 +483,12 @@ public class OtpService {
      * not a customer registration to materialise (or a phoneVerified flip).
      *
      * <p><b>Commits on its own</b> (FC-88), like the business-registration and
-     * gate codes. {@code PasswordResetService.resetPassword} calls this inside
-     * its own transaction and throws on a wrong code, which rolled the
-     * failed-attempt count (and the third-miss delete) back with it: a reset
-     * code could be guessed for its whole life, limited only by the gateway's
-     * per-address rate. A wrong guess now stays counted whatever the caller
-     * does next. A right one is consumed for good too, so a reset that then
-     * fails needs a new code — the safe side.
+     * gate codes, so a wrong guess stays counted whatever the caller does next: in
+     * a transaction that then throws, the failed-attempt count (and the third-miss
+     * delete) would roll back with it. A right one is consumed for good too, so a
+     * reset that then fails needs a new code — the safe side.
+     * {@code PasswordResetService.resetPassword} holds no transaction of its own
+     * while it calls this, so it takes one pooled connection, never a second.
      */
     public boolean verifyPasswordResetOtp(String phoneNumber, String code) {
         if (code == null || code.isBlank()) return false;

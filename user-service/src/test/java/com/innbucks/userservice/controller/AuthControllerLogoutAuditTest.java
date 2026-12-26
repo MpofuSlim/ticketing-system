@@ -35,12 +35,14 @@ import static org.mockito.Mockito.when;
 
 /**
  * {@code POST /auth/logout}: the FIRST sign-out of a token writes its
- * {@code AUTH_LOGOUT} row; the same token signed out again (a loop, a bot)
- * answers the same 200 and is only counted, so it cannot fill the audit chain
- * (2026-12-17).
+ * {@code AUTH_LOGOUT} row and ends its session; the same token signed out again
+ * (a loop, a bot) answers the same 200 and is only counted, so it can neither
+ * fill the audit chain (2026-12-17) nor end a session started since. Which
+ * sessions a first sign-out ends is {@code LogoutEndsItsOwnSessionPostgresIT}.
  */
 class AuthControllerLogoutAuditTest {
 
+    private final AuthService auth = mock(AuthService.class);
     private final TokenRevocationService revocation = mock(TokenRevocationService.class);
     private final AuditService audit = mock(AuditService.class);
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
@@ -49,7 +51,7 @@ class AuthControllerLogoutAuditTest {
     @BeforeEach
     void setUp() {
         controller = new AuthController(
-                mock(AuthService.class), mock(CustomerService.class), revocation,
+                auth, mock(CustomerService.class), revocation,
                 mock(OtpService.class), mock(CellAffinityChecker.class), mock(JwtUtil.class),
                 mock(LoyaltySessionTokenIssuer.class), mock(LoginRateLimiter.class), audit,
                 mock(PasswordResetService.class), mock(MfaService.class), mock(MfaTokenService.class),
@@ -67,20 +69,22 @@ class AuthControllerLogoutAuditTest {
     }
 
     @Test
-    void theFirstSignOut_isAudited() {
+    void theFirstSignOut_endsTheSession_andIsAudited() {
         when(revocation.revoke("a.b.c")).thenReturn(true);
 
         assertThat(controller.logout(withBearer()).getStatusCode()).isEqualTo(HttpStatus.OK);
+        verify(auth).revokeSessionOnLogout("a.b.c");
         verify(audit, times(1)).recordSuccess(eq(AuditEventType.AUTH_LOGOUT), any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    void aRepeatedSignOutOfOneToken_answersTheSame_butWritesNoRow() {
+    void aRepeatedSignOutOfOneToken_answersTheSame_butEndsNothing_andWritesNoRow() {
         when(revocation.revoke("a.b.c")).thenReturn(false);
 
         for (int i = 0; i < 50; i++) {
             assertThat(controller.logout(withBearer()).getStatusCode()).isEqualTo(HttpStatus.OK);
         }
+        verify(auth, never()).revokeSessionOnLogout(any());
         verify(audit, never()).recordSuccess(any(), any(), any(), any(), any(), any(), any());
         assertThat(meters.get(UnauditedRefusals.METRIC).tag("endpoint", "logout").counter().count())
                 .isEqualTo(50);

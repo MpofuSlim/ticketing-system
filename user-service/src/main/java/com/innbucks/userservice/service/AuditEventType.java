@@ -69,6 +69,14 @@ public enum AuditEventType {
     AUTH_LOGOUT,
     /** /auth/change-password completed. */
     AUTH_PASSWORD_CHANGED,
+    /**
+     * /auth/change-password refused: the current password was wrong. Whoever sent it
+     * holds the account's session but not its password, which is what a stolen
+     * session looks like. {@code metadata} carries {@code attempts} and
+     * {@code locked}; at most the lockout threshold of rows per lock, because a
+     * locked change is refused without a row.
+     */
+    AUTH_PASSWORD_CHANGE_FAILURE,
     /** Rate-limit threshold exceeded on /auth/login or /auth/refresh. */
     AUTH_RATE_LIMITED,
     /**

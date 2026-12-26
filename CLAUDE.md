@@ -1521,9 +1521,10 @@ Other load-bearing details:
   could do what, when" is no longer answerable from the code once roles are data.
   **They are REQUIRED audits** (`AuditService.recordRequired`, V43's PR): if the
   row cannot be written the change is refused with `503 audit_unavailable` and
-  rolls back. The call is the transaction's LAST statement, after a flush, so the
-  window in which a committed audit row can describe a rolled-back change is just
-  the outer commit. Every other audit stays best-effort (a login is never broken
+  rolls back. The row is written in the change's OWN transaction (2026-12-25), so
+  the two commit together or not at all. The call stays the transaction's LAST
+  statement: it locks the chain head until the commit (section "Payments under
+  flood", TIC-184). Every other audit stays best-effort (a login is never broken
   by the audit path); every failure of either kind moves
   `security.audit.write_failed{mode}` (alert `AuditWriteFailed`).
 
@@ -2573,10 +2574,16 @@ count.
   so an attacker's other addresses stay counted.
 - **The 2FA step counts per ACCOUNT, in the same store under the key `mfa`**
   (a client address always starts `ip:` or `peer:`): whoever reaches it holds
-  the password already, so its lock denies nobody else.
+  the password already, so its lock denies nobody else. **So does changing the
+  password, under `change-password`** (next section).
 - **Every reset clears every address**: password reset, the support console's
   unlock, staff invite accepted, staff adoption/reactivation, sales-agent
   invite accepted (`clearLoginLockouts`). A new reset site does the same.
+- **What support sees and what Unlock lifts are two questions** (2026-12-25).
+  `summary()` is the password step's locks alone (`mfa` and `change-password`
+  left out: neither stops the password step). Unlock asks `hasLiveStrikes()`,
+  which counts every key. It used to look at the pre-V59 columns only, so it
+  answered "wasn't locked" and lifted nothing.
 - **The login limiter's per-account bucket is per (account, address) too**
   (`LoginRateLimiter.identifierRef(identifier, ip)`, still 64 hex): five junk
   attempts a minute from a stranger no longer answer the owner 429.
@@ -2602,6 +2609,76 @@ count.
   `OtpSendOutsideTransactionTest` and `LoginLockoutPerAddressPostgresIT` (the
   per-address lock, 16 strikes at once each counted with one lock, three
   concurrent wrong codes voiding the code).
+
+## Changing a password, and what a sign-out ends (user-service, api-gateway, 2026-12-25)
+
+**`POST /auth/change-password` counts wrong current passwords and stops after
+seven; a sign-out ends the account's sessions only while the token's OWN session
+is still going; no password hash runs while a database connection is held.** From
+the security and performance review of 2026-12-25, no ticket (owner: batch 1 of
+it runs without tickets).
+
+- **Wrong current passwords are counted per ACCOUNT** (`login_lockouts`, key
+  `change-password`), with sign-in's own numbers
+  (`innbucks.account-lockout.max-attempts` 7, `.duration-minutes` 30): the
+  seventh answers `423` with `data.lockedUntil`, `data.retryAfterSeconds` and
+  `Retry-After`, and so does every try after it, the right password included.
+  - Per account, not per address: whoever is here already holds a session.
+    Sign-in never reads this key, so the lock keeps nobody out. Forgot-password,
+    support's Unlock and a successful change lift it.
+  - **Each try is counted BEFORE the password is compared**, in one committed
+    statement, so tries sent at once are never compared more often than tries
+    sent one after another. Don't move the count after the comparison.
+  - Each wrong one is an `AUTH_PASSWORD_CHANGE_FAILURE` audit row; the lock sends
+    ONE security alert (`PASSWORD_CHANGE_LOCKED`, email and SMS). Counted on
+    `security.auth.password_change{outcome=changed|wrong_password|locked}`,
+    registered at 0.
+  - "New password equals the current one" is answered before a try is counted: it
+    compares the two values just typed, so it says nothing about the stored one.
+- **Tries are limited per minute too**: user-service's sign-in caps (5 per
+  account and address, 20 per address, `LoginRateLimiter.checkChangePassword`,
+  buckets of its own; `429` with `data.retryAfterSeconds`), and the gateway's
+  `auth-change-password-route` (POST, exact path, IP-keyed, fail-safe,
+  `AUTH_CHANGE_PASSWORD_RATE_LIMIT_*` 1/s burst 10).
+- **The current password is bounded to 128 characters**, like sign-in's.
+- **`changePassword` and `PasswordResetService.resetPassword` are not
+  `@Transactional`, on purpose.** The reads decide and close, the code check and
+  the hash run with nothing open, then ONE transaction locks the account row
+  (`lockById`) and checks again what was read before: still active, the same
+  token version and the same stored password for a change; the same gates and
+  the account still holding that phone or email for a reset. Don't put a
+  transaction back around the hash: it is tens of milliseconds and 16 MB, with a
+  pooled connection held for all of it.
+- **A reset, and accepting a sales-agent invite, forget remembered devices**, as
+  a password change always did: the next sign-in asks for the second factor.
+- **A sign-out** (`AuthService.revokeSessionOnLogout(token)`) always answers
+  `200`, and ends every session of the account only when the token still speaks
+  for one (`speaksForALiveSession`):
+  - a refresh token: while ANY token of its chain is live. **One already renewed
+    still counts**: its owner may be signing out of a session somebody else
+    renewed, and refusing it would leave that session going;
+  - an access token: while it carries the current version, or while a chain that
+    already existed when it was issued is live (a role change ends access tokens
+    and leaves the refresh tokens).
+
+  A token whose session has ended is denylisted and ends nothing else, and the
+  same token sent twice does nothing the second time. Gateway:
+  `auth-logout-route` (POST, exact path, IP-keyed, fail-safe,
+  `AUTH_LOGOUT_RATE_LIMIT_*` 5/s burst 50: roomy, because one carrier address can
+  stand for many customers).
+- **The refresh limiter's per-account bucket is per (account, address)**, like
+  sign-in's (TIC-186).
+- **What clients see:** change-password can answer `423` and `429`; nothing else
+  changes shape. A client that signs out with its live token sees no difference.
+- **Residual, stated:** two sign-ins within one second cannot be told apart by an
+  access token's time, so the first's token still signs the second out.
+- **Deploy:** user-service, then api-gateway. No migration, no cell key.
+  **Rollback** is a clean `set image` of either.
+- Pinned by `AuthServiceTest` (`changePassword_*`), `PasswordResetServiceTest`,
+  `LoginRateLimiterTest`, `AuthControllerLogoutAuditTest`,
+  `ConsoleSupportActionsTest`, `ChangePasswordLimitsPostgresIT` (the lock, a
+  burst, 429 then 423 over HTTP), `LogoutEndsItsOwnSessionPostgresIT` (each token
+  above) and `GatewayRouteTableTest`.
 
 ## SMS codes: atomic counters, one lock per key, a stored lockout and a daily cap (user-service V61, V62, 2026-12-16)
 
@@ -2707,10 +2784,11 @@ customer OTP, password reset by phone or email, `business-registration:`,
   bites); requests for one key queue for milliseconds; the first purge deletes up
   to 50,000 old rows and the rest on the nights after.
 - **Known, not changed here:** a verify called REQUIRES_NEW from an outer
-  transaction (reset, business registration, sales-agent accept) holds two
-  pooled connections while it waits for the key's lock, as it already did while
-  waiting for the code's row lock. V62's index makes an update that moves
-  `window_starts_at` (a new window, a right code) a non-HOT update.
+  transaction (business registration, sales-agent accept; no longer the reset,
+  since 2026-12-25) holds two pooled connections while it waits for the key's
+  lock, as it already did while waiting for the code's row lock. V62's index
+  makes an update that moves `window_starts_at` (a new window, a right code) a
+  non-HOT update.
 - **Deploy:** user-service alone. V61 adds two columns (`NOT NULL DEFAULT 0`
   and a nullable `TIMESTAMP`): metadata-only, under `lock_timeout` 5 s. V62 is a
   plain `CREATE INDEX` on `otp_retry_attempts (window_starts_at)`: code requests
@@ -5766,9 +5844,22 @@ what a client sends or reads.
     `security.audit.write_failed{mode=best_effort}`), never blocking the
     request. On shutdown the queue is drained for up to 15 s, and rows left are
     logged as lost.
-  - **`recordRequired` (user-service) is unchanged**: it stays the last
-    statement inside the transaction it audits, because a REQUIRED audit must
-    roll the change back when it cannot be written.
+  - **`recordRequired` (user-service) writes its row in the CALLER's
+    transaction, on the connection the caller already holds** (2026-12-25; it
+    used to open a second one). The row and the change commit together, and a row
+    that cannot be written still refuses the change (`503 audit_unavailable`).
+    - It flushes the caller's own changes first, so a constraint they break is
+      the caller's error, never `audit_unavailable`.
+    - **Keep it the LAST statement, and lock no other row after it.** It locks
+      the chain head until the caller commits, every other audit row waits for
+      that lock, and every transaction takes the head last: that order is what
+      keeps two of them from waiting for each other.
+    - A best-effort `record()` later in the same transaction is always written
+      after it, whatever `audit.defer-in-transaction` says: a transaction of its
+      own would wait for the head the caller holds, for ever.
+    - Pinned by `AuditRecordRequiredTest`, `AuditDeferredWriteTest` and
+      `RequiredAuditOnOneConnectionPostgresIT` (works with one connection in the
+      pool; eight changes at once over four).
   - `audit.defer-in-transaction` (default true) switches it off. The `test` and
     `it` profiles set it false, so ITs that read audit rows right after a call
     keep reading them synchronously.
@@ -8794,6 +8885,15 @@ called-out reason, not a silent revert.**
   `mirror.gcr.io/moby/buildkit:buildx-stable-1` and mirrors `docker.io`
   (the `eclipse-temurin` base images) through `buildkitd-config-inline`. A new
   base image must be on the mirror too.
+- **user-service's database tests share ONE Postgres of 100 connections**, and
+  every distinct set of `@MockitoBean`s or test properties is a Spring context
+  cached until the run ends, with a connection pool of its own. On 2026-12-25
+  they ran out (`FATAL: sorry, too many clients already`, a context that fails to
+  load, in a different class each run because the order varies).
+  `application-it.yaml` now keeps one idle connection per context, which took the
+  peak from 93 to 57. Reuse an existing mock set where you can, and a test that
+  needs a small pool shrinks it, never fills it
+  (`RequiredAuditOnOneConnectionPostgresIT`).
 - **Only a job that runs `verify` saves setup-java's Maven cache.** Its key is
   the poms' hash alone, shared by CI, Release and Qodana, and a saved key is
   never overwritten. Qodana runs `test-compile` (no surefire/failsafe) and

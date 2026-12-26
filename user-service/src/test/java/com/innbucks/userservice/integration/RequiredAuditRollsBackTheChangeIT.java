@@ -40,8 +40,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>Proved against real Postgres transactions and a real Redis, with the audit
  * write failing IN THE DATABASE: a trigger on {@code audit_events} refuses the
  * one row under test, so the whole production path runs — the outer change, the
- * flush, the bulk bump, the REQUIRES_NEW audit write that Postgres rejects,
- * {@code AuditUnavailableException}, the outer rollback, and the after-commit
+ * flush, the bulk bump, the audit write that Postgres rejects,
+ * {@code AuditUnavailableException}, the rollback, and the after-commit
  * publish that therefore never happens. A mocked {@code AuditService} would
  * have skipped exactly the transaction boundaries this is about.
  *

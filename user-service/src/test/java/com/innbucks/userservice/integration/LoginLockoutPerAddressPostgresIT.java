@@ -130,6 +130,8 @@ class LoginLockoutPerAddressPostgresIT extends SessionRevocationItSupport {
             Instant at = past;
             tx().executeWithoutResult(s -> lockouts.strike(user.getId(), address, at, 7, Duration.ofMinutes(30)));
         }
+        assertThat(lockouts.hasLiveStrikes(user.getId(), past.plusSeconds(60))).isTrue();
+        assertThat(lockouts.hasLiveStrikes(user.getId(), Instant.now())).isFalse();
         LoginLockoutStore.Strike next = tx().execute(s ->
                 lockouts.strike(user.getId(), address, Instant.now(), 7, Duration.ofMinutes(30)));
         assertThat(next.attempts()).isEqualTo(1);

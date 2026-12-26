@@ -67,6 +67,7 @@ class PhoneResetNoOpForStaffTest {
                 .roles(new LinkedHashSet<>(List.of(roles))).active(true).approved(true).build();
         when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.of(u));
         when(users.findByEmail(EMAIL)).thenReturn(Optional.of(u));
+        when(users.lockById(9L)).thenReturn(Optional.of(u));
         return u;
     }
 

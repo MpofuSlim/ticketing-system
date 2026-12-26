@@ -12,6 +12,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.crypto.Mac;
@@ -29,8 +31,9 @@ import java.util.Map;
  * password changes, etc.).
  *
  * <h2>Transactional isolation</h2>
- * Every {@code record(...)} call runs in a REQUIRES_NEW transaction
- * managed by {@link TransactionTemplate}. Two properties follow:
+ * Every best-effort {@code record(...)} call runs in a REQUIRES_NEW transaction
+ * managed by {@link TransactionTemplate}, after the caller's transaction when
+ * there is one ({@link DeferredAuditWrites}). Two properties follow:
  * <ul>
  *   <li><b>Survives caller rollback</b> — a /auth/login that throws
  *       and rolls back STILL persists the audit row, so an attacker
@@ -46,6 +49,10 @@ import java.util.Map;
  * a hard outage. Operators reading the application logs will see
  * the {@code AUDIT_WRITE_FAILED} signal and can reconcile from
  * other sources (gateway access log, OTel spans).
+ *
+ * <p>{@link #recordRequired} is the other way round: its row is part of the
+ * CALLER's transaction, on the caller's own connection, so the change and its
+ * row commit together or not at all.
  *
  * <h2>Sensitive data</h2>
  * Callers MUST NOT pass passwords, raw tokens, OTP codes, or PIN
@@ -84,6 +91,8 @@ public class AuditService {
     private final AuditChainHeadRepository chainHeadRepository;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
+    /** Joins the caller's transaction ({@link #recordRequired}); opens one only when there is none. */
+    private final TransactionTemplate callersTransaction;
     /** At most this many rows wait for the writer thread (TIC-184); more are dropped and logged. */
     static final int DEFERRED_QUEUE_CAPACITY = 5000;
     private final DeferredAuditWrites deferredWrites = new DeferredAuditWrites(DEFERRED_QUEUE_CAPACITY);
@@ -109,6 +118,9 @@ public class AuditService {
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.transactionTemplate.setPropagationBehavior(
                 TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.callersTransaction = new TransactionTemplate(transactionManager);
+        this.callersTransaction.setPropagationBehavior(
+                TransactionDefinition.PROPAGATION_REQUIRED);
         this.hmacKey = new SecretKeySpec(hmacSecret.getBytes(StandardCharsets.UTF_8), HMAC_ALGORITHM);
     }
 
@@ -132,9 +144,12 @@ public class AuditService {
                        AuditContext context) {
         AuditEvent event = seal(type, outcome, actorId, actorType, targetId, targetType,
                 failureReason, metadata, context);
-        if (deferInTransaction && DeferredAuditWrites.inTransaction()) {
+        if (DeferredAuditWrites.inTransaction() && (deferInTransaction || holdsChainHead())) {
             // TIC-184: never ask for a second connection while the caller holds
-            // one. The row is written once the caller's transaction ends.
+            // one. The row is written once the caller's transaction ends. After a
+            // required row this holds whatever the setting says: the caller's own
+            // transaction has the chain head locked, so a write made now, in a
+            // transaction of its own, would wait for the caller for ever.
             deferredWrites.afterTransaction(() -> writeNow(event, type, outcome, actorId),
                     () -> dropped(type, outcome, actorId));
             return;
@@ -186,16 +201,26 @@ public class AuditService {
      * {@code ROLE_CREATED}, {@code ROLE_PERMISSIONS_CHANGED},
      * {@code ROLE_DELETED}): once roles are data, the audit chain is the only
      * record of who could do what and when, so a grant nobody can reconstruct is
-     * worse than a grant refused. Same REQUIRES_NEW write as {@link #record}, but
-     * a failure throws {@link com.innbucks.userservice.exception.AuditUnavailableException}
+     * worse than a grant refused. A failure throws
+     * {@link com.innbucks.userservice.exception.AuditUnavailableException}
      * ({@code 503 audit_unavailable}) instead of being swallowed, and the
      * caller's transaction rolls back with it.
      *
-     * <p><b>Call it as the transaction's LAST statement</b> (after flushing the
-     * change). The row commits in its own transaction, so anything that could
-     * still fail after it — and roll the change back — would leave a row
-     * describing a change that never happened; putting it last shrinks that
-     * window to the outer commit itself.
+     * <p><b>The row is written in the CALLER's transaction, on the connection the
+     * caller already holds.</b> So it commits with the change it describes: there
+     * is never a row for a change that rolled back, nor a change without its row.
+     * It used to commit in a transaction of its own, which needed a second pooled
+     * connection while the caller held its first. With no transaction open it
+     * opens one.
+     *
+     * <p><b>Call it as the transaction's LAST statement.</b> It locks the chain
+     * head until the caller commits, and every other audit row waits for that
+     * lock, so nothing slow belongs after it, and no other row may be locked after
+     * it: every transaction takes the chain head last, which is what keeps two of
+     * them from waiting for each other. For the same reason the caller's own
+     * pending changes are flushed here BEFORE the head is locked; a constraint
+     * one of them breaks is the caller's error and reaches it as such, never as
+     * {@code audit_unavailable}.
      */
     public void recordRequired(AuditEventType type,
                                String actorId,
@@ -206,14 +231,36 @@ public class AuditService {
                                AuditContext context) {
         AuditEvent event = seal(type, OUTCOME_SUCCESS, actorId, actorType, targetId, targetType,
                 null, metadata, context);
+        if (DeferredAuditWrites.inTransaction()) {
+            repository.flush();
+            TransactionSynchronizationManager.registerSynchronization(new HoldsChainHead());
+        }
         try {
-            transactionTemplate.execute(status -> appendChained(event));
+            callersTransaction.executeWithoutResult(status -> {
+                appendChained(event);
+                // Now, not at the caller's commit: a row that cannot be written must
+                // refuse the change here, as audit_unavailable.
+                repository.flush();
+            });
         } catch (RuntimeException ex) {
             log.error("AUDIT_WRITE_FAILED (required — the change is refused) type={} actorId={} reason={}",
                     type.name(), actorId, ex.getMessage(), ex);
             writeFailed(true);
             throw new com.innbucks.userservice.exception.AuditUnavailableException(ex);
         }
+    }
+
+    /**
+     * Registered on a transaction that wrote a required row, which therefore holds
+     * the chain head until it ends. Spring sets a transaction's synchronizations
+     * aside while another one runs inside it, so this never marks an inner one.
+     */
+    private static final class HoldsChainHead implements TransactionSynchronization {
+    }
+
+    private static boolean holdsChainHead() {
+        return TransactionSynchronizationManager.getSynchronizations().stream()
+                .anyMatch(HoldsChainHead.class::isInstance);
     }
 
     private void writeFailed(boolean required) {
@@ -260,7 +307,8 @@ public class AuditService {
 
     /**
      * Persist one already-sealed row as the next link in the hash-chain (OWASP
-     * A09). Runs inside the caller's REQUIRES_NEW audit transaction.
+     * A09). Runs inside a transaction: the audit's own for a best-effort row, the
+     * caller's for a required one.
      *
      * <p>Takes a {@code SELECT ... FOR UPDATE} on the single {@code audit_chain_head}
      * row FIRST, so concurrent audit writers serialise here and each appends to a

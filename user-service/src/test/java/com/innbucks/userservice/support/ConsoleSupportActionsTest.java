@@ -13,6 +13,7 @@ import com.innbucks.userservice.security.PermissionCatalog;
 import com.innbucks.userservice.service.AuditContext;
 import com.innbucks.userservice.service.AuditEventType;
 import com.innbucks.userservice.service.AuditService;
+import com.innbucks.userservice.service.LoginLockoutStore;
 import com.innbucks.userservice.service.MfaService;
 import com.innbucks.userservice.service.PasswordResetService;
 import com.innbucks.userservice.support.dto.SupportDTOs.ActionResult;
@@ -634,6 +635,31 @@ class ConsoleSupportActionsTest {
         ArgumentCaptor<SupportAccessLog> row = ArgumentCaptor.forClass(SupportAccessLog.class);
         verify(accessLog).bestEffort(row.capture());
         assertThat(row.getValue().getAgentSubject()).hasSize(254);
+    }
+
+    @Test
+    @DisplayName("unlock lifts a lock that is only in the lockout store: every one taken since V59")
+    void unlockLiftsALockHeldOnlyInTheStore() {
+        // The account's own columns are clean, as they are for every lock since V59.
+        target.setFailedLoginAttempts(0);
+        target.setLockedUntil(null);
+        com.innbucks.userservice.service.InMemoryLoginLockoutStore store =
+                new com.innbucks.userservice.service.InMemoryLoginLockoutStore();
+        subject.setLoginLockoutStore(store);
+        Instant now = Instant.parse("2026-09-30T10:00:00Z");
+        for (String key : List.of("ip:203.0.113.7", LoginLockoutStore.MFA_STEP, LoginLockoutStore.CHANGE_PASSWORD_STEP)) {
+            store.put(TARGET, key, new LoginLockoutStore.State(7, now.plusSeconds(600)));
+
+            ActionResult r = run(ConsoleSupportActions.Op.UNLOCK, agentWithManage(), UUID.randomUUID().toString());
+
+            assertThat(r.whatHappensNext()).as(key).isEqualTo(ConsoleSupportActions.UNLOCKED_NEXT);
+            assertThat(store.hasLiveStrikes(TARGET, now)).as(key).isFalse();
+        }
+
+        // A lock that has run out is nothing to lift.
+        store.put(TARGET, "ip:203.0.113.7", new LoginLockoutStore.State(7, now.minusSeconds(1)));
+        assertThat(run(ConsoleSupportActions.Op.UNLOCK, agentWithManage(), KEY).whatHappensNext())
+                .isEqualTo(ConsoleSupportActions.NOT_LOCKED_NEXT);
     }
 
     @Test

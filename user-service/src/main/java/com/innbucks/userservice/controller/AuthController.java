@@ -1137,6 +1137,14 @@ public class AuthController {
                     onboarding (delivered over email/SMS), and by any logged-in user who wants to rotate
                     their password.
 
+                    **Wrong current passwords are counted for the account.** After 7 of them the change is
+                    refused with 423 for 30 minutes (`data.lockedUntil`, `data.retryAfterSeconds`), and the
+                    owner gets a security alert. Signing in still works while it is locked, and resetting
+                    the password with `POST /auth/forgot-password` lifts the lock at once.
+
+                    At most 5 tries a minute for the account from one address, and 20 a minute from one
+                    address: past that it is 429 with `data.retryAfterSeconds`.
+
                     **On success the caller is forced to re-authenticate**: the access token used for this
                     call is added to the denylist, every refresh token for the user is revoked, and the
                     user's `token_version` is bumped so any other cached JWT is rejected fleet-wide. The
@@ -1165,8 +1173,46 @@ public class AuthController {
                                             """),
                                     @ExampleObject(name = "Expired or malformed token", value = """
                                             { "code": "400 BAD_REQUEST", "message": "Invalid or expired token", "data": null }
+                                            """),
+                                    @ExampleObject(name = "Validation failed", value = """
+                                            {
+                                              "code": "400 BAD_REQUEST",
+                                              "message": "Validation failed",
+                                              "data": { "currentPassword": "currentPassword must be at most 128 characters" }
+                                            }
                                             """)
                             })),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403",
+                    description = "A gate-scanning session (`POST /auth/gate/sign-in`)",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(name = "Gate session", value = """
+                                    { "code": "403 FORBIDDEN", "message": "This sign-in only works for gate scanning.", "data": null }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "423",
+                    description = "Too many wrong current passwords. `Retry-After` carries the same seconds as "
+                            + "the body.",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(name = "Locked", value = """
+                                    {
+                                      "code": "423 LOCKED",
+                                      "message": "You entered the wrong current password too many times. Try again later, or use Forgot password on the sign-in page.",
+                                      "data": {
+                                        "lockedUntil": "2026-12-25T10:30:00Z",
+                                        "retryAfterSeconds": 1800
+                                      }
+                                    }
+                                    """))),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "429",
+                    description = "Too many tries from this address, or on this account from this address. "
+                            + "`Retry-After` carries the same seconds as the body.",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(name = "Too many tries", value = """
+                                    {
+                                      "code": "429 TOO_MANY_REQUESTS",
+                                      "message": "Too many change-password attempts on this account; try again shortly",
+                                      "data": { "retryAfterSeconds": 60 }
+                                    }
+                                    """))),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401",
                     description = "No Bearer token, a deactivated account, or a session a later sign-in, "
                             + "sign-out or account change has ended",
@@ -1202,6 +1248,8 @@ public class AuthController {
         if (isGateSession(token)) {
             return gateSessionOnly();
         }
+        // Before the token is even read: each try costs a password hash.
+        loginRateLimiter.checkChangePassword(safeSubject(token), rateLimitKey(request));
         authService.changePassword(token, body, auditContext(request));
         return ResponseEntity.ok(ApiResult.ok("Password changed", null));
     }
@@ -1221,6 +1269,10 @@ public class AuthController {
                     refresh-token family, so a cached refresh token cannot mint a new access token after
                     logout. "Remember this device" trust is intentionally preserved for the next login.
                     The client should still delete its stored tokens.
+
+                    **Only the token's own session matters.** A token whose session has already ended (signed
+                    out, or replaced by a newer sign-in) answers the same 200 and ends nothing else, so it can
+                    never sign out a session started since.
 
                     Safe to call multiple times — revoking an already-revoked token is a no-op.
                     """)
@@ -1249,16 +1301,17 @@ public class AuthController {
         }
         String token = authHeader.substring(7);
         boolean newlyRevoked = tokenRevocationService.revoke(token);
-        // Audit attribution from the bearer's subject — the token is
-        // already valid enough to reach this point (the controller
-        // doesn't verify it further; revoke is idempotent).
-        String subject = safeSubject(token);
-        // A07: tear down the session, not just the one access token. Bumps
-        // token_version (fleet-wide kill switch via shared Redis) and revokes
-        // every refresh-token family so a cached refresh token can't outlive
-        // the logout. Best-effort/idempotent — safe on a null subject.
-        authService.revokeSessionOnLogout(subject);
         if (newlyRevoked) {
+            // A07: tear down the session, not just the one access token. Bumps
+            // token_version (fleet-wide kill switch via shared Redis) and revokes
+            // every refresh-token family so a cached refresh token can't outlive
+            // the logout. Only for a token not signed out before, and only while
+            // its own session is still going (AuthService decides that).
+            authService.revokeSessionOnLogout(token);
+            // Audit attribution from the bearer's subject — the token is
+            // already valid enough to reach this point (the controller
+            // doesn't verify it further; revoke is idempotent).
+            String subject = safeSubject(token);
             auditService.recordSuccess(
                     AuditEventType.AUTH_LOGOUT,
                     subject, AuditService.ACTOR_TYPE_USER,

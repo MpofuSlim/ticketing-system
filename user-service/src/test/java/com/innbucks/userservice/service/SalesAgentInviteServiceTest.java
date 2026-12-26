@@ -80,6 +80,7 @@ class SalesAgentInviteServiceTest {
     private ApplicationEventPublisher events;
     private StaffProvisioningCheck provisioning;
     private CellAffinityChecker cells;
+    private DeviceTrustService deviceTrust;
     private SalesAgentInviteService service;
 
     private String token;
@@ -110,6 +111,8 @@ class SalesAgentInviteServiceTest {
         properties.afterPropertiesSet();
         service = new SalesAgentInviteService(invites, users, customerProfiles, refreshTokens, eligibility, otp,
                 passwordEncoder, bumper, audit, events, properties, provisioning, cells);
+        deviceTrust = mock(DeviceTrustService.class);
+        service.setDeviceTrustService(deviceTrust);
 
         when(users.findAllByEmailIgnoreCase(anyString())).thenReturn(List.of());
         when(users.saveAndFlush(any(User.class))).thenAnswer(inv -> {
@@ -409,9 +412,11 @@ class SalesAgentInviteServiceTest {
         verify(invites).consume(eq(SalesAgentInviteTokens.hash(token)), eq(customer.getUserUuid()), any());
         assertThat(accepted.email()).isEqualTo(EMAIL);
 
-        // A password was replaced: every session ends and the person is told.
+        // A password was replaced: every session ends, remembered devices are
+        // forgotten (the next sign-in asks for the code) and the person is told.
         verify(bumper).bump(customer);
         verify(refreshTokens).revokeAllForUser(eq(42L), any());
+        verify(deviceTrust).clearTrustForUser(42L);
         ArgumentCaptor<AccountSecurityAlertEvent> alert = ArgumentCaptor.forClass(AccountSecurityAlertEvent.class);
         verify(events).publishEvent(alert.capture());
         assertThat(alert.getValue().type()).isEqualTo(AccountSecurityAlertEvent.Type.PASSWORD_CHANGED);

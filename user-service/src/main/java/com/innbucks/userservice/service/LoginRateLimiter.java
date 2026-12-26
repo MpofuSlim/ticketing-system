@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Brute-force / credential-stuffing gate on the public auth endpoints
- * ({@code /auth/login}, {@code /auth/refresh}).
+ * ({@code /auth/login}, {@code /auth/refresh}, {@code /auth/change-password}).
  *
  * <p>The api-gateway's {@code RequestRateLimiter} keys by JWT subject, so
  * it can't see /auth/** traffic (no token yet at login time, and refresh
@@ -29,8 +29,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * Two dimensions per call:
  * <ul>
  *   <li><b>Per-identifier</b> — bucket keyed by the login identifier
- *       (email or msisdn). Slows targeted brute-force against one
- *       account.</li>
+ *       (email or msisdn) AND the caller's address. Slows targeted
+ *       brute-force against one account, and never lets one address use up
+ *       the account owner's own tries (TIC-186).</li>
  *   <li><b>Per-IP</b> — bucket keyed by the caller's source IP.
  *       Slows a single host spraying many accounts. The key is nginx's
  *       {@code X-Real-IP} ({@code ClientAddress.rateLimitKey}: a literal, an
@@ -150,7 +151,7 @@ public class LoginRateLimiter {
         // TIC-186 (owner decision, 2026-12-16): the per-account bucket counts
         // each address on its own. Counted for the account alone, a stranger
         // sending five junk passwords a minute kept its owner answering 429.
-        enforce("login", identifier, ip, true,
+        enforce("login", identifier, ip,
                 loginPerIdentifierMax, loginPerIpMax, loginWindow);
     }
 
@@ -167,11 +168,26 @@ public class LoginRateLimiter {
      *                   host is exactly what we want to throttle.
      */
     public void checkRefresh(String identifier, String ip) {
-        enforce("refresh", identifier, ip, false,
+        // Per address, like the sign-in's (TIC-186): counted for the account alone,
+        // one address sending an old token kept the owner's own renewals at 429.
+        enforce("refresh", identifier, ip,
                 refreshPerIdentifierMax, refreshPerIpMax, refreshWindow);
     }
 
-    private void enforce(String kind, String identifier, String ip, boolean identifierPerAddress,
+    /**
+     * Pre-call gate for {@code POST /auth/change-password}, on the sign-in's own
+     * caps and window but in buckets of its own: each try costs a password hash,
+     * like a sign-in, and an honest person needs one or two.
+     *
+     * @param identifier the token's subject, or {@code null} when it has none (only
+     *                   the address is counted then)
+     */
+    public void checkChangePassword(String identifier, String ip) {
+        enforce("change-password", identifier, ip,
+                loginPerIdentifierMax, loginPerIpMax, loginWindow);
+    }
+
+    private void enforce(String kind, String identifier, String ip,
                          int perIdentifierMax, int perIpMax, Duration window) {
         // Per-IP bucket FIRST (TIC-183). A caller over its address cap is
         // refused before anything about the identifier is written, so a
@@ -192,10 +208,7 @@ public class LoginRateLimiter {
         // hash, never the identifier itself: a key name the caller writes must
         // have a fixed size (TIC-183).
         if (identifier != null && !identifier.isBlank()) {
-            String ref = identifierPerAddress
-                    ? identifierRef(identifier, ip)
-                    : identifierRef(identifier);
-            long count = increment(key(kind, "id", ref), window);
+            long count = increment(key(kind, "id", identifierRef(identifier, ip)), window);
             if (count > perIdentifierMax) {
                 log.warn("Auth rate limit hit kind={} dimension=identifier identifier={} count={} max={}",
                         kind, mask(identifier), count, perIdentifierMax);

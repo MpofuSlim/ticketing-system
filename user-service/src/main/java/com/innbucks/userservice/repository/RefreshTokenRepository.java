@@ -62,6 +62,23 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
     @Query("select min(r.userId) from RefreshToken r where r.familyId = :familyId")
     Long findUserIdOfFamily(@Param("familyId") UUID familyId);
 
+    /** Whether any token of the family can still be renewed: not used, not revoked, not expired. */
+    @Query("select count(r) > 0 from RefreshToken r where r.familyId = :familyId "
+            + "and r.revokedAt is null and r.expiresAt > :now")
+    boolean isFamilyLive(@Param("familyId") UUID familyId, @Param("now") Instant now);
+
+    /**
+     * Whether the account has a live family (see {@link #isFamilyLive}) that already
+     * existed before {@code startedBefore}: one of its rows, live or not, was written
+     * by then.
+     */
+    @Query("select count(r) > 0 from RefreshToken r where r.userId = :userId "
+            + "and r.revokedAt is null and r.expiresAt > :now "
+            + "and exists (select 1 from RefreshToken e where e.familyId = r.familyId and e.createdAt < :startedBefore)")
+    boolean hasLiveFamilyStartedBefore(@Param("userId") Long userId,
+                                       @Param("startedBefore") Instant startedBefore,
+                                       @Param("now") Instant now);
+
     /** A rotation's lock: see the class doc. Held until the transaction ends. */
     @Query(value = "SELECT 1 FROM users WHERE id = :userId FOR SHARE", nativeQuery = true)
     List<Integer> lockAccountForRotation(@Param("userId") Long userId);

@@ -45,6 +45,7 @@ class GatewayRouteTableTest {
             "auth-customer-lookup-route", "auth-customer-route", "auth-register-route",
             "auth-register-phone-code-route", "auth-gate-route",
             "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-support-portal-token-route", "auth-mfa-route", "auth-password-reset-route",
+            "auth-change-password-route", "auth-logout-route",
             "auth-device-security-route", "auth-staff-invite-route", "auth-sales-agent-invite-route",
             "user-auth-route", "device-security-partner-route",
             "cells-lookup-route", "user-admin-route", "user-notifications-route",
@@ -105,6 +106,7 @@ class GatewayRouteTableTest {
             "auth-customer-lookup-route", "auth-customer-route", "auth-register-route",
             "auth-register-phone-code-route", "auth-gate-route",
             "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-support-portal-token-route", "auth-mfa-route", "auth-password-reset-route",
+            "auth-change-password-route", "auth-logout-route",
             "auth-device-security-route", "auth-staff-invite-route", "auth-sales-agent-invite-route",
             "device-security-partner-route",
             "user-admin-route", "user-notifications-route", "user-organizations-route",
@@ -135,6 +137,9 @@ class GatewayRouteTableTest {
     // (@resilientRedisRateLimiter) rather than RedisRateLimiter's fail-open one.
     private static final List<String> RESILIENT_LIMITED_ROUTES = List.of(
             "auth-register-route", "auth-otp-route", "auth-password-reset-route",
+            // A password hash for every try, and several writes for every
+            // sign-out: the address is the only key the edge has for them.
+            "auth-change-password-route", "auth-logout-route",
             // Sends a real SMS (the code that adds a business to an app account).
             "auth-register-phone-code-route",
             // Sends a real SMS and mints a gate-only session (the Organizer
@@ -751,6 +756,7 @@ class GatewayRouteTableTest {
         int catchAll = order.indexOf("user-auth-route");
         List.of("auth-customer-lookup-route", "auth-customer-route", "auth-register-route",
                         "auth-register-phone-code-route", "auth-gate-route", "auth-otp-route", "auth-exchange-route", "auth-pos-token-route", "auth-support-portal-token-route", "auth-mfa-route", "auth-password-reset-route",
+                        "auth-change-password-route", "auth-logout-route",
                         "auth-device-security-route", "auth-staff-invite-route", "auth-sales-agent-invite-route")
                 .forEach(id -> assertThat(order.indexOf(id))
                         .as("%s must match before the /auth/** catch-all", id)
@@ -797,6 +803,13 @@ class GatewayRouteTableTest {
                 .containsExactly("/auth/login/mfa", "/auth/mfa/**");
         assertThat(predicateArgs("auth-password-reset-route", "Path"))
                 .containsExactly("/auth/forgot-password", "/auth/reset-password");
+        // Changing a password and signing out: exact paths, POST only.
+        assertThat(predicateArgs("auth-change-password-route", "Path"))
+                .containsExactly("/auth/change-password");
+        assertThat(predicateArgs("auth-change-password-route", "Method")).containsExactly("POST");
+        assertThat(predicateArgs("auth-logout-route", "Path"))
+                .containsExactly("/auth/logout");
+        assertThat(predicateArgs("auth-logout-route", "Method")).containsExactly("POST");
         // DTX device security: exactly the app-facing paths, so nothing else under
         // /auth inherits a bucket sized for the whole broker's traffic.
         assertThat(predicateArgs("auth-device-security-route", "Path"))
@@ -856,6 +869,7 @@ class GatewayRouteTableTest {
         // hardcoded-IP resolver on all three routes so a refactor that swaps
         // the resolver back fails CI instead of reopening the bypass.
         List.of("auth-otp-route", "auth-mfa-route", "auth-password-reset-route",
+                "auth-change-password-route", "auth-logout-route",
                 "auth-register-phone-code-route", "auth-gate-route",
                 "auth-device-security-route", "auth-staff-invite-route", "auth-sales-agent-invite-route",
                 "device-security-partner-route").forEach(id -> {

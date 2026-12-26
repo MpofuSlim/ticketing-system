@@ -29,7 +29,8 @@ import java.util.Optional;
  *   <li>{@link #resetPassword} verifies the OTP (keyed by the same identifier),
  *       checks the new password was entered identically twice, sets it, and
  *       forces a clean slate — revokes every refresh token, bumps
- *       {@code token_version} and clears any failed-login lockout.</li>
+ *       {@code token_version}, forgets every remembered device and clears any
+ *       failed-login lockout.</li>
  * </ol>
  *
  * <p>Lives outside {@link AuthService} on purpose (it needs {@link OtpService}
@@ -102,18 +103,34 @@ public class PasswordResetService {
     private String deploymentCountry = "ZW";
 
     /**
-     * {@link #requestReset}'s gates read in a read-only transaction of their
-     * own; the send follows it (see {@link TransactionPhases}). A setter so the
+     * {@link #requestReset}'s and {@link #resetPassword}'s gates read in a
+     * read-only transaction of their own; the send, or the code check and the
+     * password hash, follow it (see {@link TransactionPhases}). A setter so the
      * plain-{@code new} unit tests keep their construction; with none set the
-     * gates run inline.
+     * phases run inline.
      */
     private TransactionTemplate readOnlyTx;
+    /** {@link #resetPassword}'s one write transaction. */
+    private TransactionTemplate writeTx;
 
     @Autowired
     void setTransactionManager(PlatformTransactionManager transactionManager) {
         TransactionTemplate template = new TransactionTemplate(transactionManager);
         template.setReadOnly(true);
         this.readOnlyTx = template;
+        this.writeTx = new TransactionTemplate(transactionManager);
+    }
+
+    /**
+     * "Remember this device" trust: a remembered device skips the second factor, so
+     * a reset forgets every one, as a password change does. Optional so a plain unit
+     * test can build this class with {@code new}.
+     */
+    private DeviceTrustService deviceTrustService;
+
+    @Autowired(required = false)
+    void setDeviceTrustService(DeviceTrustService deviceTrustService) {
+        this.deviceTrustService = deviceTrustService;
     }
 
     /**
@@ -267,8 +284,17 @@ public class PasswordResetService {
         return user.isApproved() && !user.isActive();
     }
 
-    /** Step 2 — verify OTP + set the new password. */
-    @Transactional
+    /**
+     * Step 2 — verify OTP + set the new password.
+     *
+     * <p>Not {@code @Transactional}. The code check commits on its own, so that a
+     * wrong guess stays counted; inside a transaction of ours that took a second
+     * pooled connection while this request held its first, and the password hash
+     * then ran with one still held. Now the refusals are decided in a read-only
+     * transaction, the code is checked and the password hashed with nothing open,
+     * and one short transaction makes the change after locking the account and
+     * asking the same questions again.
+     */
     public void resetPassword(String phoneNumber, String email, String otp,
                               String newPassword, String confirmPassword, AuditContext auditContext) {
         // Check the confirmation BEFORE consuming the OTP, so a typo in the
@@ -278,53 +304,74 @@ public class PasswordResetService {
         }
         Identifier id = resolveIdentifier(phoneNumber, email);
 
-        // A deactivated account gets the wrong-code answer, before the code is
-        // even looked at: no status is revealed, and no password set now can be
-        // waiting for a reactivation. (No code can have been sent since the
-        // deactivation — requestReset is a no-op for it — and the deactivation
-        // deleted any sent before; this closes the race between the two.)
-        Optional<User> target = id.email()
-                ? userRepository.findByEmail(id.value())
-                : userRepository.findByPhoneNumber(id.value());
-        if (target.isPresent() && deactivated(target.get())) {
-            log.info("Password reset refused for a deactivated account userId={}", target.get().getId());
-            throw new AuthService.PasswordChangeException("Invalid or expired code");
-        }
-        // A staff account never resets by phone — the same wrong-code answer,
-        // before the code is looked at. No reset code is ever sent to a staff
-        // phone (requestReset above), but OTP rows carry no purpose, so a code
-        // sent to the same number by another flow must not work here either.
-        if (target.isPresent() && !id.email()
-                && (roleGrantGuard.holdsStaffRole(target.get()) || staffEligibility.isProfiled(target.get()))) {
-            log.info("Password reset BY PHONE refused for a staff account userId={}", target.get().getId());
-            throw new AuthService.PasswordChangeException("Invalid or expired code");
-        }
-        // An INVITED staff account never resets, by ANY identifier: the same
-        // wrong-code answer, before the code is looked at. requestReset sends it
-        // nothing, but OTP rows carry no purpose — /auth/otp/request to the same
-        // address followed by this call would otherwise set a password on an
-        // account whose mailbox nobody has proven.
-        if (target.isPresent() && staffEligibility.isInvitePending(target.get())) {
-            log.info("Password reset refused for an INVITED staff account userId={}", target.get().getId());
-            throw new AuthService.PasswordChangeException("Invalid or expired code");
-        }
-        // A bank support-portal agent's account never resets (FC-85): the same
-        // wrong-code answer, before the code is looked at. requestReset sends it
-        // nothing, and OTP rows carry no purpose, so a code from any other flow
-        // must not set a password here either.
-        if (target.isPresent() && supportPortalAgents.isAgent(target.get())) {
-            log.warn("Password reset refused for a support-portal agent account userId={}", target.get().getId());
-            throw new AuthService.PasswordChangeException("Invalid or expired code");
-        }
+        Optional<Long> accountId = TransactionPhases.inTransaction(readOnlyTx, () -> {
+            Optional<User> target = id.email()
+                    ? userRepository.findByEmail(id.value())
+                    : userRepository.findByPhoneNumber(id.value());
+            target.ifPresent(user -> refuseIfNeverReset(user, id));
+            return target.map(User::getId);
+        });
 
         if (!otpService.verifyPasswordResetOtp(id.value(), otp)) {
             throw new AuthService.PasswordChangeException("Invalid or expired code");
         }
-        User user = target
+        Long userId = accountId
                 // The OTP only exists for a resolved user, so this is a defensive guard.
                 .orElseThrow(() -> new AuthService.PasswordChangeException("Account not found"));
+        String newHash = passwordEncoder.encode(newPassword);
+        TransactionPhases.runInTransaction(writeTx, () -> setNewPassword(userId, id, newHash, auditContext));
+    }
 
-        user.setPassword(passwordEncoder.encode(newPassword));
+    /**
+     * The accounts this flow never resets. Each gets the wrong-code answer, before
+     * the code is even looked at, so its state is not revealed.
+     */
+    private void refuseIfNeverReset(User user, Identifier id) {
+        // A deactivated account: no password set now can be waiting for a
+        // reactivation. (No code can have been sent since the deactivation —
+        // requestReset is a no-op for it — and the deactivation deleted any sent
+        // before; this closes the race between the two.)
+        if (deactivated(user)) {
+            log.info("Password reset refused for a deactivated account userId={}", user.getId());
+            throw new AuthService.PasswordChangeException("Invalid or expired code");
+        }
+        // A staff account never resets by phone. No reset code is ever sent to a
+        // staff phone (requestReset above), but OTP rows carry no purpose, so a
+        // code sent to the same number by another flow must not work here either.
+        if (!id.email() && (roleGrantGuard.holdsStaffRole(user) || staffEligibility.isProfiled(user))) {
+            log.info("Password reset BY PHONE refused for a staff account userId={}", user.getId());
+            throw new AuthService.PasswordChangeException("Invalid or expired code");
+        }
+        // An INVITED staff account never resets, by ANY identifier. requestReset
+        // sends it nothing, but OTP rows carry no purpose — /auth/otp/request to
+        // the same address followed by this call would otherwise set a password on
+        // an account whose mailbox nobody has proven.
+        if (staffEligibility.isInvitePending(user)) {
+            log.info("Password reset refused for an INVITED staff account userId={}", user.getId());
+            throw new AuthService.PasswordChangeException("Invalid or expired code");
+        }
+        // A bank support-portal agent's account never resets (FC-85). requestReset
+        // sends it nothing, and OTP rows carry no purpose, so a code from any other
+        // flow must not set a password here either.
+        if (supportPortalAgents.isAgent(user)) {
+            log.warn("Password reset refused for a support-portal agent account userId={}", user.getId());
+            throw new AuthService.PasswordChangeException("Invalid or expired code");
+        }
+    }
+
+    /** The change itself: the account is locked first and every gate asked again on the locked row. */
+    private void setNewPassword(Long userId, Identifier id, String newHash, AuditContext auditContext) {
+        User user = userRepository.lockById(userId)
+                .orElseThrow(() -> new AuthService.PasswordChangeException("Account not found"));
+        refuseIfNeverReset(user, id);
+        if (!id.value().equals(id.email() ? user.getEmail() : user.getPhoneNumber())) {
+            // The address or number the code proved left this account meanwhile.
+            log.warn("Password reset refused — the account no longer holds the {} userId={}",
+                    id.email() ? "email" : "phone", user.getId());
+            throw new AuthService.PasswordChangeException("Invalid or expired code");
+        }
+
+        user.setPassword(newHash);
         user.setMustChangePassword(false);
         // They proved ownership + set a new password — clear any lockout so they
         // can sign in immediately.
@@ -341,6 +388,10 @@ public class PasswordResetService {
         // Kill every refresh-token family — a leaked/cached refresh must not
         // outlive a password reset.
         refreshTokenRepository.revokeAllForUser(user.getId(), Instant.now());
+        // Nor may a remembered device: it would still skip the second factor.
+        if (deviceTrustService != null) {
+            deviceTrustService.clearTrustForUser(user.getId());
+        }
 
         auditService.recordSuccess(
                 // A09: distinct from AUTH_PASSWORD_CHANGED (authenticated self-service

@@ -90,10 +90,19 @@ public class JdbcLoginLockoutStore implements LoginLockoutStore {
         return jdbc.queryForObject("""
                         SELECT MAX(CASE WHEN locked_until > CAST(? AS TIMESTAMPTZ) THEN locked_until END),
                                COALESCE(MAX(CASE WHEN locked_until IS NULL OR locked_until > CAST(? AS TIMESTAMPTZ) THEN failed_attempts END), 0)
-                        FROM login_lockouts WHERE user_id = ? AND address_key <> 'mfa'
+                        FROM login_lockouts WHERE user_id = ? AND address_key NOT IN (?, ?)
                         """,
                 (rs, i) -> new Summary(instant(rs.getTimestamp(1)), rs.getInt(2)),
-                Timestamp.from(now), Timestamp.from(now), userId);
+                Timestamp.from(now), Timestamp.from(now), userId, MFA_STEP, CHANGE_PASSWORD_STEP);
+    }
+
+    @Override
+    public boolean hasLiveStrikes(long userId, Instant now) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM login_lockouts
+                                       WHERE user_id = ? AND (locked_until IS NULL OR locked_until > ?))
+                        """,
+                Boolean.class, userId, Timestamp.from(now)));
     }
 
     @Override

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1197,7 +1198,6 @@ class AuthServiceTest {
                 .id(1L).email("alice@x.co").password("hashed-same")
                 .roles(User.roleNames(User.Role.CUSTOMER)).active(true).build();
         when(userRepo.findByEmail("alice@x.co")).thenReturn(Optional.of(user));
-        when(encoder.matches("same", "hashed-same")).thenReturn(true);
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
                         changePasswordService(userRepo, encoder)
@@ -1205,6 +1205,214 @@ class AuthServiceTest {
                                         com.innbucks.userservice.service.AuditContext.none()))
                 .isInstanceOf(AuthService.PasswordChangeException.class)
                 .hasMessage("New password must differ from current password");
+        // It compares the two typed values only, so nothing is hashed or counted for it.
+        verifyNoInteractions(encoder);
+    }
+
+    // -- wrong current passwords are counted, like the sign-in's ----------------
+
+    /** alice (id 7, token version 3) with a session, the password "current", and everything change-password touches. */
+    private static final class PasswordChange {
+        final UserRepository users = mock(UserRepository.class);
+        final PasswordEncoder encoder = mock(PasswordEncoder.class);
+        final TokenRevocationService revocation = mock(TokenRevocationService.class);
+        final RefreshTokenRepository refreshTokens = mock(RefreshTokenRepository.class);
+        final AuditService audit = mock(AuditService.class);
+        final org.springframework.context.ApplicationEventPublisher events =
+                mock(org.springframework.context.ApplicationEventPublisher.class);
+        final io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        final User alice = User.builder().id(7L).email("alice@x.co").password("hashed-current").tokenVersion(3L)
+                .roles(User.roleNames(User.Role.CUSTOMER)).active(true).build();
+        final AuthService service;
+
+        PasswordChange() {
+            when(users.findByEmail("alice@x.co")).thenReturn(Optional.of(alice));
+            when(users.lockById(7L)).thenReturn(Optional.of(alice));
+            when(users.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+            when(encoder.matches("current", "hashed-current")).thenReturn(true);
+            when(encoder.encode("new-pw")).thenReturn("hashed-new");
+            JwtUtil jwt = mock(JwtUtil.class);
+            when(jwt.isTokenValid(anyString())).thenReturn(true);
+            when(jwt.extractEmail(anyString())).thenReturn("alice@x.co");
+            when(jwt.extractTokenVersion(anyString())).thenReturn(3L);
+            service = withLockoutConfig(new AuthService(users, mock(TenantProfileRepository.class),
+                    mock(CustomerProfileRepository.class), encoder, jwt, revocation,
+                    mock(RefreshTokenService.class), refreshTokens, audit));
+            service.setApplicationEventPublisher(events);
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "securityMetrics",
+                    new com.innbucks.userservice.config.SecurityMetrics(meters));
+        }
+
+        void change(String current) {
+            ChangePasswordRequestDTO r = new ChangePasswordRequestDTO();
+            r.setCurrentPassword(current);
+            r.setNewPassword("new-pw");
+            service.changePassword("the-access-token", r, AuditContext.none());
+        }
+
+        Optional<LoginLockoutStore.State> strikes() {
+            return lockouts(service).find(7L, LoginLockoutStore.CHANGE_PASSWORD_STEP);
+        }
+
+        double count(String outcome) {
+            return meters.get(com.innbucks.userservice.config.SecurityMetrics.PASSWORD_CHANGE_METRIC)
+                    .tag("outcome", outcome).counter().count();
+        }
+    }
+
+    @Test
+    void changePassword_wrongCurrentPassword_isCountedAndLocked() {
+        PasswordChange t = new PasswordChange();
+
+        for (int i = 1; i < LOCKOUT_THRESHOLD; i++) {
+            assertThrows(AuthService.PasswordChangeException.class, () -> t.change("wrong"));
+            assertEquals(i, t.strikes().orElseThrow().failedAttempts());
+            assertNull(t.strikes().orElseThrow().lockedUntil());
+        }
+        verifyNoInteractions(t.events);
+
+        // The last try sign-in would allow locks the change, and says so.
+        AuthService.AccountLockedException locked =
+                assertThrows(AuthService.AccountLockedException.class, () -> t.change("wrong"));
+        assertEquals(AuthService.PASSWORD_CHANGE_LOCKED_MESSAGE, locked.getMessage());
+        assertTrue(locked.getLockedUntil().isAfter(java.time.Instant.now().plus(
+                java.time.Duration.ofMinutes(LOCKOUT_MINUTES - 1))));
+
+        // From here nothing is compared, not even the right password.
+        assertThrows(AuthService.AccountLockedException.class, () -> t.change("current"));
+        assertThrows(AuthService.AccountLockedException.class, () -> t.change("wrong"));
+        verify(t.encoder, times(LOCKOUT_THRESHOLD)).matches(anyString(), anyString());
+        verify(t.encoder, never()).encode(anyString());
+        assertEquals("hashed-current", t.alice.getPassword());
+
+        // One audit row per compared password, one alert per lock.
+        verify(t.audit, times(LOCKOUT_THRESHOLD)).recordFailure(eq(AuditEventType.AUTH_PASSWORD_CHANGE_FAILURE),
+                eq("7"), eq(AuditService.ACTOR_TYPE_USER), eq("7"), eq(AuditService.TARGET_TYPE_USER),
+                eq("wrong_current_password"), any(), any());
+        verify(t.events, times(1)).publishEvent(any(Object.class));
+        verify(t.events).publishEvent(argThat((Object e) ->
+                e instanceof com.innbucks.userservice.event.AccountSecurityAlertEvent alert
+                        && alert.type() == com.innbucks.userservice.event.AccountSecurityAlertEvent.Type.PASSWORD_CHANGE_LOCKED
+                        && alert.userId() == 7L));
+        assertEquals(LOCKOUT_THRESHOLD, t.count("wrong_password"));
+        assertEquals(2, t.count("locked"));
+        assertEquals(0, t.count("changed"));
+    }
+
+    @Test
+    void changePassword_theRightPassword_clearsTheCount() {
+        PasswordChange t = new PasswordChange();
+        assertThrows(AuthService.PasswordChangeException.class, () -> t.change("wrong"));
+        assertThrows(AuthService.PasswordChangeException.class, () -> t.change("wrong"));
+
+        t.change("current");
+
+        assertEquals("hashed-new", t.alice.getPassword());
+        assertTrue(t.strikes().isEmpty(), "an owner who mistyped twice starts clean next time");
+        assertEquals(1, t.count("changed"));
+    }
+
+    @Test
+    void changePassword_aTryThatFindsTheOthersTookTheLastOnes_isNotCompared() {
+        // Two requests can both see "not locked"; each try is counted before the
+        // password is compared, so the one counted past the limit compares nothing.
+        PasswordChange t = new PasswordChange();
+        t.service.setLoginLockoutStore(new InMemoryLoginLockoutStore() {
+            @Override
+            public Optional<State> find(long userId, String addressKey) {
+                return Optional.of(new State(LOCKOUT_THRESHOLD - 1, null)); // what it saw a moment ago
+            }
+
+            @Override
+            public Strike strike(long userId, String addressKey, java.time.Instant now, int max,
+                                 java.time.Duration lockFor) {
+                return new Strike(max + 1, now.plus(lockFor), false);
+            }
+        });
+
+        assertThrows(AuthService.AccountLockedException.class, () -> t.change("current"));
+
+        verifyNoInteractions(t.encoder);
+        verify(t.users, never()).save(any());
+    }
+
+    @Test
+    void changePassword_itsLockIsNoSignInLock() {
+        // Sign-in counts per address and support shows only sign-in locks: a lock on
+        // the change must reach neither, or someone holding a session could keep the
+        // account's owner from signing in.
+        PasswordChange t = new PasswordChange();
+        lockouts(t.service).put(7L, LoginLockoutStore.CHANGE_PASSWORD_STEP, new LoginLockoutStore.State(
+                LOCKOUT_THRESHOLD, java.time.Instant.now().plusSeconds(600)));
+
+        assertEquals(LoginLockoutStore.Summary.NONE, lockouts(t.service).summary(7L, java.time.Instant.now()));
+        LoginRequestDTO login = new LoginRequestDTO();
+        login.setIdentifier("alice@x.co");
+        login.setPassword("wrong");
+        // The ordinary wrong-password answer, not the 423.
+        assertThrows(AuthService.InvalidCredentialsException.class,
+                () -> t.service.login(login, null, AuditContext.none()));
+    }
+
+    @Test
+    void changePassword_hashesWithNoTransactionOpen_andWritesInOne() {
+        // The two hashes are tens of milliseconds each: a transaction open around
+        // them held one of the pool's connections for all of it.
+        PasswordChange t = new PasswordChange();
+        t.service.setTransactionManager(new org.springframework.transaction.support.AbstractPlatformTransactionManager() {
+            @Override protected Object doGetTransaction() { return new Object(); }
+            @Override protected void doBegin(Object tx, org.springframework.transaction.TransactionDefinition d) { }
+            @Override protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus s) { }
+            @Override protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus s) { }
+        });
+        List<Boolean> whileHashing = new ArrayList<>();
+        when(t.encoder.matches("current", "hashed-current")).thenAnswer(inv -> {
+            whileHashing.add(inTransaction());
+            return true;
+        });
+        when(t.encoder.encode("new-pw")).thenAnswer(inv -> {
+            whileHashing.add(inTransaction());
+            return "hashed-new";
+        });
+        when(t.users.lockById(7L)).thenAnswer(inv -> {
+            assertTrue(inTransaction(), "the account is locked inside the write transaction");
+            return Optional.of(t.alice);
+        });
+
+        t.change("current");
+
+        assertEquals(List.of(false, false), whileHashing);
+        assertEquals("hashed-new", t.alice.getPassword());
+    }
+
+    private static boolean inTransaction() {
+        return org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive();
+    }
+
+    @Test
+    void changePassword_whatChangedWhileItHashed_wins() {
+        // Read before the hashes, checked again under the row lock.
+        java.util.Map<User, Class<? extends RuntimeException>> meanwhile = new java.util.LinkedHashMap<>();
+        meanwhile.put(User.builder().id(7L).email("alice@x.co").password("hashed-current").tokenVersion(3L)
+                .active(false).build(), com.innbucks.userservice.exception.AccountInactiveException.class);
+        meanwhile.put(User.builder().id(7L).email("alice@x.co").password("hashed-current").tokenVersion(4L)
+                .active(true).build(), com.innbucks.userservice.exception.SessionSupersededException.class);
+        meanwhile.put(User.builder().id(7L).email("alice@x.co").password("hashed-by-an-administrator").tokenVersion(3L)
+                .active(true).build(), AuthService.PasswordChangeException.class);
+
+        meanwhile.forEach((now, refusal) -> {
+            PasswordChange t = new PasswordChange();
+            String kept = now.getPassword();
+            when(t.users.lockById(7L)).thenReturn(Optional.of(now));
+
+            assertThrows(refusal, () -> t.change("current"));
+
+            assertEquals(kept, now.getPassword());
+            verify(t.users, never()).save(any());
+            verify(t.revocation, never()).revoke(anyString());
+            verifyNoInteractions(t.refreshTokens);
+        });
     }
 
     @Test
@@ -1256,13 +1464,14 @@ class AuthServiceTest {
                 .roles(User.roleNames(User.Role.CUSTOMER)).active(true).build();
         when(userRepo.findByEmail("alice@x.co")).thenReturn(Optional.of(user));
         when(userRepo.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepo.lockById(7L)).thenReturn(Optional.of(user));
         when(encoder.matches("current", "hashed-current")).thenReturn(true);
-        when(encoder.matches("new-pw", "hashed-current")).thenReturn(false);
         when(encoder.encode("new-pw")).thenReturn("hashed-new");
 
         JwtUtil jwt = mock(JwtUtil.class);
         when(jwt.isTokenValid(anyString())).thenReturn(true);
         when(jwt.extractEmail(anyString())).thenReturn("alice@x.co");
+        when(jwt.extractTokenVersion(anyString())).thenReturn(3L);
         TokenRevocationService rev = mock(TokenRevocationService.class);
         when(rev.isRevoked(anyString())).thenReturn(false);
         RefreshTokenRepository refreshRepo = mock(RefreshTokenRepository.class);
@@ -1882,13 +2091,14 @@ class AuthServiceTest {
                 .roles(User.roleNames(User.Role.CUSTOMER)).active(true).build();
         when(userRepo.findByEmail("alice@x.co")).thenReturn(Optional.of(user));
         when(userRepo.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(userRepo.lockById(7L)).thenReturn(Optional.of(user));
         when(encoder.matches("current", "hashed-current")).thenReturn(true);
-        when(encoder.matches("new-pw", "hashed-current")).thenReturn(false);
         when(encoder.encode("new-pw")).thenReturn("hashed-new");
 
         JwtUtil jwt = mock(JwtUtil.class);
         when(jwt.isTokenValid(anyString())).thenReturn(true);
         when(jwt.extractEmail(anyString())).thenReturn("alice@x.co");
+        when(jwt.extractTokenVersion(anyString())).thenReturn(3L);
         TokenRevocationService rev = mock(TokenRevocationService.class);
         when(rev.isRevoked(anyString())).thenReturn(false);
         DeviceTrustService trust = mock(DeviceTrustService.class);

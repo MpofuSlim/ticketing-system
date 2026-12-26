@@ -15,8 +15,10 @@ import java.util.Optional;
  * write lock) on the head row so concurrent audit writes serialise their chain
  * appends — without this, two writers could read the same predecessor and fork
  * the chain, which would make a later deletion undetectable. Must be called
- * inside a transaction (it is — {@code AuditService} runs it under its
- * REQUIRES_NEW audit transaction).
+ * inside a transaction (it is — {@code AuditService} runs it under the
+ * best-effort audit's own transaction, or under the caller's for a required row).
+ * The row stays locked until that transaction ends, so it is always the LAST row
+ * a transaction locks.
  */
 public interface AuditChainHeadRepository extends JpaRepository<AuditChainHead, Integer> {
 

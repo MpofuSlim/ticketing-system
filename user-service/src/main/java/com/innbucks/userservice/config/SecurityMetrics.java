@@ -33,6 +33,12 @@ public class SecurityMetrics {
     private final Counter auditChainBroken;
     private final Counter auditWriteFailedBestEffort;
     private final Counter auditWriteFailedRequired;
+    private final Counter passwordChanged;
+    private final Counter passwordChangeWrong;
+    private final Counter passwordChangeLocked;
+
+    /** {@code POST /auth/change-password} by outcome; every series registered at 0. */
+    public static final String PASSWORD_CHANGE_METRIC = "security.auth.password_change";
 
     /** {@code mode} of {@code security.audit.write_failed}: the action went ahead unrecorded. */
     public static final String AUDIT_MODE_BEST_EFFORT = "best_effort";
@@ -78,6 +84,17 @@ public class SecurityMetrics {
         // front; the event type is in the AUDIT_WRITE_FAILED log line.
         this.auditWriteFailedBestEffort = auditWriteFailedCounter(AUDIT_MODE_BEST_EFFORT);
         this.auditWriteFailedRequired = auditWriteFailedCounter(AUDIT_MODE_REQUIRED);
+        this.passwordChanged = passwordChangeCounter("changed");
+        this.passwordChangeWrong = passwordChangeCounter("wrong_password");
+        this.passwordChangeLocked = passwordChangeCounter("locked");
+    }
+
+    private Counter passwordChangeCounter(String outcome) {
+        return Counter.builder(PASSWORD_CHANGE_METRIC)
+                .description("POST /auth/change-password by outcome (changed, wrong_password: the current password "
+                        + "did not match, locked: refused after too many of those)")
+                .tag("outcome", outcome)
+                .register(registry);
     }
 
     private Counter auditWriteFailedCounter(String mode) {
@@ -138,6 +155,21 @@ public class SecurityMetrics {
 
     public void mfaFailure() {
         mfaFailure.increment();
+    }
+
+    /** A password changed by its owner's session ({@code POST /auth/change-password}). */
+    public void passwordChanged() {
+        passwordChanged.increment();
+    }
+
+    /** A wrong current password there: someone holds the session but not the password. */
+    public void passwordChangeWrongPassword() {
+        passwordChangeWrong.increment();
+    }
+
+    /** A try refused because the account's password change is locked. */
+    public void passwordChangeLocked() {
+        passwordChangeLocked.increment();
     }
 
     /**

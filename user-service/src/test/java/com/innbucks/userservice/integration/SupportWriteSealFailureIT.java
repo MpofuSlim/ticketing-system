@@ -30,7 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * THE DATABASE (a trigger on {@code audit_events} refusing the one row under
  * test, as {@code RequiredAuditRollsBackTheChangeIT} does), so the real
  * transaction boundaries run: the account row lock, the support_actions row, the
- * change, the REQUIRES_NEW seal Postgres rejects, the outer rollback — and the
+ * change, the seal Postgres rejects, the rollback — and the
  * after-commit sends (the reset email, the owners' notice, the account's alert)
  * that therefore never fire.
  *

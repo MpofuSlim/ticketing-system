@@ -195,6 +195,7 @@ class PasswordResetServiceTest {
                 .build();
         when(otpService.verifyPasswordResetOtp(PHONE, "123456")).thenReturn(true);
         when(userRepository.findByPhoneNumber(PHONE)).thenReturn(Optional.of(user));
+        when(userRepository.lockById(5L)).thenReturn(Optional.of(user));
         when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
         when(passwordEncoder.encode("newpass12")).thenReturn("new-hash");
 
@@ -217,6 +218,7 @@ class PasswordResetServiceTest {
         User user = User.builder().id(8L).email(EMAIL).password("old").tokenVersion(0L).build();
         when(otpService.verifyPasswordResetOtp(EMAIL, "123456")).thenReturn(true);
         when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(user));
+        when(userRepository.lockById(8L)).thenReturn(Optional.of(user));
         when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
         when(passwordEncoder.encode("newpass12")).thenReturn("new-hash");
 
@@ -225,5 +227,93 @@ class PasswordResetServiceTest {
         assertThat(user.getPassword()).isEqualTo("new-hash");
         verify(otpService).verifyPasswordResetOtp(EMAIL, "123456");   // OTP keyed by email
         verify(refreshTokenRepository).revokeAllForUser(eq(8L), any());
+    }
+
+    /** The account a right code is about to reset; {@code locked} is what its row says once locked. */
+    private void aRightCodeFor(User read, User locked) {
+        when(otpService.verifyPasswordResetOtp(EMAIL, "123456")).thenReturn(true);
+        when(userRepository.findByEmail(EMAIL)).thenReturn(Optional.of(read));
+        when(userRepository.lockById(read.getId())).thenReturn(Optional.of(locked));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(passwordEncoder.encode("newpass12")).thenReturn("new-hash");
+    }
+
+    private void reset() {
+        service.resetPassword(null, EMAIL, "123456", "newpass12", "newpass12", AuditContext.none());
+    }
+
+    @Test
+    void resetPassword_forgetsEveryRememberedDevice() {
+        // A remembered device skips the second factor for 30 days, so whoever took
+        // the account over before the reset would still have walked in with the
+        // password alone. change-password has always cleared it.
+        DeviceTrustService trust = mock(DeviceTrustService.class);
+        service.setDeviceTrustService(trust);
+        User user = User.builder().id(8L).email(EMAIL).password("old").build();
+        aRightCodeFor(user, user);
+
+        reset();
+
+        verify(trust).clearTrustForUser(8L);
+    }
+
+    @Test
+    void resetPassword_asksTheSameQuestionsAgain_onTheLockedRow() {
+        // The code check and the hash run between the first look and the change: an
+        // account switched off meanwhile must not get a password waiting for the
+        // day it is switched back on, and a code proves only the address it went to.
+        User read = User.builder().id(8L).email(EMAIL).password("old").approved(true).active(true).build();
+        for (User now : java.util.List.of(
+                User.builder().id(8L).email(EMAIL).password("old").approved(true).active(false).build(),
+                User.builder().id(8L).email("someone-else@example.com").password("old").approved(true).active(true).build())) {
+            aRightCodeFor(read, now);
+
+            assertThatThrownBy(this::reset)
+                    .isInstanceOf(AuthService.PasswordChangeException.class)
+                    .hasMessage("Invalid or expired code");
+
+            assertThat(now.getPassword()).isEqualTo("old");
+        }
+        verify(userRepository, never()).save(any());
+        verify(refreshTokenRepository, never()).revokeAllForUser(any(), any());
+        verifyNoInteractions(tokenVersionPublisher, auditService, eventPublisher);
+    }
+
+    @Test
+    void resetPassword_checksTheCodeAndHashes_withNoTransactionOpen() {
+        // The code check commits in a transaction of its own. Inside one of ours it
+        // took a second pooled connection while this request held the first, and an
+        // anonymous burst of these could leave every request holding one and waiting
+        // for another.
+        service.setTransactionManager(new org.springframework.transaction.support.AbstractPlatformTransactionManager() {
+            @Override protected Object doGetTransaction() { return new Object(); }
+            @Override protected void doBegin(Object tx, org.springframework.transaction.TransactionDefinition d) { }
+            @Override protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus s) { }
+            @Override protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus s) { }
+        });
+        User user = User.builder().id(8L).email(EMAIL).password("old").build();
+        aRightCodeFor(user, user);
+        java.util.List<Boolean> open = new java.util.ArrayList<>();
+        when(otpService.verifyPasswordResetOtp(EMAIL, "123456")).thenAnswer(inv -> {
+            open.add(inTransaction());
+            return true;
+        });
+        when(passwordEncoder.encode("newpass12")).thenAnswer(inv -> {
+            open.add(inTransaction());
+            return "new-hash";
+        });
+        when(userRepository.lockById(8L)).thenAnswer(inv -> {
+            assertThat(inTransaction()).as("the account is locked inside the write transaction").isTrue();
+            return Optional.of(user);
+        });
+
+        reset();
+
+        assertThat(open).containsExactly(false, false);
+        assertThat(user.getPassword()).isEqualTo("new-hash");
+    }
+
+    private static boolean inTransaction() {
+        return org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive();
     }
 }
