@@ -14,6 +14,7 @@ import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
 import com.innbucks.bookingservice.repository.ScanAttemptRepository;
+import com.innbucks.bookingservice.security.Buyer;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageImpl;
@@ -26,6 +27,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,6 +51,7 @@ class TicketNumberMaskingTest {
 
     private static final String TICKET = "20261030-CH2F0-5V7CB";
     private static final String MASKED = "20261030-*****-**7CB";
+    private static final Buyer BUYER = new Buyer("+263772000111", Set.of("+263772000111"));
 
     private final BookingRepository bookingRepo = mock(BookingRepository.class);
     private final BookingItemRepository itemRepo = mock(BookingItemRepository.class);
@@ -137,7 +140,7 @@ class TicketNumberMaskingTest {
         when(bookingRepo.findByConfirmationNumberWithItems("INN-20261030-3C8849")).thenReturn(Optional.of(booking));
 
         BookingItemDTO item = service()
-                .getByConfirmationNumber("INN-20261030-3C8849", "support@innbucks.co.zw", null, true)
+                .getByConfirmationNumber("INN-20261030-3C8849", Buyer.NOBODY, true, null)
                 .getItems().get(0);
 
         assertThat(item.getTicketNumber()).isEqualTo(MASKED);
@@ -150,7 +153,7 @@ class TicketNumberMaskingTest {
         when(bookingRepo.findByConfirmationNumberWithItems("INN-20261030-3C8849")).thenReturn(Optional.of(booking()));
 
         BookingItemDTO item = service()
-                .getByConfirmationNumber("INN-20261030-3C8849", null, "+263772000111", false)
+                .getByConfirmationNumber("INN-20261030-3C8849", BUYER, false, null)
                 .getItems().get(0);
 
         assertThat(item.getTicketNumber()).isEqualTo(TICKET);
@@ -162,9 +165,9 @@ class TicketNumberMaskingTest {
         Booking booking = booking();
         when(bookingRepo.findByIdWithItems(booking.getId())).thenReturn(Optional.of(booking));
 
-        assertThat(service().getBookingById(booking.getId(), "support@innbucks.co.zw", true)
+        assertThat(service().getBookingById(booking.getId(), Buyer.NOBODY, true)
                 .getItems().get(0).getQrCode()).isNull();
-        assertThat(service().getBookingById(booking.getId(), "alice@example.com", true)
+        assertThat(service().getBookingById(booking.getId(), BUYER, true)
                 .getItems().get(0).getTicketNumber()).isEqualTo(TICKET);
     }
 

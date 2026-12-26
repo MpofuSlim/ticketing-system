@@ -71,7 +71,7 @@ class BookingFaresPostgresIT extends BookingStockPostgresTestBase {
     }
 
     private String buyer() {
-        return bearer("buyer@example.com", List.of("CUSTOMER"), java.util.Map.of());
+        return appSession("buyer@example.com", BUYER_PHONE);
     }
 
     private ResultActions book(String seats) throws Exception {

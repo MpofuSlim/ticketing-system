@@ -11,6 +11,7 @@ import com.innbucks.bookingservice.exception.NotFoundException;
 import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
+import com.innbucks.bookingservice.security.Buyer;
 import com.innbucks.bookingservice.service.LinkTokens;
 import com.innbucks.bookingservice.service.StockLedger;
 import lombok.extern.slf4j.Slf4j;
@@ -115,10 +116,10 @@ public class PostponementRefundService {
     /** The answer: the booking, now cancelled, and what the buyer is owed. */
     public record Result(String confirmationNumber, String status, BookingRefund refund) {}
 
-    /** The buyer by session: their email or (canonical) phone must be the booking's, unless staff. */
-    public Result refundForCaller(UUID bookingId, String callerEmail, String callerPhoneE164, boolean isAdmin) {
+    /** The buyer by session: the booking must be on the phone they proved, unless staff. */
+    public Result refundForCaller(UUID bookingId, Buyer caller, boolean isAdmin) {
         Booking snapshot = readTx.execute(status -> bookings.findByIdWithItems(bookingId).orElse(null));
-        if (snapshot == null || (!isAdmin && !ownedBy(snapshot, callerEmail, callerPhoneE164))) {
+        if (snapshot == null || (!isAdmin && !caller.owns(snapshot))) {
             throw new NotFoundException("Booking not found");
         }
         return refund(snapshot, isAdmin ? "staff" : "buyer");
@@ -303,14 +304,6 @@ public class PostponementRefundService {
             log.warn("Postponement refund: event availability mirror not released bookingId={} cause={}",
                     booking.getId(), ex.toString());
         }
-    }
-
-    private static boolean ownedBy(Booking booking, String callerEmail, String callerPhoneE164) {
-        if (callerEmail != null && !callerEmail.isBlank() && callerEmail.equals(booking.getUserEmail())) {
-            return true;
-        }
-        return callerPhoneE164 != null && !callerPhoneE164.isBlank()
-                && callerPhoneE164.equals(booking.getPhoneNumber());
     }
 
     private static ApiProblemException problem(HttpStatus status, String code, String message) {

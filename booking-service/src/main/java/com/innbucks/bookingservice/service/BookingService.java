@@ -14,6 +14,7 @@ import com.innbucks.bookingservice.exception.BadRequestException;
 import com.innbucks.bookingservice.exception.BookingConflictException;
 import com.innbucks.bookingservice.exception.DependencyUnavailableException;
 import com.innbucks.bookingservice.exception.NotFoundException;
+import com.innbucks.bookingservice.security.Buyer;
 import com.innbucks.bookingservice.util.MsisdnMasking;
 import com.innbucks.bookingservice.util.PaymentMethods;
 import com.innbucks.bookingservice.repository.*;
@@ -1562,9 +1563,14 @@ public class BookingService {
                 && item.getPriceAtBooking() != null;
     }
 
-    public List<BookingResponseDTO> getMyBookings(String userEmail) {
-        log.debug("Fetching bookings userEmail={}", userEmail);
-        return loadWithItems(() -> bookingRepository.findByUserEmail(userEmail))
+    /** The caller's own bookings, made in the app on the phone their session proved; none without one. */
+    public List<BookingResponseDTO> getMyBookings(Buyer caller) {
+        if (caller.phoneE164() == null) {
+            return List.of();
+        }
+        log.debug("Fetching own bookings phoneNumber={}", MsisdnMasking.mask(caller.phoneE164()));
+        return loadWithItems(() -> bookingRepository.findByPhoneNumberAndUserEmailIn(
+                caller.phoneE164(), caller.signInNames()))
                 .stream()
                 .map(this::toBuyerDTO)
                 .collect(Collectors.toList());
@@ -1792,22 +1798,17 @@ public class BookingService {
                         .collect(Collectors.toList());
     }
 
-    public BookingResponseDTO getBookingById(UUID bookingId, String userEmail) {
-        return getBookingById(bookingId, userEmail, false);
-    }
-
-    public BookingResponseDTO getBookingById(UUID bookingId, String userEmail, boolean isAdmin) {
-        log.debug("Fetching booking bookingId={} userEmail={} isAdmin={}", bookingId, userEmail, isAdmin);
+    public BookingResponseDTO getBookingById(UUID bookingId, Buyer caller, boolean isAdmin) {
+        log.debug("Fetching booking bookingId={} isAdmin={}", bookingId, isAdmin);
         Booking booking = bookingRepository.findByIdWithItems(bookingId)
                 .orElseThrow(() -> {
                     log.warn("Booking lookup failed, not found bookingId={}", bookingId);
                     return new NotFoundException("Booking not found");
                 });
 
-        boolean owner = booking.getUserEmail() != null && booking.getUserEmail().equals(userEmail);
+        boolean owner = caller.owns(booking);
         if (!isAdmin && !owner) {
-            log.warn("Booking access denied bookingId={} requesterEmail={} ownerEmail={}",
-                    bookingId, userEmail, booking.getUserEmail());
+            log.warn("Booking access denied — caller not owner bookingId={}", bookingId);
             throw new org.springframework.security.access.AccessDeniedException("Access denied");
         }
 
@@ -1827,7 +1828,7 @@ public class BookingService {
 
     /**
      * Owner-scoped lookup by confirmation number. Mirrors the ownership pattern
-     * of {@link #getBookingById(UUID, String, boolean)} but keyed by the
+     * of {@link #getBookingById(UUID, Buyer, boolean)} but keyed by the
      * confirmation number and fail-quiet: a CUSTOMER who does not own the
      * booking gets a 404 ({@link NotFoundException}), NOT a 403 — the
      * confirmation number is a low-entropy identifier printed on tickets, so a
@@ -1835,27 +1836,14 @@ public class BookingService {
      * that a given confirmation number is real. Platform staff
      * ({@code isAdmin=true}) bypass the ownership check for support.
      *
-     * @param callerEmail    the caller's JWT email (principal); may be null
-     * @param callerPhoneE164 the caller's JWT phone already canonicalised to
-     *                        E.164 by the controller; may be null
+     * <p>An EVENT_ORGANIZER ({@code organizerUuid} non-null) also sees a
+     * booking of an event they own, matched on the booking's
+     * {@code tenantUserUuid}. Any other booking is the same 404 a non-owner
+     * customer gets, so an organizer cannot use this to learn which
+     * confirmation numbers exist elsewhere.
      */
     public BookingResponseDTO getByConfirmationNumber(String confirmationNumber,
-                                                      String callerEmail,
-                                                      String callerPhoneE164,
-                                                      boolean isAdmin) {
-        return getByConfirmationNumber(confirmationNumber, callerEmail, callerPhoneE164, isAdmin, null);
-    }
-
-    /**
-     * As above, plus the organizer scope: an EVENT_ORGANIZER
-     * ({@code organizerUuid} non-null) also sees a booking of an event they
-     * own, matched on the booking's {@code tenantUserUuid}. Any other booking
-     * is the same 404 a non-owner customer gets, so an organizer cannot use
-     * this to learn which confirmation numbers exist elsewhere.
-     */
-    public BookingResponseDTO getByConfirmationNumber(String confirmationNumber,
-                                                      String callerEmail,
-                                                      String callerPhoneE164,
+                                                      Buyer caller,
                                                       boolean isAdmin,
                                                       UUID organizerUuid) {
         log.debug("Fetching booking by confirmation confirmation={} isAdmin={} organizer={}",
@@ -1867,7 +1855,7 @@ public class BookingService {
                     return new NotFoundException("Booking not found");
                 });
 
-        boolean owner = ownedByCaller(booking, callerEmail, callerPhoneE164);
+        boolean owner = caller.owns(booking);
         if (!isAdmin && !owner && !organizesBookingEvent(booking, organizerUuid)) {
             // 404, not 403: don't reveal that this confirmation number exists to
             // a caller who doesn't own the booking.
@@ -1885,29 +1873,12 @@ public class BookingService {
     }
 
     /**
-     * True when the JWT-identified caller owns {@code booking}. Email match
-     * mirrors {@link #getBookingById(UUID, String, boolean)} (exact equals on
-     * the booking's stored userEmail). Phone match is the fallback for guest
-     * bookings that carry no email — both sides are compared in canonical E.164
-     * (the booking's phone is stored normalised at creation; the caller's is
-     * normalised by the controller before it reaches here).
-     */
-    private boolean ownedByCaller(Booking booking, String callerEmail, String callerPhoneE164) {
-        if (callerEmail != null && !callerEmail.isBlank()
-                && callerEmail.equals(booking.getUserEmail())) {
-            return true;
-        }
-        return callerPhoneE164 != null && !callerPhoneE164.isBlank()
-                && callerPhoneE164.equals(booking.getPhoneNumber());
-    }
-
-    /**
      * Public lookup by id — same shape as {@link #getByConfirmationNumber} but
      * keyed by the booking's UUID. NO ownership check (the UUID is the bearer
      * credential, same model as the public {@code GET /bookings/confirmation/}
      * and the hosted ticket-QR endpoint). Distinct from the JWT-gated
-     * {@link #getBookingById(UUID, String, boolean)} above which does scope by
-     * owner email — that one stays as-is for the authenticated lookup.
+     * {@link #getBookingById(UUID, Buyer, boolean)} above, which is scoped to
+     * the buyer.
      */
     public PublicBookingResponseDTO getBookingByIdPublic(UUID bookingId) {
         log.debug("Public fetch by id bookingId={}", bookingId);
@@ -1998,18 +1969,12 @@ public class BookingService {
     }
 
     @Transactional
-    public BookingResponseDTO cancelBooking(UUID bookingId, String userEmail) {
-        return cancelBooking(bookingId, userEmail, false);
-    }
-
-    @Transactional
-    public BookingResponseDTO cancelBooking(UUID bookingId, String userEmail, boolean isAdmin) {
-        log.info("Cancelling booking bookingId={} userEmail={} isAdmin={}", bookingId, userEmail, isAdmin);
+    public BookingResponseDTO cancelBooking(UUID bookingId, Buyer caller, boolean isAdmin) {
+        log.info("Cancelling booking bookingId={} isAdmin={}", bookingId, isAdmin);
         Booking booking = lockWithItems(bookingId, "Cancel");
 
-        if (!isAdmin && (booking.getUserEmail() == null || !booking.getUserEmail().equals(userEmail))) {
-            log.warn("Cancel rejected, access denied bookingId={} requesterEmail={} ownerEmail={}",
-                    bookingId, userEmail, booking.getUserEmail());
+        if (!isAdmin && !caller.owns(booking)) {
+            log.warn("Cancel rejected, caller not owner bookingId={}", bookingId);
             throw new org.springframework.security.access.AccessDeniedException("Access denied");
         }
 
@@ -2058,7 +2023,7 @@ public class BookingService {
 
         eventPublisher.publishEvent(BookingDomainEvent.BookingCancelled.of(booking));
 
-        log.info("Booking cancelled bookingId={} userEmail={}", bookingId, userEmail);
+        log.info("Booking cancelled bookingId={}", bookingId);
         return toDTO(booking);
     }
 

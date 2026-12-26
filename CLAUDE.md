@@ -2039,6 +2039,9 @@ codes for agents; voids stay the organizer's; cash handovers are recorded.
   (`BoxOfficeService.withoutEntryCredentials`).
   `my-sales` shows the buyer's name and a masked phone, never ticket numbers.
   An online sale's screen follows `GET /payments/{transactionId}` or `my-sales`.
+  Their own sign-in opens no sale either: it is the buyer's by its phone,
+  whatever email was typed on it ("A booking is the caller's own only on the
+  phone they proved").
 - **Nor through the messages we send (TIC-173, owner's go 2026-12-08).** The
   agent types every contact on the sale, so nothing proves an email or a
   guest's phone is the buyer's. On a booking with `sold_by_agent_id` set,
@@ -2300,6 +2303,42 @@ refund), subscribe them to reminders, and act on gate invites sent to them.
   business").
 - Pinned by `TicketCheckAndMyTicketsPostgresIT`, `OrganizerBookingScopePostgresIT`
   and `ScannerEndpointsSecurityTest` (`gate_aPasswordSessionsPhone_*`).
+
+## A booking is the caller's own only on the phone they proved (booking-service, 2026-12-26)
+
+**`security/Buyer` is the one answer to "is this booking the caller's?": the
+booking's phone is the phone the session proved (`provenPhone()`, compared in
+E.164). The sign-in name never decides it.** Owner's go, 2026-12-26 (review
+batch 2, no ticket).
+
+- **Why the phone.** The email on a booking is whatever the buyer or the seller
+  typed, and the email on an account may never have been checked, so two that
+  match say nothing about whose booking it is. A booking made in the app always
+  carries the session's own phone, and a typed phone is where the tickets go.
+- **Where:** `GET /bookings/my`, `GET /bookings/{id}`,
+  `GET /bookings/confirmation/{number}`, `PATCH /bookings/{id}/cancel` and the
+  signed-in postponement refund. The answers for a booking that is not the
+  caller's are unchanged: 403 by id and on a cancel, 404 by confirmation number
+  and on a refund. Staff, and an organizer on their own events, read as before.
+- **`GET /bookings/my`** is the bookings on the proven phone whose email is the
+  caller's sign-in name or that phone (`findByPhoneNumberAndUserEmailIn`): what
+  the app made on it, before and after the account had an email. A session no
+  phone proved gets an empty list. A booking bought as a guest on that number
+  is on `GET /bookings/me/tickets`, as it always was.
+- **A new read, cancel or refund of "my" booking asks `Buyer.owns`.** Never
+  compare `user_email` with anything about the caller, and never log either
+  address on these paths.
+- **What a customer can notice:** someone who bought as a guest on one number
+  and signs in to the app on another, with the same email, no longer opens that
+  booking by its id there. Its ticket link and WhatsApp messages still work, and
+  "My tickets" never listed it.
+- **Still open (owner's call, needs the clients):** proving an email before it
+  goes on an account.
+- **Deploy:** booking-service alone, no migration, with user-service's FC-90
+  live first (as for TIC-174). Rollback is a clean `set image`.
+- Pinned by `BuyerTest`, `OwnBookingsByProvenPhonePostgresIT` (real sessions
+  against Postgres), `BookingControllerOwnerScopeTest`, the ownership cases in
+  `BookingServiceTest` and `EventCancellationPostgresIT` (the refund).
 
 ## A proven phone takes its number back from an unapproved registration (user-service V60, TIC-186)
 
@@ -6303,8 +6342,8 @@ refunded bookings.
   distance, the sales end never past the new end; `original_*` keep the first
   times; buyers get a POSTPONED broadcast with the new time and the refund
   deadline. A buyer who bought BEFORE `postponed_at` may take the refund until
-  `refund_window_until`: `POST /bookings/{id}/postponement-refund` (their
-  session: email or phone must match; anyone else 404) or
+  `refund_window_until`: `POST /bookings/{id}/postponement-refund` (signed in:
+  the booking must be on the phone they proved; anyone else 404) or
   `POST /bookings/view/{viewToken}/postponement-refund` (permitAll, the link
   token is the credential). Read, ask the sales window live (503 when it can't
   be asked), then one transaction locking the booking and its tickets
