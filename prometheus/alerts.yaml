@@ -783,6 +783,19 @@ groups:
           description: "{{ printf `%.2f` $value }} bookings a second refused by the per-number, per-buyer or queue limits over 5m, for 10m."
           runbook: "prometheus/slo.md#bookinglimitsrefusing"
 
+      # The on-sale queue has a size, so that it never takes more than its share
+      # of the cell's Redis. At that size nobody new gets in until the line
+      # moves: a very big on-sale, or places that are not buyers'.
+      - alert: OnSaleQueueFull
+        expr: sum(increase(booking_queue_join_total{outcome="full"}[10m])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "An on-sale queue is full and is turning buyers away"
+          description: "Buyers who asked to join an event's queue in the last 10 minutes were told it is full. Everyone already in it keeps their place."
+          runbook: "prometheus/slo.md#onsalequeuefull"
+
       # Places given back by holds nobody paid for: bots holding stock with
       # made-up numbers so real buyers find an event sold out.
       - alert: UnpaidHoldsLapsing

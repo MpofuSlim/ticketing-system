@@ -9,12 +9,13 @@ import org.springframework.stereotype.Component;
 import java.util.UUID;
 
 /**
- * Moves every live queue forward at its event's rate (TIC-52). One replica at
- * a time (ShedLock); each event's step is one Redis script, so a run that
- * stops halfway leaves every line consistent. The event's sales window is read
- * live: a queue moves only while its event is ON_SALE, holds while it is not
- * yet on sale or paused, and is forgotten once the event has no queue or is
- * over. event-service not answering: the line holds.
+ * Moves every live queue forward at its event's rate (TIC-52), and takes out
+ * the places whose turn is over. One replica at a time (ShedLock); each step is
+ * one Redis script, so a run that stops halfway leaves every line consistent.
+ * The event's sales window is read live: a queue moves only while its event is
+ * ON_SALE, holds while it is not yet on sale or paused, and is cleared a while
+ * after the event has no queue or is over. event-service not answering: the
+ * line holds.
  */
 @Component
 @Slf4j

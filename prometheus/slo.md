@@ -975,6 +975,35 @@ line.
 
 **Action:** find the addresses (above) and block them. Nothing is broken.
 
+### `OnSaleQueueFull`
+
+**Trigger:** a buyer asked to join an event's queue and was answered
+`QUEUE_FULL`. Either `BOOKING_QUEUE_MAX_WAITING` (100,000) people are waiting
+for that one event, or every event's queue together holds
+`BOOKING_QUEUE_MAX_PLACES` (150,000) places. Everyone already in a queue keeps
+their place, and new buyers get in as the line moves; booking-service and Redis
+are fine.
+
+**Action:**
+1. See which event it is and how long its line is. For each event in
+   `kubectl -n ticketing exec redis-0 -- sh -c 'redis-cli --no-auth-warning -a "$REDIS_PASSWORD" SMEMBERS bq:events'`,
+   `kubectl -n ticketing exec redis-0 -- sh -c 'redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ZCARD "bq:{<event id>}:line"'`.
+2. Are they buyers? `sum(rate(booking_queue_join_total{outcome="joined"}[5m]))`
+   says how fast places are taken; find the addresses behind the joins (above,
+   `POST /bookings/queue/`). A few addresses taking most of them is a script:
+   block them. The places it took go on their own, 30 to 60 minutes after their
+   turn comes.
+3. Buyers: let them through faster by raising the event's rate
+   (`PUT /events/{id}/queue`, `admitPerMinute`), as far as the seats and the
+   payment partners allow.
+4. To hold more people, raise the two settings on the host
+   (`kubectl -n ticketing set env deployment/booking-service BOOKING_QUEUE_MAX_WAITING=… BOOKING_QUEUE_MAX_PLACES=…`)
+   **only as far as Redis has room**: a place takes about 700 bytes, so 150,000
+   are about 110 MB of its 256 MB. Past half of `maxmemory`, raise
+   `maxmemory` first (`RedisMemoryHigh`).
+5. Taking the queue off the event (`admitPerMinute: null`) lets everyone book at
+   once, with no pass; its places are cleared from Redis an hour later.
+
 ### `UnpaidHoldsLapsing`
 
 **Trigger:** more than 500 places were held and given back unpaid in the last

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.ResultActions;
 
 import java.nio.charset.StandardCharsets;
@@ -20,10 +21,12 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -91,6 +94,23 @@ class QueuedEventBookingPostgresIT extends BookingStockPostgresTestBase {
 
         book(queued, queuedCategory, "good-pass").andExpect(status().isCreated());
         assertThat(remaining(queuedCategory)).isEqualTo(99);
+    }
+
+    /** The answer the documentation shows ({@code QueueController}). */
+    @Test
+    void aFullQueue_saysSo_andWhenToAskAgain() throws Exception {
+        when(queueStore.entryOf(any(), anyString())).thenReturn(Optional.empty());
+        when(queueStore.join(any(), anyString(), anyString(), any(), anyLong(), any(), any(), any()))
+                .thenReturn(new QueueStore.Join(QueueStore.JoinOutcome.FULL, "none"));
+
+        mvc.perform(post("/bookings/queue/" + queued).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phoneNumber\":\"%s\"}".formatted(phone)))
+                .andExpect(status().isConflict())
+                .andExpect(content().json("""
+                        {"code":"409 CONFLICT",
+                         "message":"The queue for this event is full right now. Please try again in a few minutes.",
+                         "data":{"errorCode":"QUEUE_FULL","retryAfterSeconds":60}}
+                        """, JsonCompareMode.STRICT));
     }
 
     @Test

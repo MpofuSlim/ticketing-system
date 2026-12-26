@@ -999,7 +999,9 @@ design; neither works alone.
 - **Sizing: `maxmemory 256mb` in a 384 Mi container.** The bulk is the
   booking/payment idempotency entries (~2 KB each — the stored response — for
   24 h); everything else is a few MB (token versions ≈ password logins in 7 d
-  × ~150 B; limiter buckets live seconds). 256 MB holds ~125k idempotent
+  × ~150 B; limiter buckets live seconds), except during a big on-sale, when
+  its queue may take up to about 110 MB ("The on-sale queue has a size"). 256
+  MB holds ~125k idempotent
   requests a day; staging measured 1.45 MB used (peak 1.60 MB) on 2026-10-07,
   so this is headroom, not a forecast. Grow it when `RedisMemoryHigh` says so. Keep `maxmemory` ≈ 2/3 of the container limit — the rest is
   AOF-rewrite copy-on-write, client buffers and fragmentation — and never raise
@@ -1297,6 +1299,7 @@ phones) reached nobody.
   > 2/s for 10 min), `GatewayRequestFlood` (> 150 req/s, 10 min),
   `BookingCreationFlood` (> 1 booking/s, 15 min), `BookingLimitsRefusing`
   (unpaid-per-number, ticket-limit and admission refusals > 0.2/s),
+  `OnSaleQueueFull` (a buyer told `QUEUE_FULL` in the last 10 minutes),
   `UnpaidHoldsLapsing` (> 500 places released in an hour), `RegistrationFlood`
   (`/auth/register` and its phone code > 0.1/s), `PaymentPromptFlood`
   (EcoCash charges plus OneMoney/O'mari starts > 0.5/s), `PromptCapRefusing`
@@ -6210,7 +6213,7 @@ per-buyer limit (TIC-53). The bot check (Turnstile) is PR 2.
   never counted from before `opensAt` (the first tick after the open admits
   nobody early), and never past the line's length. Nothing moves before the open or while sales are
   paused. The job asks event-service for each queued event's live window; no
-  answer holds the line, an event no longer queued is forgotten. **A status read
+  answer holds the line. **A status read
   is Redis only**: it never calls event-service, so polling buyers cannot load
   it. Position, estimated wait and the next poll (5 to 30 s, 60 s before the
   open) are worked out per read.
@@ -6242,15 +6245,80 @@ per-buyer limit (TIC-53). The bot check (Turnstile) is PR 2.
   stated:** `booking-create-route` is still IP-keyed (1/s burst 10), so many
   admitted buyers behind one carrier address can meet it; raise it per host for
   a big on-sale, or key it on the pass in a follow-up.
-- **Metrics:** `booking.queue.join{outcome=joined|rejoined|already_in_queue}`,
+- **Metrics:** `booking.queue.join{outcome=joined|rejoined|already_in_queue|full}`,
   `booking.queue.admitted`, `booking.create.admission_refused{reason}`.
 - **Deploy order:** event-service (V35, one nullable column), booking-service,
   api-gateway. An older booking-service ignores the queue (anyone books); turn
   a queue on only once all three run the new build. Rollback is clean.
+- Its size, and how places are given up: the next section.
 - Pinned by `EventLifecycleServiceTest` (queue cases), `QueueRedisIT` (scripts
   against Redis: random before the open, order and rate after it, one place per
   phone, the pass rules, 50 joins at once, TTLs), `QueuedEventBookingPostgresIT`
   and `GatewayRouteTableTest` / `ClientIpResolverTest`.
+
+## The on-sale queue has a size, and places whose turn is over make room (booking-service)
+
+**At most `max-waiting` (100,000) buyers wait for one event and at most
+`max-places` (150,000) places exist for every event together; the next buyer to
+join is 409 `QUEUE_FULL` with `data.retryAfterSeconds` (60). A place goes 30 to
+60 minutes after its turn came, and an event's whole line an hour after the event
+stops being on sale.** Platform review, 2026-12-26 (batch 3, no ticket). Every
+place used to stay in Redis for 7 days after its last use, whatever happened to
+the event, and nothing bounded how many there were; the cell's Redis is shared
+and never drops a key, so the queue has to bound itself.
+
+- **What a place costs:** 677 bytes, measured on Redis 7.4 (two keys and its
+  entry in the line), about 750 once its pass was given. 150,000 places are about
+  110 MB of the 256 MB. `QueueRedisIT` fails if as many places as `max-places`
+  allows would take more than half of Redis. Raise the settings only together
+  with `maxmemory`.
+- **Refused only at the door.** `QUEUE_FULL` is decided in the JOIN script,
+  before anything is written, so 50 joins at once never pass the size. A buyer
+  who is in the line is never refused, moved or put back because it is full.
+  Waiting = places whose turn has not come; those let through do not count
+  towards `max-waiting`, only towards `max-places`.
+- **Turns that are over** (`QueueStore.giveUpPastTurns`, by the admission job,
+  only while the event is ON SALE): places are looked at in rounds of
+  `turn-ttl` (30 min), so one goes between one and two of them after its turn
+  came. Kept: a place whose pass is still good. `admitted` goes down by as many
+  as went, in the same script, so **nobody else's place or turn changes**
+  (`whoeverMakesRoom_nobodyElseIsMoved` runs a random five-hour sale against a
+  model). A pause, or a sales start moved later, starts every turn afresh:
+  nobody could book meanwhile.
+- **A buyer who polls notices nothing:** their pass is given at the first poll
+  after their turn, within 30 s. One who comes back after their place went gets
+  the existing 404 `NOT_IN_QUEUE` ("Join it again."), where `PASS_EXPIRED` was
+  the answer before.
+- **An event that is not on sale any more, or has no queue** (`QueueStore.close`):
+  its line stays `keep-after-close` (1 h), in case it is put right, then its
+  places go batch by batch and with the last one every key it had. Back on sale
+  within the hour, everybody has the place they had.
+- **Joined long before the open:** the place lives until `key-ttl` (7 days) after
+  the open, not after the join. The keys every buyer shares (line, conf, seq)
+  only ever get a longer life, never a shorter one.
+- **The rank and `admitted` are read in one script** (`PLACE`): read apart, a
+  place given up in between showed the buyer further back than they are. A new
+  reader of the line uses it.
+- **Settings** (`QueueProperties`, `app.booking.queue.*`, env
+  `BOOKING_QUEUE_PASS_TTL`, `_TURN_TTL`, `_KEEP_AFTER_CLOSE`, `_KEY_TTL`,
+  `_MAX_WAITING`, `_MAX_PLACES`): the service refuses to start on ones that
+  cannot work (a turn under 5 minutes, more waiting than places).
+- **Metric** `booking.queue.join{outcome="full"}`, registered at 0. Alert
+  `OnSaleQueueFull` (email) on the first refusal in 10 minutes; runbook
+  `prometheus/slo.md#onsalequeuefull`.
+- **Residual, stated:** the size bounds what a queue costs, not who is in it: a
+  place still belongs to a number nobody has proved. That is what the bot check
+  (PR 2) is for; until then the per-address join limit and the alert.
+- **Deploy:** booking-service alone, no migration; then `apply-monitoring.sh` for
+  the alert. A queue that is open during the deploy carries on: the new image
+  reads the old one's keys, and gives its first places up 30 minutes later.
+  **Rollback** is clean the same way: the line and `admitted` always agree, and
+  the old image ignores the fields it does not know.
+- Pinned by `QueueRedisIT` (the size, one event's and all events', 50 joins at
+  once, what a place costs, turns, passes, pauses, the model, closing and
+  reopening, early joiners, a TTL on every key), `QueuePropertiesTest`,
+  `QueuedEventBookingPostgresIT.aFullQueue_saysSo_andWhenToAskAgain` and the
+  `OnSaleQueueFull` case in `prometheus/alerts.test.yaml`.
 
 ## Super-app gate scanners at the scan (booking-service V30)
 
