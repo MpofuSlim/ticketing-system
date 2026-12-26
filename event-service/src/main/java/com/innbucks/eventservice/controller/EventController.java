@@ -2,7 +2,9 @@ package com.innbucks.eventservice.controller;
 
 import com.innbucks.eventservice.dto.*;
 import com.innbucks.eventservice.entity.EventCategory;
+import com.innbucks.eventservice.security.AuthenticatedCaller;
 import com.innbucks.eventservice.service.EventService;
+import com.innbucks.eventservice.upload.UploadLine;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -35,6 +37,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @RestController
 @RequestMapping("/events")
@@ -1155,7 +1158,13 @@ public class EventController {
             @ApiResponse(responseCode = "401", description = "Missing/invalid JWT"),
             @ApiResponse(responseCode = "403", description = "Authenticated but not EVENT_ORGANIZER"),
             @ApiResponse(responseCode = "422", description = "Validation errors",
-                    content = @Content(schema = @Schema(example = "{\"title\":\"Title is required\"}")))
+                    content = @Content(schema = @Schema(example = "{\"title\":\"Title is required\"}"))),
+            @ApiResponse(responseCode = "429", description = "With a banner: 16 of your own are still being saved",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = UploadExamples.BUSY_429))),
+            @ApiResponse(responseCode = "503", description = "With a banner: other banners are being saved",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = UploadExamples.BUSY_503)))
     })
     public ResponseEntity<ApiResult<EventResponseDTO>> createEvent(
             @Valid @RequestPart("event") CreateEventRequestDTO request,
@@ -1180,7 +1189,9 @@ public class EventController {
         log.info("Creating event tenantUserUuid={} title={} venue={} hasBanner={}",
                 tenantUserUuid, request.getTitle(), request.getVenue(),
                 eventBanner != null && !eventBanner.isEmpty());
-        EventResponseDTO created = eventService.createEvent(tenantUserUuid, request, eventBanner);
+        Supplier<EventResponseDTO> create = () -> eventService.createEvent(tenantUserUuid, request, eventBanner);
+        EventResponseDTO created = eventBanner == null || eventBanner.isEmpty() ? create.get()
+                : UploadLine.BANNERS.inTurn(AuthenticatedCaller.account(authentication), create);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResult.created("Event created successfully", created));
     }
@@ -1278,7 +1289,13 @@ public class EventController {
                     content = @Content(mediaType = "application/json",
                             examples = @ExampleObject(value = """
                                     { "code": "404 NOT_FOUND", "message": "Event not found", "data": null }
-                                    """)))
+                                    """))),
+            @ApiResponse(responseCode = "429", description = "16 of your own banners are still being saved",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = UploadExamples.BUSY_429))),
+            @ApiResponse(responseCode = "503", description = "Other banners are being saved",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = UploadExamples.BUSY_503)))
     })
     public ResponseEntity<ApiResult<EventResponseDTO>> replaceEventBanner(
             @Parameter(description = "Event UUID") @PathVariable UUID id,
@@ -1290,7 +1307,8 @@ public class EventController {
         String role = getCurrentRole(authentication);
         log.info("Replacing banner eventId={} tenantUserUuid={} size={}",
                 id, tenantUserUuid, eventBanner == null ? 0 : eventBanner.getSize());
-        EventResponseDTO updated = eventService.replaceEventBanner(tenantUserUuid, role, id, eventBanner);
+        EventResponseDTO updated = UploadLine.BANNERS.inTurn(AuthenticatedCaller.account(authentication),
+                () -> eventService.replaceEventBanner(tenantUserUuid, role, id, eventBanner));
         return ResponseEntity.ok(ApiResult.ok("Event banner updated successfully", updated));
     }
 

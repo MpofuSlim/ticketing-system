@@ -6,6 +6,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.cloud.gateway.filter.FilterDefinition;
 import org.springframework.cloud.gateway.route.RouteDefinition;
 import org.springframework.cloud.gateway.route.RouteDefinitionLocator;
+import org.springframework.cloud.gateway.route.RouteLocator;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.util.List;
@@ -53,7 +58,7 @@ class GatewayRouteTableTest {
             "booking-event-organizer-reports-route", "event-organizer-scanners-route",
             "event-organizer-fare-age-limits-route", "user-event-organizer-route",
             "user-internal-deny", "user-self-route",
-            "event-internal-deny", "event-availability-deny", "event-service-route",
+            "event-internal-deny", "event-availability-deny", "event-uploads-route", "event-service-route",
             "event-venues-route", "event-seating-layout-images-route", "event-seating-layouts-route",
             "seat-service-seat-route", "seat-internal-deny", "seat-service-category-route",
             "booking-internal-deny", "booking-public-phone-deny", "booking-ticket-check-route",
@@ -112,7 +117,8 @@ class GatewayRouteTableTest {
             "user-admin-route", "user-notifications-route", "user-organizations-route",
             "user-event-organizer-route", "booking-event-organizer-reports-route",
             "event-organizer-scanners-route", "event-organizer-fare-age-limits-route",
-            "user-self-route", "event-service-route", "event-venues-route", "event-seating-layout-images-route", "event-seating-layouts-route",
+            "user-self-route", "event-uploads-route", "event-service-route", "event-venues-route",
+            "event-seating-layout-images-route", "event-seating-layouts-route",
             "seat-service-seat-route", "seat-service-category-route",
             "booking-ticket-check-route",
             "booking-queue-join-route", "booking-queue-check-route", "booking-create-route",
@@ -185,11 +191,16 @@ class GatewayRouteTableTest {
             // Creating a booking: public, holds stock, and is what an EcoCash
             // PIN prompt is sent for.
             "booking-create-route",
+            // Up to 15 MB a request to receive and store.
+            "event-uploads-route",
             // Joining the on-sale queue (TIC-52): public, takes a phone.
             "booking-queue-join-route");
 
     @Autowired
     RouteDefinitionLocator locator;
+
+    @Autowired
+    RouteLocator matching;
 
     private List<RouteDefinition> routes() {
         return Objects.requireNonNull(locator.getRouteDefinitions().collectList().block());
@@ -362,6 +373,68 @@ class GatewayRouteTableTest {
         assertThat(usesResilientLimiter("booking-ticket-check-route"))
                 .as("must fail SAFE: a Redis outage must not remove the only cap on guessing the key")
                 .isTrue();
+    }
+
+    @Test
+    void uploadsToEventService_haveALimitOfTheirOwn_perSession() {
+        assertThat(predicateArgs("event-uploads-route", "Path"))
+                .containsExactly("/events/**", "/seating-layouts/**");
+        assertThat(predicateArgs("event-uploads-route", "Method")).containsExactly("POST", "PUT");
+        List<String> header = predicateArgs("event-uploads-route", "Header");
+        assertThat(header).first().isEqualTo("Content-Type");
+        // Whatever Tomcat and Spring read as an upload, and nothing else on those paths.
+        assertThat("multipart/form-data; boundary=----WebKitFormBoundaryA1").matches(header.get(1));
+        assertThat("Multipart/Mixed; boundary=x").matches(header.get(1));
+        assertThat("application/json").doesNotMatch(header.get(1));
+        assertThat("application/x-www-form-urlencoded").doesNotMatch(header.get(1));
+
+        var args = route("event-uploads-route").getFilters().stream()
+                .filter(f -> "RequestRateLimiter".equals(f.getName()))
+                .findFirst().orElseThrow().getArgs();
+        assertThat(args.get("key-resolver")).contains("@gatewayKeyResolver");
+        assertThat(args.get("redis-rate-limiter.replenishRate")).isEqualTo("2");
+        assertThat(args.get("redis-rate-limiter.burstCapacity")).isEqualTo("30");
+        assertThat(usesResilientLimiter("event-uploads-route")).isTrue();
+
+        List<String> order = orderedIds();
+        assertThat(order.indexOf("event-uploads-route"))
+                .as("after what is refused at the edge, before the routes with the ordinary limit")
+                .isGreaterThan(order.indexOf("event-internal-deny"))
+                .isGreaterThan(order.indexOf("event-availability-deny"))
+                .isLessThan(order.indexOf("event-service-route"))
+                .isLessThan(order.indexOf("event-seating-layouts-route"));
+    }
+
+    @Test
+    void anUploadTakesTheUploadsRoute_andNothingElseDoes() {
+        MediaType upload = MediaType.parseMediaType("multipart/form-data; boundary=----WebKitFormBoundaryA1");
+        String layout = "/seating-layouts/5b4a3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d/versions/1";
+        String event = "/events/3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        assertThat(routeOf(HttpMethod.POST, "/events", upload)).isEqualTo("event-uploads-route");
+        assertThat(routeOf(HttpMethod.POST, event + "/banner", upload)).isEqualTo("event-uploads-route");
+        assertThat(routeOf(HttpMethod.PUT, event + "/banner", upload)).isEqualTo("event-uploads-route");
+        assertThat(routeOf(HttpMethod.POST, layout + "/image", upload)).isEqualTo("event-uploads-route");
+        assertThat(routeOf(HttpMethod.POST, layout + "/sections/N1/view-photo", upload))
+                .isEqualTo("event-uploads-route");
+
+        assertThat(routeOf(HttpMethod.PUT, event, MediaType.APPLICATION_JSON)).isEqualTo("event-service-route");
+        assertThat(routeOf(HttpMethod.POST, event + "/activate", null)).isEqualTo("event-service-route");
+        assertThat(routeOf(HttpMethod.GET, "/events", null)).isEqualTo("event-service-route");
+        assertThat(routeOf(HttpMethod.PUT, layout, MediaType.APPLICATION_JSON))
+                .isEqualTo("event-seating-layouts-route");
+        assertThat(routeOf(HttpMethod.POST, "/events/internal/sales-window", upload))
+                .as("the edge still refuses it").isEqualTo("event-internal-deny");
+    }
+
+    /** The route a request like this one takes. */
+    private String routeOf(HttpMethod method, String path, MediaType contentType) {
+        MockServerHttpRequest.BodyBuilder request = MockServerHttpRequest.method(method, path);
+        if (contentType != null) {
+            request.contentType(contentType);
+        }
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+        return Objects.requireNonNull(matching.getRoutes()
+                .filterWhen(route -> route.getPredicate().apply(exchange)).next().block()).getId();
     }
 
     @Test

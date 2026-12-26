@@ -13,6 +13,7 @@ import com.innbucks.eventservice.entity.EventSeries;
 import com.innbucks.eventservice.security.AuthenticatedCaller;
 import com.innbucks.eventservice.service.EventSeriesService;
 import com.innbucks.eventservice.service.SeriesEditService;
+import com.innbucks.eventservice.upload.UploadLine;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -452,14 +453,21 @@ public class EventSeriesController {
             @ApiResponse(responseCode = "409", description = "Ended, or changed by someone else meanwhile",
                     content = @Content(mediaType = "application/json", examples = {
                             @ExampleObject(name = "Ended", value = ENDED_409),
-                            @ExampleObject(name = "Changed meanwhile", value = CHANGED_409)}))
+                            @ExampleObject(name = "Changed meanwhile", value = CHANGED_409)})),
+            @ApiResponse(responseCode = "429", description = "16 of your own banners are still being saved",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = UploadExamples.BUSY_429))),
+            @ApiResponse(responseCode = "503", description = "Other banners are being saved",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = UploadExamples.BUSY_503)))
     })
     public ResponseEntity<ApiResult<SeriesChangeDTO>> replaceBanner(
             @Parameter(description = "Series id") @PathVariable UUID seriesId,
             @RequestPart(value = "eventBanner", required = false) MultipartFile eventBanner,
             Authentication authentication) {
-        SeriesChangeDTO changed = editService.replaceSeriesBanner(AuthenticatedCaller.organizerUuid(authentication),
-                AuthenticatedCaller.isPlatformStaff(authentication), seriesId, eventBanner);
+        SeriesChangeDTO changed = UploadLine.BANNERS.inTurn(AuthenticatedCaller.account(authentication),
+                () -> editService.replaceSeriesBanner(AuthenticatedCaller.organizerUuid(authentication),
+                        AuthenticatedCaller.isPlatformStaff(authentication), seriesId, eventBanner));
         return ResponseEntity.ok(ApiResult.ok("Series banner updated", changed));
     }
 

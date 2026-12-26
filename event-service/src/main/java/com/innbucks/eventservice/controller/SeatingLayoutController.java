@@ -534,18 +534,17 @@ public class SeatingLayoutController {
                     content = @Content(examples = @ExampleObject(value = SeatingExamples.VERSION_404))),
             @ApiResponse(responseCode = "409", description = "Not a draft", content = @Content(examples =
             @ExampleObject(value = SeatingExamples.NOT_DRAFT_409))),
-            @ApiResponse(responseCode = "503", description = "Another image is being processed", content = @Content(
-                    examples = @ExampleObject(value = """
-                            {"code":"503 SERVICE_UNAVAILABLE","message":"Another image is being processed. Try again in a moment.",
-                             "data":{"errorCode":"IMAGE_BUSY"}}""")))
+            @ApiResponse(responseCode = "429", description = "16 of your own images are still being processed",
+                    content = @Content(examples = @ExampleObject(value = UploadExamples.BUSY_429))),
+            @ApiResponse(responseCode = "503", description = "Other images are being processed",
+                    content = @Content(examples = @ExampleObject(value = UploadExamples.BUSY_503)))
     })
     public ResponseEntity<ApiResult<LayoutVersionDTO>> uploadImage(
             @PathVariable UUID layoutId, @PathVariable int number,
             @RequestParam(value = "image", required = false) MultipartFile image,
-            Authentication authentication) throws java.io.IOException {
-        byte[] bytes = image == null ? null : image.getBytes();
+            Authentication authentication) {
         return ResponseEntity.ok(ApiResult.ok("Image saved",
-                images.upload(SeatingCaller.of(authentication), layoutId, number, bytes)));
+                images.upload(SeatingCaller.of(authentication), layoutId, number, image)));
     }
 
     @DeleteMapping("/{layoutId}/versions/{number}/image")
@@ -610,18 +609,17 @@ public class SeatingLayoutController {
                             @ExampleObject(name = "Section", value = SeatingExamples.SECTION_404)})),
             @ApiResponse(responseCode = "409", description = "Not a draft", content = @Content(examples =
             @ExampleObject(value = SeatingExamples.NOT_DRAFT_409))),
-            @ApiResponse(responseCode = "503", description = "Another image is being processed", content = @Content(
-                    examples = @ExampleObject(value = """
-                            {"code":"503 SERVICE_UNAVAILABLE","message":"Another image is being processed. Try again in a moment.",
-                             "data":{"errorCode":"IMAGE_BUSY"}}""")))
+            @ApiResponse(responseCode = "429", description = "16 of your own images are still being processed",
+                    content = @Content(examples = @ExampleObject(value = UploadExamples.BUSY_429))),
+            @ApiResponse(responseCode = "503", description = "Other images are being processed",
+                    content = @Content(examples = @ExampleObject(value = UploadExamples.BUSY_503)))
     })
     public ResponseEntity<ApiResult<LayoutVersionDTO>> uploadViewPhoto(
             @PathVariable UUID layoutId, @PathVariable int number, @PathVariable String code,
             @RequestParam(value = "image", required = false) MultipartFile image,
-            Authentication authentication) throws java.io.IOException {
-        byte[] bytes = image == null ? null : image.getBytes();
+            Authentication authentication) {
         return ResponseEntity.ok(ApiResult.ok("View photo saved",
-                images.uploadViewPhoto(SeatingCaller.of(authentication), layoutId, number, code, bytes)));
+                images.uploadViewPhoto(SeatingCaller.of(authentication), layoutId, number, code, image)));
     }
 
     @DeleteMapping("/{layoutId}/versions/{number}/sections/{code}/view-photo")

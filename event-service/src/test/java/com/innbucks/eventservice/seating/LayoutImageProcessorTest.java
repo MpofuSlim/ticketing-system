@@ -4,7 +4,11 @@ import com.innbucks.eventservice.dto.seating.LayoutImageDTO;
 import com.innbucks.eventservice.exception.ApiProblemException;
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
@@ -13,6 +17,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.zip.CRC32;
 
@@ -143,6 +148,33 @@ class LayoutImageProcessorTest {
     }
 
     @Test
+    void aProgressiveJpeg_isReadToItsLastPass_andNoFurtherThanTheLimit() throws IOException {
+        // A line 3 pixels wide: in the first passes it is a grey smear 8 pixels wide.
+        BufferedImage source = image(1600, 1200, false);
+        for (int y = 0; y < 1200; y++) {
+            for (int x = 1001; x <= 1003; x++) {
+                source.setRGB(x, y, 0xFFFFFF);
+            }
+        }
+        byte[] progressive = progressiveJpeg(source);
+        assertThat(sharpLine(processor.process(progressive))).isTrue();
+
+        // Far more passes than an encoder writes: what comes after the limit is left out.
+        byte[] manyPasses = repeatLastPass(progressive, 20_000);
+        assertThat(manyPasses.length).isLessThan((int) LayoutImageProcessor.MAX_BYTES);
+        long start = System.nanoTime();
+        LayoutImageProcessor.Processed drawn = processor.process(manyPasses);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(20));
+        assertThat(sharpLine(drawn)).isTrue();
+    }
+
+    private static boolean sharpLine(LayoutImageProcessor.Processed done) throws IOException {
+        BufferedImage read = ImageIO.read(new ByteArrayInputStream(done.files().get(1).data()));
+        assertThat(read.getWidth()).isEqualTo(1600);
+        return (read.getRGB(1002, 100) & 0xFF) > 200 && (read.getRGB(1007, 100) & 0xFF) < 40;
+    }
+
+    @Test
     void theSameBytes_alwaysHaveTheSameKey() throws IOException {
         byte[] upload = png(image(900, 600, false));
         assertThat(processor.process(upload).key()).isEqualTo(processor.process(upload.clone()).key());
@@ -191,6 +223,38 @@ class LayoutImageProcessorTest {
     static byte[] jpeg(BufferedImage image) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ImageIO.write(image, "jpeg", out);
+        return out.toByteArray();
+    }
+
+    private static byte[] progressiveJpeg(BufferedImage image) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        try (ImageOutputStream stream = ImageIO.createImageOutputStream(out)) {
+            writer.setOutput(stream);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            param.setProgressiveMode(ImageWriteParam.MODE_DEFAULT);
+            writer.write(null, new IIOImage(image, null, null), param);
+        } finally {
+            writer.dispose();
+        }
+        return out.toByteArray();
+    }
+
+    /** The file's last pass (from its last SOS marker to the end marker), {@code times} more. */
+    private static byte[] repeatLastPass(byte[] jpeg, int times) {
+        int from = 0;
+        for (int i = 0; i + 1 < jpeg.length; i++) {
+            if ((jpeg[i] & 0xFF) == 0xFF && (jpeg[i + 1] & 0xFF) == 0xDA) {
+                from = i;
+            }
+        }
+        int end = jpeg.length - 2;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(jpeg, 0, end);
+        for (int i = 0; i < times; i++) {
+            out.write(jpeg, from, end - from);
+        }
+        out.write(jpeg, end, 2);
         return out.toByteArray();
     }
 
