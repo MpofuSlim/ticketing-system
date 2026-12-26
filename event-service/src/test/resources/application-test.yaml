@@ -38,3 +38,6 @@ events:
     required: false
   series:
     enabled: false
+  # Off: a test that wants the clean-up runs it itself.
+  banners:
+    cleanup-cron: "-"

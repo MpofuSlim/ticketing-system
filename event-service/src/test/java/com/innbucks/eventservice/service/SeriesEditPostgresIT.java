@@ -292,7 +292,18 @@ class SeriesEditPostgresIT extends PostgresIntegrationTestBase {
     private static final byte[] JPEG_OWN = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 'O', 'W', 'N'};
 
     private byte[] bannerOf(UUID eventId) {
-        return jdbc.queryForObject("SELECT banner_image FROM events WHERE event_id = ?", byte[].class, eventId);
+        return eventRepository.findBannerImage(eventId).orElse(null);
+    }
+
+    /** Puts an event back to how it held its banner before V37: its own copy of the bytes, no key. */
+    private void holdItsOwnBytes(UUID eventId, byte[] bytes) {
+        assertThat(jdbc.update("UPDATE events SET banner_image = ?, banner_key = NULL WHERE event_id = ?",
+                bytes, eventId)).isEqualTo(1);
+    }
+
+    private int copiesOf(byte[] bytes) {
+        return jdbc.queryForObject("SELECT (SELECT count(*) FROM event_banners WHERE bytes = ?)"
+                + " + (SELECT count(*) FROM events WHERE banner_image = ?)", Integer.class, bytes, bytes);
     }
 
     private List<Event> futureDatesOf(UUID seriesId) {
@@ -338,6 +349,47 @@ class SeriesEditPostgresIT extends PostgresIntegrationTestBase {
         assertThat(bannerOf(future.get(0).getEventId())).isNull();
         assertThat(eventRepository.findById(future.get(0).getEventId()).orElseThrow().getBannerContentType()).isNull();
         assertThat(bannerOf(own.getEventId())).isEqualTo(JPEG_OWN);
+    }
+
+    @Test
+    void aSeriesBannerIsStoredOnce_andTheDatesMadeLaterShowItToo() {
+        EventSeriesResponseDTO series = publishedDailySeries(4);
+        editService.replaceSeriesBanner(organizer, false, series.getSeriesId(),
+                new MockMultipartFile("eventBanner", "a.png", "image/png", PNG_A));
+
+        generator.run();
+
+        List<Event> dates = liveDatesOf(series.getSeriesId());
+        assertThat(dates).hasSizeGreaterThanOrEqualTo(3).allSatisfy(date -> {
+            assertThat(bannerOf(date.getEventId())).isEqualTo(PNG_A);
+            assertThat(date.getBannerContentType()).isEqualTo("image/png");
+        });
+        assertThat(copiesOf(PNG_A)).as("one copy, whoever shows it").isEqualTo(1);
+    }
+
+    @Test
+    void aSeriesFromBeforeV37_whereEachEventHoldsItsOwnCopy_worksTheSame() {
+        EventSeriesResponseDTO series = publishedDailySeries(4);
+        generator.run();
+        editService.replaceSeriesBanner(organizer, false, series.getSeriesId(),
+                new MockMultipartFile("eventBanner", "a.png", "image/png", PNG_A));
+        List<Event> future = futureDatesOf(series.getSeriesId());
+        assertThat(future).hasSizeGreaterThanOrEqualTo(3);
+        holdItsOwnBytes(series.getTemplateEventId(), PNG_A);
+        holdItsOwnBytes(future.get(0).getEventId(), PNG_A);
+        // The third keeps naming the stored one: a date made since.
+        holdItsOwnBytes(future.get(1).getEventId(), PNG_B);
+
+        SeriesChangeDTO changed = editService.replaceSeriesBanner(organizer, false, series.getSeriesId(),
+                new MockMultipartFile("eventBanner", "own.jpg", "image/jpeg", JPEG_OWN));
+
+        assertThat(bannerOf(series.getTemplateEventId())).isEqualTo(JPEG_OWN);
+        assertThat(bannerOf(future.get(0).getEventId())).as("followed, whichever way it held it").isEqualTo(JPEG_OWN);
+        assertThat(bannerOf(future.get(2).getEventId())).as("followed, whichever way it held it").isEqualTo(JPEG_OWN);
+        assertThat(bannerOf(future.get(1).getEventId())).as("its own picture").isEqualTo(PNG_B);
+        assertThat(changed.getDates()).filteredOn(c -> c.getEventId().equals(future.get(1).getEventId()))
+                .singleElement().satisfies(c -> assertThat(c.getOutcome()).isEqualTo(Outcome.KEPT_OWN));
+        assertThat(copiesOf(JPEG_OWN)).isEqualTo(1);
     }
 
     @Test

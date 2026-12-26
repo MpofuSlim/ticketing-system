@@ -135,6 +135,10 @@ events:
     generator-cron: ${EVENTS_SERIES_GENERATOR_CRON:0 */5 * * * *}
     max-dates-per-run: ${EVENTS_SERIES_MAX_DATES_PER_RUN:100}
     run-budget: ${EVENTS_SERIES_RUN_BUDGET:PT25S}
+  # Stored banners (V37) that no event shows any more are removed on this
+  # schedule; "-" switches it off.
+  banners:
+    cleanup-cron: ${EVENTS_BANNERS_CLEANUP_CRON:30 */10 * * * *}
   # The ZiG "from" price on event cards (TIC-181): InnBucks' official rate,
   # read from loyalty-service (GET /loyalty/internal/exchange-rates/ZWG) on
   # the module's pool with short timeouts, kept 30 s (at most 60 s). Display

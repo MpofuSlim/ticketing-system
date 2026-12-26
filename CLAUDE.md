@@ -6820,16 +6820,16 @@ SUPER_ADMIN, PRODUCT_MANAGER), behind `EVENTS_SERIES_ENABLED`. POST, never PUT,
 for the Cloudflare reason ("Cloudflare blocks `PUT` + multipart"). It waits its
 turn with every other banner ("Uploads to event-service wait in a line").
 
-- **"Still shows the series' banner" = the date's bytes are exactly the
-  template's before this change**, compared by md5 inside Postgres
+- **"Still shows the series' banner" = the date's banner is exactly the
+  template's before this change**, compared by SHA-256 inside Postgres
   (`findBannerHash`, `findFutureSeriesDatesWithBanner`), plus the same content
   type. A series with no banner reaches every date with none. Anything else is
   the date's own (set with `POST /events/{id}/banner`) and is reported
   `KEPT_OWN`, `keptOwn: ["banner"]`.
-- **The bytes never enter the service on the copy**: `copyBannerImage` copies
-  the template's into each date in one UPDATE. Each changed date's
-  `bannerContentType` and `updatedAt` are set through the entity (versions
-  `bannerUrl`, bumps `@Version`).
+- **Nothing is copied**: `copyBannerImage` makes the date name the template's
+  stored banner ("A banner is stored once, however many events show it"). Each
+  changed date's `bannerContentType` and `updatedAt` are set through the entity
+  (versions `bannerUrl`, bumps `@Version`).
 - **One change at a time**: the series' `@Version` is checked, then the template
   row is locked (`lockById`) before its old hash is read, so two banner changes
   queue and the second compares against the first's banner.
@@ -6859,8 +6859,8 @@ turn with every other banner ("Uploads to event-service wait in a line").
   reference, so dates made before it count as "their own" afterwards; the
   Foundry guide steers organizers to the series endpoints.
 - Pinned by `SeriesEditServiceTest` (the rules), `EventSeriesSecurityTest`
-  (who may call it, POST and DELETE) and `SeriesEditPostgresIT` (the md5
-  comparison and the copy in Postgres). No migration.
+  (who may call it, POST and DELETE) and `SeriesEditPostgresIT` (the
+  comparison in Postgres, one stored picture for the whole series).
 
 ## Reports per series (booking-service, event-service, TIC-72)
 
@@ -7485,6 +7485,38 @@ before it sells.
   passes), `SeatingLayoutImagePostgresIT` (what is refused before the file is
   read; twenty uploads at once, one file in memory) and `GatewayRouteTableTest`
   (which requests take the route).
+
+## A banner is stored once, however many events show it (event-service V37)
+
+**A banner's bytes are one row of `event_banners`, keyed by the SHA-256 of the
+bytes, and an event names them in `events.banner_key`. A series' dates name the
+template's banner; none holds a copy.** Review batch 3, no ticket (owner: these
+batches run without tickets). Before V37 every date a series made held a copy of
+its own, in Postgres and in every nightly backup.
+
+- **Nothing was moved.** An event whose banner has not been set or copied since
+  V37 still holds its bytes in `events.banner_image`, and **a non-null
+  `banner_image` is always what the event shows**. They move to `event_banners`
+  when its banner is next set, or first copied onto a date.
+- **`EventRepository`'s banner queries are the only reader and writer**
+  (`findBannerImage`, `writeBannerImage`, `clearBannerImage`,
+  `copyBannerImage`, `findBannerHash`, `findFutureSeriesDatesWithBanner`).
+  Neither column is mapped on `Event` (`EventBannerNotMappedTest`): mapped bytes
+  are read by every list page, and a mapped key is written back by whoever saves
+  an event read earlier.
+- **`UnusedBannerCleanup`** (every 10 minutes, `EVENTS_BANNERS_CLEANUP_CRON`,
+  `-` = off) removes what no event names any more, at most 100 a run; a deleted
+  event names none. No lock: a banner being set is row-locked by its upsert, so
+  the job passes it over, and the foreign key refuses to remove one in use.
+- **What clients see is unchanged:** the same `bannerUrl`, ETag, answers and
+  errors.
+- **Deploy:** event-service alone. V37 adds a table and an empty column
+  (`lock_timeout` 10s). **Rollback:** `set image`, then run
+  `scripts/restore-event-banners.sql`, which gives each event its own copy
+  again; without it, banners set since V37, and the dates series made since,
+  have no picture on the older image.
+- Pinned by `EventBannerStoragePostgresIT` (stored once, the older copies, the
+  clean-up, the races, the restore script) and `SeriesEditPostgresIT`.
 
 ## Seating plans: blocks on an approved map, and their stock (booking-service V38, TIC-6)
 

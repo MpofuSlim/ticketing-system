@@ -81,15 +81,15 @@ public class Event {
     @Column(nullable = false)
     private Integer availableTickets;
 
-    // The banner's BYTES (events.banner_image, BYTEA, up to 10 MB) are
-    // deliberately NOT mapped here. A @Basic(fetch = LAZY) byte[] is only lazy
-    // with Hibernate bytecode enhancement, which this service does not run, so
-    // it used to be selected by every query that loads an Event, list pages
-    // included. They are read and written only through EventRepository's
-    // banner queries (findBannerImage / writeBannerImage). The column stays on
-    // events, where Postgres keeps large values out of line, so a query that
-    // does not name it never reads them. Don't map it back:
-    // EventBannerNotMappedTest fails if a field is bound to that column.
+    // The banner itself is deliberately NOT mapped here: neither the bytes an
+    // event may still hold (events.banner_image, up to 10 MB) nor the key of the
+    // stored banner it shows (events.banner_key, V37). A @Basic(fetch = LAZY)
+    // byte[] is only lazy with Hibernate bytecode enhancement, which this
+    // service does not run, so it used to be selected by every query that loads
+    // an Event, list pages included; and a stale save of a mapped key would put
+    // an old banner back. Both are read and written only through
+    // EventRepository's banner queries. Don't map them:
+    // EventBannerNotMappedTest fails if a field is bound to either column.
     // The content type stays mapped: it is small, and bannerUrl is derived
     // from it.
     @Column(name = "banner_content_type")

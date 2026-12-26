@@ -532,48 +532,90 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
     """)
     List<UUID> findEventIdsEndedBetween(@Param("from") LocalDateTime from, @Param("to") LocalDateTime to);
 
-    // The banner bytes live in events.banner_image but are not mapped on Event
-    // (see the note there), so these two native queries are the only way to
-    // read or write them. Native, because JPQL can only name mapped fields.
-    // Neither touches version or updated_at: callers change the mapped
-    // bannerContentType / updatedAt through the entity in the same
-    // transaction, which is what versions the banner URL.
-    @Query(value = "SELECT banner_image FROM events WHERE event_id = :eventId", nativeQuery = true)
+    // ---- Banners ------------------------------------------------------------------
+    //
+    // A banner's bytes are one row of event_banners, keyed by their SHA-256, and
+    // an event names them in events.banner_key (V37). An event whose banner has
+    // not been set or copied since V37 still holds its own bytes in
+    // events.banner_image, and a non-null banner_image is always what the event
+    // shows. Neither column is mapped on Event (see the note there), so these
+    // queries are the only way to read or write a banner. Native, because JPQL
+    // can only name mapped fields. None touches version or updated_at: callers
+    // change the mapped bannerContentType / updatedAt through the entity in the
+    // same transaction, which is what versions the banner URL.
+    //
+    // @Transactional joins the caller's transaction (every service path has one)
+    // and gives a test fixture calling these directly one of its own.
+    // flushAutomatically: on the create path the event's INSERT is still pending
+    // in the persistence context, and these must run after it. Not
+    // clearAutomatically: that would detach the Event the caller goes on to save.
+    // Storing says DO UPDATE and not DO NOTHING: that locks the row already
+    // there, so the clean-up cannot take it before the event names it.
+
+    @Query(value = """
+        SELECT COALESCE(e.banner_image, b.bytes) FROM events e
+        LEFT JOIN event_banners b ON b.banner_key = e.banner_key
+        WHERE e.event_id = :eventId
+    """, nativeQuery = true)
     Optional<byte[]> findBannerImage(@Param("eventId") UUID eventId);
 
-    // @Transactional joins the caller's transaction (every service path has one)
-    // and gives a test fixture calling it directly one of its own.
-    // flushAutomatically: on the create path the event's INSERT is still pending
-    // in the persistence context, and this UPDATE must run after it. Not
-    // clearAutomatically: that would detach the Event the caller goes on to save.
+    /** Sets an event's banner. Its bytes are stored once, whoever else shows the same picture. */
     @Transactional
     @Modifying(flushAutomatically = true)
-    @Query(value = "UPDATE events SET banner_image = :bytes WHERE event_id = :eventId", nativeQuery = true)
+    @Query(value = """
+        WITH stored AS (
+            INSERT INTO event_banners (banner_key, bytes)
+            SELECT encode(sha256(upload.bytes), 'hex'), upload.bytes
+            FROM (SELECT CAST(:bytes AS bytea) AS bytes) upload
+            ON CONFLICT (banner_key) DO UPDATE SET banner_key = EXCLUDED.banner_key
+            RETURNING banner_key)
+        UPDATE events SET banner_image = NULL, banner_key = stored.banner_key
+        FROM stored WHERE event_id = :eventId
+    """, nativeQuery = true)
     int writeBannerImage(@Param("eventId") UUID eventId, @Param("bytes") byte[] bytes);
 
-    // Its own statement rather than writeBannerImage(id, null): a null byte[]
-    // reaches the driver untyped, the same binding trap the CAST note at the top
-    // of this file describes.
     @Transactional
     @Modifying(flushAutomatically = true)
-    @Query(value = "UPDATE events SET banner_image = NULL WHERE event_id = :eventId", nativeQuery = true)
+    @Query(value = "UPDATE events SET banner_image = NULL, banner_key = NULL WHERE event_id = :eventId",
+            nativeQuery = true)
     int clearBannerImage(@Param("eventId") UUID eventId);
 
-    // ---- A series' banner (TIC-121) ---------------------------------------------
+    /**
+     * Shows one event's banner on another: its key, never a second copy. A
+     * source still holding its own bytes hands them to event_banners first,
+     * unless its banner was changed while this waited for its row.
+     */
+    @Transactional
+    @Modifying(flushAutomatically = true)
+    @Query(value = """
+        WITH stored AS (
+            INSERT INTO event_banners (banner_key, bytes)
+            SELECT encode(sha256(banner_image), 'hex'), banner_image FROM events
+            WHERE event_id = :sourceId AND banner_image IS NOT NULL
+            ON CONFLICT (banner_key) DO UPDATE SET banner_key = EXCLUDED.banner_key
+            RETURNING banner_key)
+        UPDATE events SET banner_image = NULL, banner_key = COALESCE(
+            (SELECT stored.banner_key FROM stored),
+            (SELECT source.banner_key FROM events source WHERE source.event_id = :sourceId))
+        WHERE event_id = :targetId OR (event_id = :sourceId AND banner_image IS NOT NULL)
+    """, nativeQuery = true)
+    int copyBannerImage(@Param("sourceId") UUID sourceId, @Param("targetId") UUID targetId);
 
     /**
-     * The md5 of an event's banner bytes, empty when it has none. Postgres
-     * hashes the bytes, so a 10 MB banner never crosses the wire to compare.
+     * What an event's banner is, wherever its bytes are: their SHA-256, empty
+     * when it has none. Postgres hashes the bytes an event still holds, so a
+     * 10 MB banner never crosses the wire to compare.
      */
-    @Query(value = "SELECT md5(banner_image) FROM events WHERE event_id = :eventId", nativeQuery = true)
+    @Query(value = "SELECT COALESCE(encode(sha256(banner_image), 'hex'), banner_key) FROM events "
+            + "WHERE event_id = :eventId", nativeQuery = true)
     Optional<String> findBannerHash(@Param("eventId") UUID eventId);
 
     /**
      * The series' dates that have not started (made or being made, not
-     * deleted) whose banner is exactly the given one: a null hash finds the
-     * dates with no banner. These are the dates still showing the series'
-     * banner; any other date was given its own. Same dates as
-     * {@link #findFutureSeriesDates}, narrowed by the hash.
+     * deleted) whose banner is exactly the given one ({@link #findBannerHash}):
+     * a null hash finds the dates with no banner. These are the dates still
+     * showing the series' banner; any other date was given its own. Same dates
+     * as {@link #findFutureSeriesDates}, narrowed by the hash.
      */
     @Query(value = """
         SELECT event_id FROM events
@@ -582,25 +624,41 @@ public interface EventRepository extends JpaRepository<Event, UUID> {
         AND deleted = false
         AND cancelled_at IS NULL
         AND start_date_time > :now
-        AND md5(banner_image) IS NOT DISTINCT FROM CAST(:hash AS text)
+        AND COALESCE(encode(sha256(banner_image), 'hex'), banner_key) IS NOT DISTINCT FROM CAST(:hash AS text)
     """, nativeQuery = true)
     List<UUID> findFutureSeriesDatesWithBanner(@Param("seriesId") UUID seriesId,
                                               @Param("now") LocalDateTime now,
                                               @Param("hash") String hash);
 
     /**
-     * Copies one event's banner bytes onto another inside Postgres, so the
-     * bytes are never read into the service. Like {@link #writeBannerImage} it
-     * touches neither version nor updated_at: the caller changes the target's
-     * mapped bannerContentType and updatedAt through the entity.
+     * Removes stored banners that no event names any more, at most {@code
+     * limit}; a deleted event names none. Safe on several replicas at once: a
+     * banner being set right now is locked, so it is passed over, and the
+     * foreign key refuses to remove one that was named meanwhile.
      */
     @Transactional
-    @Modifying(flushAutomatically = true)
+    default int deleteUnusedBanners(int limit) {
+        forgetBannersOfDeletedEvents();
+        return deleteBannersNobodyNames(limit);
+    }
+
+    /** First step of {@link #deleteUnusedBanners}; nothing else calls it. */
+    @Transactional
+    @Modifying
+    @Query(value = "UPDATE events SET banner_key = NULL WHERE deleted AND banner_key IS NOT NULL",
+            nativeQuery = true)
+    int forgetBannersOfDeletedEvents();
+
+    /** Second step of {@link #deleteUnusedBanners}; nothing else calls it. The batch is picked once (ARRAY). */
+    @Transactional
+    @Modifying
     @Query(value = """
-        UPDATE events SET banner_image = (SELECT s.banner_image FROM events s WHERE s.event_id = :sourceId)
-        WHERE event_id = :targetId
+        DELETE FROM event_banners WHERE banner_key = ANY (ARRAY(
+            SELECT b.banner_key FROM event_banners b
+            WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.banner_key = b.banner_key)
+            ORDER BY b.created_at LIMIT :limit FOR UPDATE SKIP LOCKED))
     """, nativeQuery = true)
-    int copyBannerImage(@Param("sourceId") UUID sourceId, @Param("targetId") UUID targetId);
+    int deleteBannersNobodyNames(@Param("limit") int limit);
 
     /**
      * The staff review queue (V17): events awaiting a decision, oldest

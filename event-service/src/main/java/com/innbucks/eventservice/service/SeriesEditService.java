@@ -935,10 +935,9 @@ public class SeriesEditService {
      * that has not started and still shows the series' banner. A date given its
      * own banner (through {@code POST /events/{id}/banner}) keeps it, reported
      * as {@link Outcome#KEPT_OWN}. "Still shows the series' banner" is the
-     * date's bytes being exactly the template's before this change, compared by
-     * md5 inside Postgres; a series with no banner yet reaches every date with
-     * none. The bytes are copied from the template inside Postgres, never read
-     * into the service.
+     * date's banner being exactly the template's before this change, compared by
+     * their hash; a series with no banner yet reaches every date with none. The
+     * bytes are stored once: each date names the template's.
      */
     public SeriesChangeDTO replaceSeriesBanner(UUID organizerUuid, boolean staff, UUID seriesId,
                                                MultipartFile banner) {

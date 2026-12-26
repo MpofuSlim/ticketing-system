@@ -381,9 +381,7 @@ public class SeriesDateGenerator {
         UUID dateId = date.getEventId();
 
         if (template.getBannerContentType() != null) {
-            eventRepository.findBannerImage(template.getEventId())
-                    .filter(bytes -> bytes.length > 0)
-                    .ifPresent(bytes -> eventRepository.writeBannerImage(dateId, bytes));
+            eventRepository.copyBannerImage(template.getEventId(), dateId);
         }
         if (terms != null) {
             termsAndQuestions.recordFirstVersion(dateId, terms);

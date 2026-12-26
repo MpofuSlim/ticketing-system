@@ -120,7 +120,6 @@ class SeriesDateGeneratorTest {
         when(events.findGeneratingDateIds(any(), any())).thenAnswer(inv -> stored.values().stream()
                 .filter(e -> SeriesState.GENERATING.equals(e.getSeriesState()))
                 .map(Event::getEventId).toList());
-        when(events.findBannerImage(template.getEventId())).thenReturn(Optional.of(new byte[]{1, 2, 3}));
         when(terms.currentText(template)).thenReturn("1. No refunds.");
         when(scanAssignments.findByEventId(template.getEventId())).thenReturn(List.of());
         when(salesAssignments.findByEventId(template.getEventId())).thenReturn(List.of());
@@ -191,7 +190,7 @@ class SeriesDateGeneratorTest {
         assertThat(date.getApprovedBy()).isEqualTo("reviewer@innbucks.co.zw");
         assertThat(date.getTermsVersion()).as("the template's current terms, as version 1").isEqualTo(1);
         verify(terms).recordFirstVersion(dateId, "1. No refunds.");
-        verify(events).writeBannerImage(eq(dateId), eq(new byte[]{1, 2, 3}));
+        verify(events).copyBannerImage(template.getEventId(), dateId);
         ArgumentCaptor<EventSalesWindowChange> change = ArgumentCaptor.forClass(EventSalesWindowChange.class);
         verify(windowChanges).save(change.capture());
         assertThat(change.getValue().getChangeType()).isEqualTo(EventSalesWindowChange.ChangeType.CREATED);
