@@ -847,8 +847,9 @@ spring:
             # and after a booking is confirmed it is the ONLY channel a refund
             # or dispute arrives on: a 429 here is never seen by
             # payment-service, and Paynow stops resending after ten tries.
-            # Only Paynow can spend it (nginx overwrites X-Real-IP); a forged
-            # update costs an indexed lookup and a hash check.
+            # Only Paynow can spend it (nginx overwrites X-Real-IP). A body is
+            # held to 64 KB whatever its content type, here and in
+            # payment-service (JsonBodySizeLimitWebFilter, RequestBodyLimitFilter).
             - id: paynow-result-write-route
               uri: lb://payment-service
               predicates:

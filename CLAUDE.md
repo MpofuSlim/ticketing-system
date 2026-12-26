@@ -3016,6 +3016,18 @@ layout at 5 MB itself, so its own 413 still answers between the two). A body
 with no length is counted as it streams; behind nginx every body has one.
 Counted on `gateway.request_too_large{kind=declared|streamed}`.
 
+- **The two payment webhooks are held to 64 KB whatever their content type**
+  (`WEBHOOK_PATHS`: `/payments/ecocash/notify`, `/payments/paynow/result`;
+  2026-12-25), a body with no content type or no length included. Partners post
+  there with no sign-in and payment-service reads the body whole as text; a real
+  update is under 2 KB. The path is matched decoded, as the routes match it.
+  payment-service bounds its own bodies too, before anything reads them
+  (`RequestBodyLimitFilter`: the same 64 KB there, 1 MiB elsewhere, the same
+  413), and `PaynowMessage` reads at most 100 fields. A new webhook that takes a
+  body with no sign-in goes in both lists.
+- **A `Content-Type` that can't be read is 415** (`content_type_invalid`,
+  2026-12-25). It was an unhandled exception: a 500 and a stack trace, on any
+  path.
 - **Uploads are never checked here**, only the two content types above, so no
   upload meets this limit: event and series banners, layout images and section
   photos (event-service, multipart, 10 MB file / 15 MB request), the shop-staff
@@ -3027,7 +3039,8 @@ Counted on `gateway.request_too_large{kind=declared|streamed}`.
   gets its own prefix here, never a raised default.
 - **Not verified:** loans (`/lending/**`, another repo); its JSON bodies are
   assumed small.
-- Pinned by `JsonBodySizeLimitTest`.
+- Pinned by `JsonBodySizeLimitTest` and payment-service's
+  `RequestBodyLimitFilterTest`.
 
 ## POS API keys — a machine sign-in for a merchant's till system (user-service V51)
 
