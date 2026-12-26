@@ -7,7 +7,6 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -26,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.IntFunction;
 
 /**
  * The on-sale queue (TIC-52): a buyer joins with their phone number, waits for
@@ -38,6 +38,10 @@ import java.util.UUID;
  * tens of thousands of buyers polling cost no event-service or database read.
  * Tokens and passes are 128 random bits; only their SHA-256 names a Redis key,
  * so neither appears in a key a log or a dump would show.
+ *
+ * <p>The queue has a size ({@link QueueProperties}): one that is full refuses
+ * new buyers (409 {@value #QUEUE_FULL}) and nobody who is already in it, and
+ * the places whose turn is over make room for them.
  */
 @Service
 @Slf4j
@@ -45,6 +49,7 @@ public class QueueService {
 
     public static final String NO_QUEUE = "NO_QUEUE";
     public static final String QUEUE_CLOSED = "QUEUE_CLOSED";
+    public static final String QUEUE_FULL = "QUEUE_FULL";
     public static final String ALREADY_IN_QUEUE = "ALREADY_IN_QUEUE";
     public static final String NOT_IN_QUEUE = "NOT_IN_QUEUE";
     public static final String QUEUE_UNAVAILABLE = "QUEUE_UNAVAILABLE";
@@ -53,6 +58,8 @@ public class QueueService {
 
     static final String NO_QUEUE_MESSAGE = "This event has no queue. Book your tickets directly.";
     static final String QUEUE_CLOSED_MESSAGE = "Tickets for this event are not on sale, so its queue is closed.";
+    static final String QUEUE_FULL_MESSAGE = "The queue for this event is full right now. Please try again in a "
+            + "few minutes.";
     static final String ALREADY_IN_QUEUE_MESSAGE = "This phone number is already in the queue for this event. "
             + "Carry on from the device you joined on.";
     static final String NOT_IN_QUEUE_MESSAGE = "You're not in the queue for this event. Join it again.";
@@ -65,29 +72,35 @@ public class QueueService {
     /** Why a booking on a queued event was refused; the {@code reason} tag. */
     enum Refusal { MISSING, INVALID, UNAVAILABLE }
 
+    /** When a buyer the queue had no room for should ask again. */
+    static final int FULL_RETRY_AFTER_SECONDS = 60;
+
+    /** Places looked at in one Redis script, a few milliseconds of it. */
+    static final int BATCH = 500;
+    /** Scripts a run of the job spends on one event: more places than the fastest queue lets through meanwhile. */
+    static final int BATCHES_A_RUN = 40;
+
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final QueueStore store;
+    private final QueueProperties settings;
+    private final QueueStore.Limits limits;
     private final Clock clock;
-    private final Duration passTtl;
-    private final Duration keyTtl;
     private final Map<String, Counter> joins = new LinkedHashMap<>();
     private final Map<Refusal, Counter> refusals = new EnumMap<>(Refusal.class);
     private final Counter admitted;
 
     @Autowired
-    public QueueService(QueueStore store, MeterRegistry registry,
-                        @Value("${app.booking.queue.pass-ttl:PT10M}") Duration passTtl,
-                        @Value("${app.booking.queue.key-ttl:P7D}") Duration keyTtl) {
-        this(store, registry, passTtl, keyTtl, Clock.systemUTC());
+    public QueueService(QueueStore store, MeterRegistry registry, QueueProperties settings) {
+        this(store, registry, settings, Clock.systemUTC());
     }
 
-    QueueService(QueueStore store, MeterRegistry registry, Duration passTtl, Duration keyTtl, Clock clock) {
+    QueueService(QueueStore store, MeterRegistry registry, QueueProperties settings, Clock clock) {
         this.store = store;
         this.clock = clock;
-        this.passTtl = passTtl;
-        this.keyTtl = keyTtl;
-        for (String outcome : new String[]{"joined", "rejoined", "already_in_queue"}) {
+        this.settings = settings;
+        this.limits = new QueueStore.Limits(settings.maxWaiting(), settings.maxPlaces());
+        for (String outcome : new String[]{"joined", "rejoined", "already_in_queue", "full"}) {
             joins.put(outcome, Counter.builder("booking.queue.join")
                     .description("Queue joins (TIC-52), by outcome").tag("outcome", outcome).register(registry));
         }
@@ -115,8 +128,9 @@ public class QueueService {
      * Joins the event's queue with an E.164 phone. A phone has one place: the
      * same phone with its own token gets its standing back; with no token (or
      * another) it is 409 {@value #ALREADY_IN_QUEUE}, unless that place's pass
-     * has run out, when it joins again at the back. {@code window} is the
-     * event's live sales window, asked by the caller.
+     * has run out, when it joins again at the back. No room for a new place is
+     * 409 {@value #QUEUE_FULL}. {@code window} is the event's live sales window,
+     * asked by the caller.
      */
     public Standing join(UUID eventId, String phone, String presentedToken, EventSalesWindowDTO window) {
         Integer rate = window == null ? null : window.getQueueAdmitPerMinute();
@@ -161,14 +175,23 @@ public class QueueService {
             }
             String token = randomToken();
             String entryHash = hash(token);
-            Double preOpenScore = opensAt != null && now < opensAt ? RANDOM.nextDouble() : null;
+            boolean beforeOpen = opensAt != null && now < opensAt;
+            Double preOpenScore = beforeOpen ? RANDOM.nextDouble() : null;
+            // A place taken before the open has to be there after it.
+            Duration life = beforeOpen ? settings.keyTtl().plusMillis(opensAt - now) : settings.keyTtl();
             Standing standing;
             try {
-                QueueStore.Join join = store.join(eventId, phone, entryHash, preOpenScore, now, config, keyTtl);
+                QueueStore.Join join = store.join(eventId, phone, entryHash, preOpenScore, now, config, limits, life);
                 if (join.outcome() == QueueStore.JoinOutcome.EXISTS) {
                     // Another join for the phone won the race.
                     joins.get("already_in_queue").increment();
                     throw new ApiProblemException(HttpStatus.CONFLICT, ALREADY_IN_QUEUE, ALREADY_IN_QUEUE_MESSAGE);
+                }
+                if (join.outcome() == QueueStore.JoinOutcome.FULL) {
+                    joins.get("full").increment();
+                    log.debug("Queue join refused, no room eventId={}", eventId);
+                    throw new ApiProblemException(HttpStatus.CONFLICT, QUEUE_FULL, QUEUE_FULL_MESSAGE,
+                            Map.of("retryAfterSeconds", FULL_RETRY_AFTER_SECONDS));
                 }
                 standing = standing(eventId, entryHash, token, new QueueStore.Entry(phone, null, null), now);
             } catch (ApiProblemException ex) {
@@ -182,7 +205,7 @@ public class QueueService {
             }
             joins.get("joined").increment();
             log.info("Queue joined eventId={} phone={} beforeOpen={}", eventId, MsisdnMasking.mask(phone),
-                    preOpenScore != null);
+                    beforeOpen);
             return standing;
         });
     }
@@ -200,16 +223,18 @@ public class QueueService {
     /** Where the holder of {@code token} stands now; gives the pass when it is their turn. Redis only. */
     public Standing status(UUID eventId, String token) {
         if (token == null || token.isBlank()) {
-            throw new ApiProblemException(HttpStatus.NOT_FOUND, NOT_IN_QUEUE, NOT_IN_QUEUE_MESSAGE);
+            throw notInQueue();
         }
         String entryHash = hash(token);
         long now = clock.millis();
         return guarded(() -> {
-            QueueStore.Entry entry = store.entry(eventId, entryHash)
-                    .orElseThrow(() -> new ApiProblemException(HttpStatus.NOT_FOUND, NOT_IN_QUEUE,
-                            NOT_IN_QUEUE_MESSAGE));
+            QueueStore.Entry entry = store.entry(eventId, entryHash).orElseThrow(QueueService::notInQueue);
             return standing(eventId, entryHash, null, entry, now);
         });
+    }
+
+    private static ApiProblemException notInQueue() {
+        return new ApiProblemException(HttpStatus.NOT_FOUND, NOT_IN_QUEUE, NOT_IN_QUEUE_MESSAGE);
     }
 
     private Standing standing(UUID eventId, String entryHash, String newToken, QueueStore.Entry entry, long now) {
@@ -227,22 +252,19 @@ public class QueueService {
             return new Standing(WAITING_FOR_OPEN, utc(opensAt), null, null, (int) Math.min(60, Math.max(5, seconds)),
                     newToken, null, null);
         }
-        Optional<Long> rank = store.rank(eventId, entryHash);
-        if (rank.isEmpty()) {
-            throw new ApiProblemException(HttpStatus.NOT_FOUND, NOT_IN_QUEUE, NOT_IN_QUEUE_MESSAGE);
-        }
-        long through = (long) Math.floor(store.admitted(eventId));
-        if (rank.get() < through) {
+        QueueStore.Place place = store.place(eventId, entryHash).orElseThrow(QueueService::notInQueue);
+        long through = (long) Math.floor(place.admitted());
+        if (place.rank() < through) {
             String pass = randomToken();
-            long expires = now + passTtl.toMillis();
+            long expires = now + settings.passTtl().toMillis();
             QueueStore.IssuedPass issued = store.issuePass(eventId, entryHash, entry.phone(), pass, hash(pass),
-                    expires, passTtl, keyTtl);
+                    expires, settings.passTtl(), settings.keyTtl()).orElseThrow(QueueService::notInQueue);
             if (issued.newlyIssued()) {
                 admitted.increment();
             }
             return new Standing(ADMITTED, null, null, null, null, newToken, issued.pass(), utc(issued.expiresAt()));
         }
-        long position = rank.get() - through + 1;
+        long position = place.rank() - through + 1;
         int rate = config == null || config.ratePerMinute() <= 0 ? 1 : config.ratePerMinute();
         long wait = (long) Math.ceil(position * 60.0 / rate);
         int poll = (int) Math.min(30, Math.max(5, wait / 10));
@@ -282,29 +304,54 @@ public class QueueService {
     }
 
     /**
-     * Moves one event's line forward (the admission job). {@code window} is
-     * the event's live sales window; null = event-service did not answer, so
-     * the line holds. Returns false when the event no longer has a live queue,
-     * so the job forgets it.
+     * Moves one event's line forward and lets go of the places whose turn is
+     * over (the admission job). {@code window} is the event's live sales
+     * window; null = event-service did not answer, so the line holds. An event
+     * that is not on sale any more, or has no queue, keeps its line for
+     * {@code keep-after-close} and then nothing of it is left in Redis.
      */
-    public boolean advance(UUID eventId, EventSalesWindowDTO window) {
+    public void advance(UUID eventId, EventSalesWindowDTO window) {
         if (window == null) {
-            return true;
+            return;
         }
         Integer rate = window.getQueueAdmitPerMinute();
         String status = window.getStatus();
         boolean live = rate != null && (EventSalesWindowDTO.ON_SALE.equals(status)
                 || EventSalesWindowDTO.NOT_YET_ON_SALE.equals(status)
                 || EventSalesWindowDTO.SALES_PAUSED.equals(status));
+        long now = clock.millis();
         if (!live) {
-            store.forgetEvent(eventId);
-            return false;
+            int places = stepByStep(skip -> store.close(eventId, now, settings.keepAfterClose(), BATCH,
+                    settings.keyTtl()));
+            if (places > 0) {
+                log.info("Queue of an event that is not on sale cleared eventId={} status={} places={}", eventId,
+                        status, places);
+            }
+            return;
         }
         Long opensAt = window.getSalesStartDateTime() == null ? null
                 : window.getSalesStartDateTime().toInstant(ZoneOffset.UTC).toEpochMilli();
-        int moving = EventSalesWindowDTO.ON_SALE.equals(status) ? rate : 0;
-        store.advance(eventId, moving, clock.millis(), new QueueStore.Config(rate, opensAt), keyTtl);
-        return true;
+        boolean moving = EventSalesWindowDTO.ON_SALE.equals(status);
+        store.advance(eventId, moving ? rate : 0, now, new QueueStore.Config(rate, opensAt), settings.keyTtl());
+        if (moving) {
+            stepByStep(skip -> store.giveUpPastTurns(eventId, now, settings.turnTtl(), skip, BATCH,
+                    settings.keyTtl()));
+        }
+    }
+
+    /** Runs {@code step} until it is done, or until this run has done its share; how many places went. */
+    private static int stepByStep(IntFunction<QueueStore.Step> step) {
+        int given = 0;
+        int kept = 0;
+        for (int i = 0; i < BATCHES_A_RUN; i++) {
+            QueueStore.Step done = step.apply(kept);
+            given += done.given();
+            kept += done.kept();
+            if (done.done()) {
+                break;
+            }
+        }
+        return given;
     }
 
     private static boolean passRanOut(QueueStore.Entry entry, long now) {
