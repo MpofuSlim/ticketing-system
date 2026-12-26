@@ -292,11 +292,47 @@ class SalesAgentsPostgresIT extends BookingStockPostgresTestBase {
     }
 
     @Test
+    void anOnlineSalesId_saysTheSaleIsPaid_andOpensNoneOfItsTickets() throws Exception {
+        UUID booking = sold(sell(agentBearer(), "+263772000001", 2, "ONLINE", null));
+        mvc.perform(patch("/bookings/internal/" + booking + "/confirm").header("X-Internal-Token", internalToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"paymentRail\":\"ECOCASH\"}"))
+                .andExpect(status().isOk());
+
+        // The agent holds this id: POST /payments takes it. The cell's id links
+        // are open here, as they are by default.
+        mvc.perform(get("/bookings/public/" + booking))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.data.items", hasSize(2)))
+                .andExpect(jsonPath("$.data.items[0].ticketNumber").doesNotExist())
+                .andExpect(jsonPath("$.data.items[0].qrCode").doesNotExist())
+                .andExpect(jsonPath("$.data.items[1].ticketNumber").doesNotExist())
+                .andExpect(jsonPath("$.data.items[1].qrCode").doesNotExist());
+        mvc.perform(get("/bookings/" + booking + "/tickets")).andExpect(status().isNotFound());
+        for (Map<String, Object> item : jdbc.queryForList(
+                "SELECT id, ticket_number FROM booking_items WHERE booking_id = ?", booking)) {
+            for (String path : List.of(
+                    "/bookings/" + booking + "/tickets/" + item.get("ticket_number") + "/qr.png",
+                    "/bookings/tickets/" + item.get("id"),
+                    "/bookings/tickets/" + item.get("id") + "/qr.png")) {
+                mvc.perform(get(path)).andExpect(status().isNotFound());
+            }
+        }
+        // The buyer's link, which goes to the buyer alone, opens them all.
+        String token = jdbc.queryForObject("SELECT link_token FROM bookings WHERE id = ?", String.class, booking);
+        mvc.perform(get("/bookings/view/" + token + "/tickets")).andExpect(status().isOk());
+
+        // The organizer's own box office sale follows the switch, as before.
+        UUID own = sold(sell(organizerBearer(), "+263772000003", 1, null, null));
+        mvc.perform(get("/bookings/" + own + "/tickets")).andExpect(status().isOk());
+    }
+
+    @Test
     void theAgentSeesOnlyTheirSales_theOrganizerSeesEveryAgent_andRecordsHandovers() throws Exception {
         MvcResult keptSale = sell(agentBearer(), "+263772004567", 2, null, null);
         UUID kept = sold(keptSale);
-        // A cash sale's answer names no booking or ticket id: either opens the
-        // tickets' page while the cell's id links are open.
+        // A cash sale's answer names no booking or ticket id: the agent has no
+        // use for either.
         String keptBody = keptSale.getResponse().getContentAsString();
         assertThat((Object) JsonPath.read(keptBody, "$.data.id")).isNull();
         assertThat(keptBody).doesNotContain(kept.toString()).doesNotContain("bookingItemId");

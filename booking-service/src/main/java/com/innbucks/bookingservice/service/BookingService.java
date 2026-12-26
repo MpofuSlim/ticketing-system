@@ -1922,7 +1922,10 @@ public class BookingService {
             log.info("Public booking lookup by id refused, id links closed for it bookingId={}", bookingId);
             throw new com.innbucks.bookingservice.exception.NotFoundException("Booking not found");
         }
-        return toPublicDTO(booking);
+        // A sales agent keeps the id of an online sale (POST /payments takes
+        // it), and its tickets are the buyer's alone: by id the view still says
+        // how the sale stands, and shows no ticket (IdLinkPolicy.opensTickets).
+        return toPublicDTO(booking, booking.getSoldByAgentId() == null);
     }
 
     /**
@@ -1934,7 +1937,8 @@ public class BookingService {
             throw new com.innbucks.bookingservice.exception.NotFoundException("Booking not found");
         }
         return toPublicDTO(bookingRepository.findByLinkTokenWithItems(viewToken)
-                .orElseThrow(() -> new com.innbucks.bookingservice.exception.NotFoundException("Booking not found")));
+                .orElseThrow(() -> new com.innbucks.bookingservice.exception.NotFoundException("Booking not found")),
+                true);
     }
 
     /**
@@ -1942,15 +1946,18 @@ public class BookingService {
      * lookup. Drops userEmail / phoneNumber / tenantUserUuid / pointsUsed /
      * cashAmount / updatedAt vs {@link #toDTO}; keeps the tickets (+ QR) so a
      * magic-link view can still render the e-tickets.
+     *
+     * @param withTickets false leaves every ticket number and QR out, as for an
+     *        unpaid booking: a sales agent's sale read by its id
      */
-    private PublicBookingResponseDTO toPublicDTO(Booking booking) {
+    private PublicBookingResponseDTO toPublicDTO(Booking booking, boolean withTickets) {
         // The ticket number + QR are the gate-entry credential. Only a CONFIRMED
         // (paid) booking may expose them: a PENDING (unpaid, still-held) or
         // CANCELLED booking still renders publicly (status, amount, seats) but
         // withholds the scannable credential, so an unpaid/void booking can never
         // produce a live ticket via the by-UUID magic link. Mirrors the CONFIRMED
         // gate already enforced by TicketController / the ticket-scan path.
-        boolean confirmed = booking.getStatus() == Booking.BookingStatus.CONFIRMED;
+        boolean showTickets = withTickets && booking.getStatus() == Booking.BookingStatus.CONFIRMED;
         List<BookingItemDTO> itemDTOs = booking.getItems() == null
                 ? List.of()
                 : booking.getItems().stream()
@@ -1970,8 +1977,8 @@ public class BookingService {
                             .fareType(i.getFareType())
                             .fareName(i.getFareName())
                             .discountAmount(i.getDiscountAmount())
-                            .ticketNumber(confirmed ? i.getTicketNumber() : null)
-                            .qrCode(confirmed ? qrCodeGenerator.toDataUri(i.getTicketNumber()) : null)
+                            .ticketNumber(showTickets ? i.getTicketNumber() : null)
+                            .qrCode(showTickets ? qrCodeGenerator.toDataUri(i.getTicketNumber()) : null)
                             // Name only — public view; attendee contact stays server-side.
                             .attendeeName(i.getAttendeeName())
                             .build())

@@ -137,6 +137,29 @@ class BookingLinkTokenServiceTest {
     }
 
     @Test
+    void anAgentsSale_byId_saysHowItStands_andShowsNoTicket_whileTheBuyersTokenShowsThemAll() {
+        Booking sale = booking(LocalDateTime.of(2026, 11, 20, 8, 0));
+        sale.setSoldByAgentId(UUID.randomUUID());
+        when(bookingRepo.findByIdWithItems(sale.getId())).thenReturn(Optional.of(sale));
+        when(bookingRepo.findByLinkTokenWithItems(TOKEN)).thenReturn(Optional.of(sale));
+        BookingService service = service(IdLinkPolicy.OPEN);
+
+        PublicBookingResponseDTO byId = service.getBookingByIdPublic(sale.getId());
+
+        // A screen that follows an online sale by its id still sees it paid.
+        assertThat(byId.getStatus()).isEqualTo(Booking.BookingStatus.CONFIRMED);
+        assertThat(byId.getItems()).singleElement().satisfies(item -> {
+            assertThat(item.getCategoryName()).isEqualTo("VIP");
+            assertThat(item.getTicketNumber()).isNull();
+            assertThat(item.getQrCode()).isNull();
+        });
+        assertThat(service.getBookingByTokenPublic(TOKEN).getItems()).singleElement().satisfies(item -> {
+            assertThat(item.getTicketNumber()).isEqualTo("20261103-CH2F0-5V7CB");
+            assertThat(item.getQrCode()).startsWith("data:image/png;base64,");
+        });
+    }
+
+    @Test
     void legacy_keepsTheViewById_forBookingsMadeBeforeTheCutOver_only() {
         IdLinkPolicy legacy = new IdLinkPolicy(IdLinkPolicy.Mode.LEGACY, LocalDateTime.of(2026, 11, 10, 8, 0), null);
         Booking old = booking(LocalDateTime.of(2026, 11, 9, 23, 0));

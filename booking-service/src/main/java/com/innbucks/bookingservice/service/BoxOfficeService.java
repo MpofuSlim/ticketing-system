@@ -131,12 +131,10 @@ public class BoxOfficeService {
      * every ticket they sold could walk in on them first. The buyer gets the
      * tickets on their own phone.
      *
-     * <p>No record id either, because an id still opens a ticket page while
-     * the cell's id links are open ({@code app.booking.id-links}): no
-     * ticket's {@code bookingItemId}, and no booking {@code id} on a cash
-     * sale. An online sale keeps its {@code id}, which {@code POST /payments}
-     * needs; once it is paid, only {@code legacy} or {@code closed} id links
-     * keep that id from opening its tickets. The booking's view token is
+     * <p>No record id either: no ticket's {@code bookingItemId}, and no
+     * booking {@code id} on a cash sale. An online sale keeps its {@code id},
+     * which {@code POST /payments} needs; no id opens an agent's sale's
+     * tickets ({@link IdLinkPolicy#opensTickets}). The booking's view token is
      * never in a seller's answer (BookingService.toSellerDTO).
      */
     static BookingResponseDTO withoutEntryCredentials(BookingResponseDTO dto, boolean online) {

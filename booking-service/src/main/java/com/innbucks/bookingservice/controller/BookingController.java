@@ -727,7 +727,8 @@ public class BookingController {
                     + "`viewToken` on the `POST /bookings` response instead of the booking id. The id is on staff "
                     + "screens, scan reports and logs, so anyone who reads it can open this view and its QR codes. "
                     + "This route closes behind `app.booking.id-links` (404, like an unknown id) once every client "
-                    + "polls by token.")
+                    + "polls by token. A sale made by a sales agent shows its status here and no ticket: "
+                    + "`ticketNumber` and `qrCode` are null, as on an unpaid booking.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200", description = "Booking returned (trimmed view)",
