@@ -6817,7 +6817,8 @@ banner, or its own description, keeps it.** Asked for by the Foundry portal
 team (2026-11-27); owner's go: "keep their own". `SeriesEditService.replaceSeriesBanner`
 / `clearSeriesBanner`, same writers as every series edit (organizer,
 SUPER_ADMIN, PRODUCT_MANAGER), behind `EVENTS_SERIES_ENABLED`. POST, never PUT,
-for the Cloudflare reason ("Cloudflare blocks `PUT` + multipart").
+for the Cloudflare reason ("Cloudflare blocks `PUT` + multipart"). It waits its
+turn with every other banner ("Uploads to event-service wait in a line").
 
 - **"Still shows the series' banner" = the date's bytes are exactly the
   template's before this change**, compared by md5 inside Postgres
@@ -7343,9 +7344,10 @@ The `url` a client gets is opaque, so moving to S3 later needs no app change.
   bus layout.
 - **The size is read from the header before decoding**, so a small file that
   claims to be enormous never allocates its pixels. Large images are decoded at
-  every n-th pixel (still at least 2048 wide, at most 8 megapixels decoded), and
-  **one image is processed at a time** (a fair semaphore; a 20 s wait, then
-  `503 IMAGE_BUSY`).
+  every n-th pixel (still at least 2048 wide, at most 8 megapixels decoded), in
+  at most 32 passes (a progressive JPEG is drawn once per pass; encoders write
+  about ten), and **one image is processed at a time**, each upload in its turn
+  ("Uploads to event-service wait in a line", below).
 - **Every image is re-encoded from its pixels alone**, which drops EXIF/GPS,
   comments, profiles and anything after the image: JPEG at 0.85, or PNG when it
   has transparency (Java writes no WebP without a native library). Served at
@@ -7435,6 +7437,54 @@ view".** Asked for by the Foundry portal ("See your seat before the day",
   foreign key refuses and the catch logs).
 - Pinned by `SeatingLayoutImagePostgresIT` (the photo cases) and
   `LayoutBodySizeFilterTest`.
+
+## Uploads to event-service wait in a line (event-service, api-gateway)
+
+**An uploaded image (a map image, a view photo, an event's or a series' banner)
+waits for its turn in a line of at most 32, at most 16 of them from one account,
+for at most 20 seconds; its file is read into memory only when its turn comes.**
+Review batch 3, no ticket (owner: these batches run without tickets). An upload
+holds a request thread and up to 10 MB of memory, and event-service needs both
+for everything else it answers: event pages, and the question every booking asks
+before it sells.
+
+- **Two lines per replica** (`upload/UploadLine`):
+  - map images and view photos, **one at a time** (`SeatingLayoutImageService`):
+    decoding and encoding one takes tens of megabytes and a second or two;
+  - banners, **three at a time** (`UploadLine.BANNERS`, asked by the
+    controllers of event create, banner replace and series banner). They are
+    stored as sent, and each write holds one of the service's 10 database
+    connections. An event created without a banner never waits.
+- **Told at once, or after 20 seconds:** an account's 17th upload at the same
+  time is **429**, "You're already uploading 16 images. Wait for one to finish,
+  then send the next."; a full line, or a turn that does not come in 20 seconds,
+  is **503**, "Another image is being processed. Try again in a moment.". Both
+  carry `data.errorCode: IMAGE_BUSY`, and nothing was stored. An account's own
+  excess is a 429 because a 5xx for it would page `HighHttp5xxRate`.
+- **Refused before the line, without reading the file:** what its size and first
+  12 bytes say (empty, over 10 MB, not a PNG, JPEG or WebP) and everything about
+  the layout (not found, not yours, not a draft, no such section).
+- **Rules not to break:** no transaction is open while an upload waits (it would
+  hold a connection); never read the file (`getBytes`) before its turn; a new
+  upload path in this service goes through a line, and matches the gateway's
+  upload route.
+- **The gateway: `event-uploads-route`** (POST and PUT with a `multipart/*`
+  Content-Type on `/events/**` and `/seating-layouts/**`), per session, 2 a
+  second with a burst of 30 (`EVENT_UPLOADS_RATE_LIMIT_*`), still limited per
+  replica when Redis is down, after the two event deny routes and ahead of
+  `event-service-route` and `event-seating-layouts-route`. JSON on the same
+  paths keeps those routes' 50 a second.
+- **What clients notice:** `IMAGE_BUSY` can come at once, as a 429 or a 503, and
+  now also on a banner and on creating an event with one: wait a few seconds and
+  send the same upload again. Above 2 uploads a second (after 30) the gateway's
+  own 429. One upload at a time meets none of these.
+- **Deploy:** event-service and api-gateway, either order, no migration.
+  Rollback is a clean `set image` of either.
+- Pinned by `UploadLineTest` (length, one account's share, order, waiting,
+  giving a place back), `BannerUploadsTest`, `LayoutImageProcessorTest` (the
+  passes), `SeatingLayoutImagePostgresIT` (what is refused before the file is
+  read; twenty uploads at once, one file in memory) and `GatewayRouteTableTest`
+  (which requests take the route).
 
 ## Seating plans: blocks on an approved map, and their stock (booking-service V38, TIC-6)
 

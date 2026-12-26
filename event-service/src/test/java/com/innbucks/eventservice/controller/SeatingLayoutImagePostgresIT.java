@@ -25,11 +25,21 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -89,10 +99,14 @@ class SeatingLayoutImagePostgresIT extends PostgresIntegrationTestBase {
     }
 
     private String newLayout() throws Exception {
-        String venueId = data(mvc.perform(post("/venues").with(me()).contentType(MediaType.APPLICATION_JSON)
+        return newLayout(me());
+    }
+
+    private String newLayout(RequestPostProcessor who) throws Exception {
+        String venueId = data(mvc.perform(post("/venues").with(who).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"Stadium " + tag + "\",\"city\":\"Harare\"}"))
                 .andExpect(status().isCreated()).andReturn()).get("venueId").asText();
-        return data(mvc.perform(post("/seating-layouts").with(me()).contentType(MediaType.APPLICATION_JSON)
+        return data(mvc.perform(post("/seating-layouts").with(who).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"venueId\":\"" + venueId + "\",\"name\":\"Football " + tag + "\",\"content\":"
                                 + JSON.writeValueAsString(LayoutFixtures.stadium()) + "}"))
                 .andExpect(status().isCreated()).andReturn()).get("layoutId").asText();
@@ -236,6 +250,106 @@ class SeatingLayoutImagePostgresIT extends PostgresIntegrationTestBase {
         mvc.perform(multipart("/seating-layouts/" + layoutId + "/versions/1/image")
                         .file(new MockMultipartFile("image", "x.png", "image/png", png(900, 600, 80))))
                 .andExpect(status().isUnauthorized());
+    }
+
+    /** An upload whose file says when it is read, and can keep its reader waiting. */
+    private static final class WatchedFile extends MockMultipartFile {
+
+        private final AtomicInteger reading;
+        private final AtomicInteger most;
+        private final CountDownLatch goOn;
+
+        WatchedFile(byte[] content, AtomicInteger reading, AtomicInteger most, CountDownLatch goOn) {
+            super("image", "x.png", "image/png", content);
+            this.reading = reading;
+            this.most = most;
+            this.goOn = goOn;
+        }
+
+        @Override
+        public byte[] getBytes() throws IOException {
+            most.accumulateAndGet(reading.incrementAndGet(), Math::max);
+            try {
+                assertThat(goOn.await(30, TimeUnit.SECONDS)).isTrue();
+                return super.getBytes();
+            } catch (InterruptedException e) {
+                throw new IOException(e);
+            } finally {
+                reading.decrementAndGet();
+            }
+        }
+    }
+
+    @Test
+    void whatRefusesAnUpload_isAskedBeforeItsFileIsRead() throws Exception {
+        String layoutId = newLayout();
+        AtomicInteger read = new AtomicInteger();
+        CountDownLatch open = new CountDownLatch(0);
+        WatchedFile svg = new WatchedFile("<svg xmlns=\"x\"/>".getBytes(StandardCharsets.UTF_8),
+                new AtomicInteger(), read, open);
+        mvc.perform(multipart("/seating-layouts/" + layoutId + "/versions/1/image").file(svg).with(me()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.errorCode").value("IMAGE_TYPE"));
+        WatchedFile image = new WatchedFile(png(900, 600, 91), new AtomicInteger(), read, open);
+        mvc.perform(multipart("/seating-layouts/" + layoutId + "/versions/1/image").file(image)
+                .with(as(UUID.randomUUID(), "EVENT_ORGANIZER"))).andExpect(status().isNotFound());
+        mvc.perform(multipart("/seating-layouts/" + layoutId + "/versions/1/sections/B99/view-photo").file(image)
+                .with(me())).andExpect(status().isNotFound());
+        assertThat(read.get()).isZero();
+
+        mvc.perform(multipart("/seating-layouts/" + layoutId + "/versions/1/image").file(image).with(me()))
+                .andExpect(status().isOk());
+        assertThat(read.get()).isEqualTo(1);
+    }
+
+    @Test
+    void manyUploadsAtOnce_areReadOneAtATime_andOneOrganizerLeavesRoomForTheOthers() throws Exception {
+        String mine = newLayout();
+        UUID neighbour = UUID.randomUUID();
+        String theirs = newLayout(as(neighbour, "EVENT_ORGANIZER"));
+        AtomicInteger reading = new AtomicInteger();
+        AtomicInteger most = new AtomicInteger();
+        CountDownLatch goOn = new CountDownLatch(1);
+        ExecutorService browsers = Executors.newFixedThreadPool(24);
+        try {
+            List<Future<MvcResult>> uploads = new ArrayList<>();
+            for (int i = 0; i < 20; i++) {
+                WatchedFile file = new WatchedFile(png(600, 400, 100 + i), reading, most, goOn);
+                uploads.add(browsers.submit(() -> mvc.perform(multipart("/seating-layouts/" + mine
+                        + "/versions/1/image").file(file).with(me())).andReturn()));
+            }
+            // 16 of theirs wait or are worked on; the other four are told at once, while nothing has finished.
+            awaitTrue(() -> uploads.stream().filter(Future::isDone).count() == 4);
+            for (Future<MvcResult> refused : uploads.stream().filter(Future::isDone).toList()) {
+                assertThat(refused.get().getResponse().getStatus()).isEqualTo(429);
+                assertThat(data(refused.get()).get("errorCode").asText()).isEqualTo("IMAGE_BUSY");
+            }
+            // A neighbour still gets in line, and everything else still answers.
+            WatchedFile file = new WatchedFile(png(600, 400, 130), reading, most, goOn);
+            Future<MvcResult> neighbours = browsers.submit(() -> mvc.perform(multipart("/seating-layouts/" + theirs
+                    + "/versions/1/image").file(file).with(as(neighbour, "EVENT_ORGANIZER"))).andReturn());
+            mvc.perform(get("/seating-layouts/" + mine).with(me())).andExpect(status().isOk());
+            assertThat(neighbours.isDone()).isFalse();
+
+            goOn.countDown();
+            assertThat(neighbours.get(60, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(200);
+            int saved = 0;
+            for (Future<MvcResult> upload : uploads) {
+                saved += upload.get(60, TimeUnit.SECONDS).getResponse().getStatus() == 200 ? 1 : 0;
+            }
+            assertThat(saved).isEqualTo(16);
+            assertThat(most.get()).as("files in memory at once").isEqualTo(1);
+        } finally {
+            goOn.countDown();
+            browsers.shutdownNow();
+        }
+    }
+
+    private static void awaitTrue(BooleanSupplier condition) throws InterruptedException {
+        for (int i = 0; i < 4000 && !condition.getAsBoolean(); i++) {
+            Thread.sleep(5);
+        }
+        assertThat(condition.getAsBoolean()).isTrue();
     }
 
     @Test

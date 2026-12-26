@@ -25,8 +25,6 @@ import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Semaphore;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Turns an uploaded venue image into the files we serve (TIC-2).
@@ -41,8 +39,10 @@ import java.util.concurrent.TimeUnit;
  *       small file that claims to be enormous never allocates its pixels.</li>
  *   <li><b>Large images are decoded at reduced size</b> (every n-th pixel, so
  *       the decoded image is at least {@link LayoutImages#LARGE} wide and at most
- *       {@link #MAX_DECODED_PIXELS}), and <b>one image is processed at a time</b>
- *       ({@link #GATE}), so uploads cannot together exhaust the heap.</li>
+ *       {@link #MAX_DECODED_PIXELS}), and in at most {@link #MAX_PASSES}
+ *       passes. That is still tens of megabytes and a second or two, so the
+ *       caller processes one image at a time
+ *       ({@link com.innbucks.eventservice.upload.UploadLine}).</li>
  *   <li><b>Every image is re-encoded</b> from its pixels alone, which drops
  *       location data, comments, colour profiles and anything hidden after the
  *       image: JPEG at {@link #JPEG_QUALITY}, or PNG when it has transparency.
@@ -60,10 +60,14 @@ public class LayoutImageProcessor {
     public static final int MIN_WIDTH = 512;
     static final long MAX_DECODED_PIXELS = 8_000_000L;
     static final float JPEG_QUALITY = 0.85f;
-    /** How long an upload waits for the one before it to finish. */
-    static final long WAIT_SECONDS = 20;
-
-    private static final Semaphore GATE = new Semaphore(1, true);
+    /**
+     * A progressive JPEG is drawn once per pass, so the passes have a limit as
+     * the pixels do. Encoders write about ten; whatever a file has after this
+     * many is left out.
+     */
+    static final int MAX_PASSES = 32;
+    /** Enough of a file to tell its format ({@link #format}). */
+    public static final int SIGNATURE_BYTES = 12;
 
     /** What a stored image is: its key and one file per width. */
     public record Processed(String key, int width, int height, List<ImageFile> files) {
@@ -91,42 +95,28 @@ public class LayoutImageProcessor {
         }
     }
 
-    /** Refuses an empty, oversized or unsupported upload before any decoding. */
-    public static void requireAcceptable(byte[] upload) {
-        if (upload == null || upload.length == 0) {
+    /**
+     * Refuses an empty, oversized or unsupported upload by its size and its
+     * first {@link #SIGNATURE_BYTES} bytes, before the file is read.
+     */
+    public static void requireAcceptable(long size, byte[] firstBytes) {
+        if (size <= 0) {
             throw refusal("IMAGE_REQUIRED", "Choose an image to upload.");
         }
-        if (upload.length > MAX_BYTES) {
+        if (size > MAX_BYTES) {
             throw refusal("IMAGE_TOO_LARGE", "The image is larger than 10 MB. A PNG or JPEG about 2048 pixels "
                     + "wide is enough.");
         }
-        format(upload);
+        format(firstBytes);
     }
 
     /**
      * The image's files. Throws a 400 for anything that is not a readable PNG,
-     * JPEG or WebP within the limits, and a 503 when another image has been
-     * processing for {@link #WAIT_SECONDS}.
+     * JPEG or WebP within the limits.
      */
     public Processed process(byte[] upload) {
-        requireAcceptable(upload);
-        Format format = format(upload);
-        boolean acquired;
-        try {
-            acquired = GATE.tryAcquire(WAIT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            acquired = false;
-        }
-        if (!acquired) {
-            throw new ApiProblemException(HttpStatus.SERVICE_UNAVAILABLE, "IMAGE_BUSY",
-                    "Another image is being processed. Try again in a moment.");
-        }
-        try {
-            return encode(hash(upload), decode(upload, format));
-        } finally {
-            GATE.release();
-        }
+        requireAcceptable(upload == null ? 0 : upload.length, upload);
+        return encode(hash(upload), decode(upload, format(upload)));
     }
 
     // ---------------------------------------------------------------- decode
@@ -172,6 +162,7 @@ public class LayoutImageProcessor {
             if (step > 1) {
                 param.setSourceSubsampling(step, step, 0, 0);
             }
+            param.setSourceProgressivePasses(0, MAX_PASSES);
             BufferedImage image = reader.read(0, param);
             if (image == null) {
                 throw unreadable();

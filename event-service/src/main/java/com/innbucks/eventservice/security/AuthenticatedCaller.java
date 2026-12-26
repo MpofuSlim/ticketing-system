@@ -43,6 +43,12 @@ public final class AuthenticatedCaller {
         return readUuid(auth, AuthDetailsKeys.ORGANIZER_UUID);
     }
 
+    /** Whose session this is, for counting what one account does: its id, else its login. */
+    public static Object account(Authentication auth) {
+        UUID id = userUuid(auth);
+        return id != null || auth == null ? id : auth.getName();
+    }
+
     /** The session's {@code phoneNumber} claim, or null. */
     @SuppressWarnings("unchecked")
     public static String phoneNumber(Authentication auth) {

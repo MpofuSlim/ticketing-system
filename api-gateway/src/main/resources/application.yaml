@@ -541,6 +541,26 @@ spring:
               predicates:
                 - Path=/events/*/availability/**
 
+            # An upload to event-service: an event with its banner, a banner, a map
+            # image, a view photo. Each is up to 15 MB that has to be received and
+            # stored, so a session gets 2 a second (burst 30), not the 50 of the two
+            # routes below. Whatever the server would read as a multipart body
+            # matches; JSON on the same paths does not.
+            - id: event-uploads-route
+              uri: lb://event-service
+              predicates:
+                - Path=/events/**,/seating-layouts/**
+                - Method=POST,PUT
+                - Header=Content-Type, (?i)multipart/.*
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${EVENT_UPLOADS_RATE_LIMIT_REPLENISH_PER_SECOND:2}
+                    redis-rate-limiter.burstCapacity: ${EVENT_UPLOADS_RATE_LIMIT_BURST_CAPACITY:30}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@gatewayKeyResolver}"
+                    rate-limiter: "#{@resilientRedisRateLimiter}"
+
             - id: event-service-route
               uri: lb://event-service
               predicates:
