@@ -123,6 +123,20 @@ public class BoxOfficeService {
         return sold;
     }
 
+    /** A sale as its seller reads it, and whether the buyer pays online. */
+    public record Sale(BookingResponseDTO answer, boolean online) {
+    }
+
+    /**
+     * What {@link #sell} answered for a sale it made, for a retry of the request
+     * that made it (the same Idempotency-Key, so the same seller).
+     */
+    public Sale soldEarlier(String confirmationNumber) {
+        BookingService.CreatedSale sale = bookings.createdSale(confirmationNumber);
+        return new Sale(sale.byAgent() ? withoutEntryCredentials(sale.answer(), sale.online()) : sale.answer(),
+                sale.online());
+    }
+
     /**
      * What a sales agent may keep of the sale they made: no whole ticket
      * number, no QR, no item id, no viewToken. A ticket number

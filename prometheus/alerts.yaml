@@ -761,13 +761,13 @@ groups:
           runbook: "prometheus/slo.md#gatewayrequestflood"
 
       - alert: BookingCreationFlood
-        expr: sum(rate(http_server_requests_seconds_count{job="booking-service",method="POST",uri="/bookings",status=~"2.."}[5m])) > 1
+        expr: sum(rate(http_server_requests_seconds_count{job="booking-service",method="POST",uri=~"/bookings(/box-office)?",status=~"2.."}[5m])) > 1
         for: 15m
         labels:
           severity: ticket
         annotations:
           summary: "Bookings are being created unusually fast"
-          description: "{{ printf `%.2f` $value }} bookings a second created over 5m, for 15m. Unpaid bookings hold stock until they lapse."
+          description: "{{ printf `%.2f` $value }} bookings a second created over 5m, for 15m, box office sales included. Unpaid bookings hold stock until they lapse."
           runbook: "prometheus/slo.md#bookingcreationflood"
 
       # The per-number unpaid cap, the per-buyer ticket limit and the queue's

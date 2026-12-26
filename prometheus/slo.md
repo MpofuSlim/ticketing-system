@@ -328,8 +328,9 @@ Redis memory is above 75% (ticket) / 90% (page) of `maxmemory`. The policy is
 rather than dropping keys.
 
 1. See where it goes: `kubectl -n ticketing exec redis-0 -- sh -c 'redis-cli --no-auth-warning -a "$REDIS_PASSWORD" INFO memory; redis-cli --no-auth-warning -a "$REDIS_PASSWORD" INFO keyspace'`.
-   The expected bulk is the booking/payment idempotency entries (24 h TTL,
-   ~2 KB each); count them with
+   The expected bulk is the on-sale queues' places and the booking/payment
+   idempotency entries (24 h TTL at most; ~350 bytes for a booking, ~2 KB for a
+   payment); count the entries with
    `kubectl -n ticketing exec redis-0 -- sh -c 'redis-cli --no-auth-warning -a "$REDIS_PASSWORD" --scan --pattern "POST /*" --count 1000 | wc -l'`.
 2. Every key carries a TTL, so memory drains on its own as they lapse; a
    sale spike recedes within 24 h. If it will not wait, raise `maxmemory`
@@ -954,9 +955,9 @@ on-sale, block at Cloudflare. Watch `HikariPoolExhausted`, `RedisMemoryHigh` and
 
 ### `BookingCreationFlood`
 
-**Trigger:** more than one booking a second created for 15 minutes. Every unpaid
-booking holds stock for up to its hold time, so a stream of them makes an event
-look sold out.
+**Trigger:** more than one booking a second created for 15 minutes, box office
+sales included. Every unpaid booking holds stock for up to its hold time, so a
+stream of them makes an event look sold out.
 
 **Action:** in booking-service's database, look at the newest PENDING bookings:
 `SELECT event_id, count(*), count(DISTINCT phone_number) FROM bookings WHERE
@@ -965,6 +966,11 @@ ORDER BY 2 DESC;`. Many phones on one event, none paying, is bots holding
 stock. Block the addresses (above). For an event under attack, InnBucks staff can
 put it behind the queue (`PUT /events/{id}/queue`) and set a per-buyer limit
 (`PUT /events/{id}/ticket-limit`), or pause its sales while the attack lasts.
+Box office sales name their seller: `SELECT event_id, sold_by_name,
+sold_by_agent_id, payment_rail, count(*) FROM bookings WHERE sold_by_user_uuid
+IS NOT NULL AND created_at > now() - interval '30 minutes' GROUP BY 1, 2, 3, 4
+ORDER BY 5 DESC;`. One selling faster than a person can: ask the organizer, who
+can switch a sales agent off.
 
 ### `BookingLimitsRefusing`
 

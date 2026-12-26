@@ -250,6 +250,36 @@ public class BookingService {
     }
 
     /**
+     * What {@link #createBooking} answered for a booking it made, for a retry
+     * of the request that made it (the same Idempotency-Key, so the same
+     * caller): from the booking as it is now.
+     */
+    public BookingResponseDTO createdBooking(String confirmationNumber) {
+        return inRequestOrder(toBuyerDTO(created(confirmationNumber)));
+    }
+
+    /** The same for a box office sale: as its seller reads it, whether an agent sold it, and how it is paid. */
+    CreatedSale createdSale(String confirmationNumber) {
+        Booking booking = created(confirmationNumber);
+        return new CreatedSale(inRequestOrder(toSellerDTO(booking)), booking.getSoldByAgentId() != null,
+                !PaymentMethods.CASH.equals(booking.getPaymentRail()));
+    }
+
+    record CreatedSale(BookingResponseDTO answer, boolean byAgent, boolean online) {
+    }
+
+    private Booking created(String confirmationNumber) {
+        return bookingRepository.findByConfirmationNumberWithItems(confirmationNumber)
+                .orElseThrow(() -> new NotFoundException("Booking not found"));
+    }
+
+    /** The tickets as the request listed them; the finders promise no order. */
+    private static BookingResponseDTO inRequestOrder(BookingResponseDTO booking) {
+        booking.getItems().sort(Comparator.comparing(BookingItemDTO::getSeatNumber));
+        return booking;
+    }
+
+    /**
      * A box office sale's booking (V35, V36): created exactly like an online
      * one, stamped at insert with its {@code seller}, and answered as the
      * seller sees it (never with the buyer's {@code viewToken}).

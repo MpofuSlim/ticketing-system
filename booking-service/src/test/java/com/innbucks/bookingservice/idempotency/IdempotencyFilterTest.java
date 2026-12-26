@@ -1,6 +1,8 @@
 package com.innbucks.bookingservice.idempotency;
 
+import com.innbucks.bookingservice.idempotency.IdempotencyStore.Budget;
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +24,31 @@ import static org.mockito.Mockito.*;
 
 class IdempotencyFilterTest {
 
+    /** The controller: makes the booking {@code confirmation}, or answers with the one the key made before. */
+    private static FilterChain books(String confirmation, AtomicInteger made) {
+        return (rq, rs) -> {
+            Optional<String> earlier = KeyedRequest.madeEarlier((HttpServletRequest) rq);
+            if (earlier.isEmpty()) {
+                made.incrementAndGet();
+                KeyedRequest.made((HttpServletRequest) rq, confirmation);
+            }
+            HttpServletResponse http = (HttpServletResponse) rs;
+            http.setStatus(201);
+            http.setContentType("application/json");
+            http.getWriter().write("{\"confirmation\":\"" + earlier.orElse(confirmation) + "\"}");
+        };
+    }
+
+    private static FilterChain books(String confirmation) {
+        return books(confirmation, new AtomicInteger());
+    }
+
+    private static MockHttpServletRequest request(String path, String key) {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", path);
+        req.addHeader("Idempotency-Key", key);
+        return req;
+    }
+
     @AfterEach
     void clearSecurityContext() {
         SecurityContextHolder.clearContext();
@@ -33,8 +60,9 @@ class IdempotencyFilterTest {
         );
     }
 
+    /** Entries the image before this one wrote: for a day after the deploy a retry still gets them. */
     @Test
-    void replaysCachedResponse_onDuplicateKey_forSameUser() throws Exception {
+    void anAnswerKeptWhole_isStillReplayed() throws Exception {
         IdempotencyStore store = mock(IdempotencyStore.class);
         IdempotencyFilter filter = new IdempotencyFilter(store);
         StoredResponse cached = new StoredResponse(
@@ -57,74 +85,39 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void differentUsers_withSameKey_doNotShareCache() throws Exception {
-        IdempotencyStore store = new InMemoryIdempotencyStore();
-        IdempotencyFilter filter = new IdempotencyFilter(store);
+    void differentUsers_withSameKey_getTheirOwnBookings() throws Exception {
+        IdempotencyFilter filter = new IdempotencyFilter(new InMemoryIdempotencyStore());
+        AtomicInteger made = new AtomicInteger();
 
-        // User A makes the call first.
         authenticate("alice@example.com");
-        MockHttpServletRequest reqA = new MockHttpServletRequest("POST", "/bookings");
-        reqA.addHeader("Idempotency-Key", "shared-key");
-        MockHttpServletResponse resA = new MockHttpServletResponse();
-        filter.doFilterInternal(reqA, resA, (req, res) -> {
-            HttpServletResponse http = (HttpServletResponse) res;
-            http.setStatus(201);
-            http.setContentType("application/json");
-            http.getWriter().write("{\"owner\":\"alice\"}");
-        });
-        assertEquals(201, resA.getStatus());
+        MockHttpServletResponse alices = new MockHttpServletResponse();
+        filter.doFilterInternal(request("/bookings", "shared-key"), alices, books("INN-ALICE", made));
+        assertEquals("{\"confirmation\":\"INN-ALICE\"}", alices.getContentAsString());
 
-        // User B presents the same key — must NOT see alice's cached response.
-        SecurityContextHolder.clearContext();
+        // Bob presents the same key: his own booking, never hers.
         authenticate("bob@example.com");
-        MockHttpServletRequest reqB = new MockHttpServletRequest("POST", "/bookings");
-        reqB.addHeader("Idempotency-Key", "shared-key");
-        MockHttpServletResponse resB = new MockHttpServletResponse();
-        AtomicInteger executed = new AtomicInteger();
-        filter.doFilterInternal(reqB, resB, (req, res) -> {
-            executed.incrementAndGet();
-            HttpServletResponse http = (HttpServletResponse) res;
-            http.setStatus(201);
-            http.setContentType("application/json");
-            http.getWriter().write("{\"owner\":\"bob\"}");
-        });
+        MockHttpServletResponse bobs = new MockHttpServletResponse();
+        filter.doFilterInternal(request("/bookings", "shared-key"), bobs, books("INN-BOB", made));
 
-        assertEquals(1, executed.get(), "bob's request must execute fresh, not replay alice");
-        assertEquals(201, resB.getStatus());
-        assertEquals("{\"owner\":\"bob\"}", resB.getContentAsString());
+        assertEquals(2, made.get());
+        assertEquals("{\"confirmation\":\"INN-BOB\"}", bobs.getContentAsString());
     }
 
     @Test
     void guestRequests_areScopedByClientIp() throws Exception {
-        IdempotencyStore store = new InMemoryIdempotencyStore();
-        IdempotencyFilter filter = new IdempotencyFilter(store);
+        IdempotencyFilter filter = new IdempotencyFilter(new InMemoryIdempotencyStore());
+        AtomicInteger made = new AtomicInteger();
 
-        MockHttpServletRequest reqA = new MockHttpServletRequest("POST", "/bookings");
-        reqA.addHeader("X-Real-IP", "10.0.0.1");
-        reqA.addHeader("Idempotency-Key", "guest-key");
-        MockHttpServletResponse resA = new MockHttpServletResponse();
-        filter.doFilterInternal(reqA, resA, (req, res) -> {
-            HttpServletResponse http = (HttpServletResponse) res;
-            http.setStatus(201);
-            http.getWriter().write("{\"ip\":\"10.0.0.1\"}");
-        });
-
-        // Same key, different IP — must not replay.
-        MockHttpServletRequest reqB = new MockHttpServletRequest("POST", "/bookings");
-        reqB.addHeader("X-Real-IP", "10.0.0.2");
-        reqB.addHeader("Idempotency-Key", "guest-key");
-        MockHttpServletResponse resB = new MockHttpServletResponse();
-        AtomicInteger executed = new AtomicInteger();
-        filter.doFilterInternal(reqB, resB, (req, res) -> {
-            executed.incrementAndGet();
-            ((HttpServletResponse) res).setStatus(201);
-        });
-
-        assertEquals(1, executed.get());
+        for (String address : List.of("10.0.0.1", "10.0.0.2", "10.0.0.1")) {
+            MockHttpServletRequest req = request("/bookings", "guest-key");
+            req.addHeader("X-Real-IP", address);
+            filter.doFilterInternal(req, new MockHttpServletResponse(), books("INN-1", made));
+        }
+        assertEquals(2, made.get(), "one for each address");
     }
 
     @Test
-    void guestsBehindTheGateway_withNoRealIp_areNeverCached_andNeverShareAScope() throws Exception {
+    void guestsBehindTheGateway_withNoRealIp_justBook_andNeverShareAScope() throws Exception {
         // TIC-172: the gateway strips X-Forwarded-For and its own address is
         // every guest's remote address, so without X-Real-IP there is no scope.
         IdempotencyStore store = mock(IdempotencyStore.class);
@@ -169,7 +162,7 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void onlyBookingCreationAndTheBoxOffice_areCached() {
+    void onlyBookingCreationAndTheBoxOffice_takeAKey() {
         IdempotencyFilter filter = new IdempotencyFilter(mock(IdempotencyStore.class));
         for (String path : List.of("/bookings", "/bookings/box-office")) {
             MockHttpServletRequest req = new MockHttpServletRequest("POST", path);
@@ -180,7 +173,7 @@ class IdempotencyFilterTest {
                 "/bookings/ticket-check", "/bookings/view/abc/refund", "/tickets/scan", "/bookings/")) {
             MockHttpServletRequest req = new MockHttpServletRequest("POST", path);
             req.addHeader("Idempotency-Key", "k-1");
-            assertTrue(filter.shouldNotFilter(req), path + " must not be cached");
+            assertTrue(filter.shouldNotFilter(req), path + " must not take a key");
         }
         MockHttpServletRequest put = new MockHttpServletRequest("PUT", "/bookings");
         put.addHeader("Idempotency-Key", "k-1");
@@ -208,34 +201,53 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void cachesResponse_onFirstCallAndReplaysOnSecond() throws Exception {
-        IdempotencyStore store = new InMemoryIdempotencyStore();
-        IdempotencyFilter filter = new IdempotencyFilter(store);
-        AtomicInteger callCount = new AtomicInteger();
-
+    void theSameKeyAgain_getsTheFirstBookingBack_andMakesNoSecondOne() throws Exception {
+        IdempotencyFilter filter = new IdempotencyFilter(new InMemoryIdempotencyStore());
+        AtomicInteger made = new AtomicInteger();
         authenticate("alice@example.com");
-        MockHttpServletRequest req1 = new MockHttpServletRequest("POST", "/bookings");
-        req1.addHeader("Idempotency-Key", "xyz-789");
-        MockHttpServletResponse res1 = new MockHttpServletResponse();
-        filter.doFilterInternal(req1, res1, (req, res) -> {
-            callCount.incrementAndGet();
-            HttpServletResponse http = (HttpServletResponse) res;
-            http.setStatus(201);
-            http.setContentType("application/json");
-            http.getWriter().write("{\"id\":42}");
+
+        MockHttpServletResponse first = new MockHttpServletResponse();
+        filter.doFilterInternal(request("/bookings", "xyz-789"), first, books("INN-1", made));
+        MockHttpServletResponse second = new MockHttpServletResponse();
+        filter.doFilterInternal(request("/bookings", "xyz-789"), second, books("INN-2", made));
+
+        assertEquals(1, made.get());
+        assertEquals(201, second.getStatus());
+        assertEquals("{\"confirmation\":\"INN-1\"}", first.getContentAsString());
+        assertEquals(first.getContentAsString(), second.getContentAsString());
+    }
+
+    @Test
+    void whatIsKept_isWhichBooking_neverTheAnswer() throws Exception {
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        when(store.claimBudget(any(), anyLong(), anyLong(), anyLong())).thenReturn(true);
+        authenticate("alice@example.com");
+
+        new IdempotencyFilter(store).doFilterInternal(request("/bookings", "k-1"), new MockHttpServletResponse(),
+                books("INN-20261226-4F2A9C"));
+
+        verify(store).putMade(contains("k-1"), eq("INN-20261226-4F2A9C"), anyLong());
+    }
+
+    @Test
+    void aBookingThatWasMade_isRemembered_evenWhenItsAnswerCouldNotBeWritten() throws Exception {
+        IdempotencyFilter filter = new IdempotencyFilter(new InMemoryIdempotencyStore());
+        AtomicInteger made = new AtomicInteger();
+        authenticate("alice@example.com");
+
+        MockHttpServletResponse failed = new MockHttpServletResponse();
+        filter.doFilterInternal(request("/bookings", "k-1"), failed, (rq, rs) -> {
+            books("INN-1", made).doFilter(rq, rs);
+            rs.resetBuffer();
+            ((HttpServletResponse) rs).setStatus(500);
         });
-        assertEquals(1, callCount.get());
-        assertEquals(201, res1.getStatus());
+        assertEquals(500, failed.getStatus());
 
-        MockHttpServletRequest req2 = new MockHttpServletRequest("POST", "/bookings");
-        req2.addHeader("Idempotency-Key", "xyz-789");
-        MockHttpServletResponse res2 = new MockHttpServletResponse();
-        filter.doFilterInternal(req2, res2, (req, res) ->
-                fail("second call should have been replayed, not executed"));
-
-        assertEquals(1, callCount.get(), "downstream should have been invoked exactly once");
-        assertEquals(201, res2.getStatus());
-        assertEquals("{\"id\":42}", res2.getContentAsString());
+        MockHttpServletResponse retry = new MockHttpServletResponse();
+        filter.doFilterInternal(request("/bookings", "k-1"), retry, books("INN-2", made));
+        assertEquals(1, made.get());
+        assertEquals("{\"confirmation\":\"INN-1\"}", retry.getContentAsString());
     }
 
     @Test
@@ -279,7 +291,7 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void doesNotCache_whenResponseIsNot2xx_andReleasesReservation() throws Exception {
+    void aRequestThatMadeNoBooking_givesItsKeyBack() throws Exception {
         IdempotencyStore store = mock(IdempotencyStore.class);
         when(store.get(any())).thenReturn(Optional.empty());
         when(store.tryReserve(any(), anyLong())).thenReturn(true);
@@ -296,7 +308,7 @@ class IdempotencyFilterTest {
             http.getWriter().write("{\"error\":\"bad\"}");
         });
 
-        verify(store, never()).put(any(), any(), anyLong());
+        verify(store, never()).putMade(any(), any(), anyLong());
         verify(store).release(any());
     }
 
@@ -317,7 +329,7 @@ class IdempotencyFilterTest {
                     throw new RuntimeException("downstream blew up");
                 }));
 
-        verify(store, never()).put(any(), any(), anyLong());
+        verify(store, never()).putMade(any(), any(), anyLong());
         verify(store).release(any());
     }
 
@@ -338,30 +350,20 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void deliversTheRealResponse_andReleases_whenTheStoreRefusesTheCompletedWrite() throws Exception {
+    void deliversTheRealAnswer_andGivesTheKeyBack_whenTheStoreRefusesTheWrite() throws Exception {
         // Redis at maxmemory under noeviction answers every write -OOM. The
         // booking has already committed: the caller gets its 201, and the
         // reservation is released so a retry runs instead of a 409 for 30s.
         IdempotencyStore store = mock(IdempotencyStore.class);
-        when(store.get(any())).thenReturn(Optional.empty());
         when(store.tryReserve(any(), anyLong())).thenReturn(true);
-        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong())).thenReturn(true);
+        when(store.claimBudget(any(), anyLong(), anyLong(), anyLong())).thenReturn(true);
         doThrow(new org.springframework.dao.InvalidDataAccessApiUsageException(
                 "OOM command not allowed when used memory > 'maxmemory'."))
-                .when(store).put(any(), any(), anyLong());
-        IdempotencyFilter filter = new IdempotencyFilter(store);
+                .when(store).putMade(any(), any(), anyLong());
 
-        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings");
-        req.addHeader("Idempotency-Key", "oom-1");
-        req.addHeader("X-Real-IP", "10.0.0.9");
         MockHttpServletResponse res = new MockHttpServletResponse();
-
-        assertDoesNotThrow(() -> filter.doFilterInternal(req, res, (rq, rs) -> {
-            HttpServletResponse http = (HttpServletResponse) rs;
-            http.setStatus(201);
-            http.setContentType("application/json");
-            http.getWriter().write("{\"confirmation\":\"INN-9\"}");
-        }));
+        assertDoesNotThrow(() -> new IdempotencyFilter(store).doFilterInternal(guestBooking("oom-1"), res,
+                books("INN-9")));
 
         assertEquals(201, res.getStatus());
         assertEquals("{\"confirmation\":\"INN-9\"}", res.getContentAsString());
@@ -369,27 +371,19 @@ class IdempotencyFilterTest {
     }
 
     @Test
-    void deliversTheRealResponse_andKeepsTheKey_whenTheCompletedWriteIsNotAnsweredInTime() throws Exception {
+    void deliversTheRealAnswer_andKeepsTheKey_whenTheWriteIsNotAnsweredInTime() throws Exception {
         // Past the command timeout Redis may still apply the write. Deleting
-        // the key could remove the stored answer, and a retry would book again.
+        // the key could remove the booking it names, and a retry would book again.
         IdempotencyStore store = mock(IdempotencyStore.class);
-        when(store.get(any())).thenReturn(Optional.empty());
         when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        when(store.claimBudget(any(), anyLong(), anyLong(), anyLong())).thenReturn(true);
         doThrow(new org.springframework.dao.QueryTimeoutException("Redis command timed out"))
-                .when(store).put(any(), any(), anyLong());
-        IdempotencyFilter filter = new IdempotencyFilter(store);
-
+                .when(store).putMade(any(), any(), anyLong());
         authenticate("alice@example.com");
-        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings/box-office");
-        req.addHeader("Idempotency-Key", "slow-1");
-        MockHttpServletResponse res = new MockHttpServletResponse();
 
-        filter.doFilterInternal(req, res, (rq, rs) -> {
-            HttpServletResponse http = (HttpServletResponse) rs;
-            http.setStatus(201);
-            http.setContentType("application/json");
-            http.getWriter().write("{\"confirmation\":\"INN-10\"}");
-        });
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        new IdempotencyFilter(store).doFilterInternal(request("/bookings/box-office", "slow-1"), res,
+                books("INN-10"));
 
         assertEquals(201, res.getStatus());
         assertEquals("{\"confirmation\":\"INN-10\"}", res.getContentAsString());
@@ -407,147 +401,149 @@ class IdempotencyFilterTest {
 
     @Test
     void twoAppSessionsWithNoEmail_behindTheSameGateway_doNotShareAScope() throws Exception {
-        IdempotencyStore store = new InMemoryIdempotencyStore();
-        IdempotencyFilter filter = new IdempotencyFilter(store);
-
-        authenticateAppSession(java.util.UUID.randomUUID());
-        MockHttpServletRequest reqA = new MockHttpServletRequest("POST", "/bookings/box-office");
-        reqA.setRemoteAddr("10.0.0.1");
-        reqA.addHeader("Idempotency-Key", "sale-key");
-        filter.doFilterInternal(reqA, new MockHttpServletResponse(), (req, res) -> {
-            HttpServletResponse http = (HttpServletResponse) res;
-            http.setStatus(201);
-            http.getWriter().write("{\"buyer\":\"Rufaro Moyo\"}");
-        });
+        IdempotencyFilter filter = new IdempotencyFilter(new InMemoryIdempotencyStore());
+        java.util.UUID mine = java.util.UUID.randomUUID();
+        java.util.UUID others = java.util.UUID.randomUUID();
+        AtomicInteger made = new AtomicInteger();
 
         // Another agent's app, same gateway address, same key: their own sale runs.
-        SecurityContextHolder.clearContext();
-        java.util.UUID other = java.util.UUID.randomUUID();
-        authenticateAppSession(other);
-        MockHttpServletRequest reqB = new MockHttpServletRequest("POST", "/bookings/box-office");
-        reqB.setRemoteAddr("10.0.0.1");
-        reqB.addHeader("Idempotency-Key", "sale-key");
-        MockHttpServletResponse resB = new MockHttpServletResponse();
-        AtomicInteger executed = new AtomicInteger();
-        filter.doFilterInternal(reqB, resB, (req, res) -> {
-            executed.incrementAndGet();
-            ((HttpServletResponse) res).setStatus(201);
-        });
-        assertEquals(1, executed.get(), "another account must never replay this one's sale");
+        for (java.util.UUID account : List.of(mine, others)) {
+            authenticateAppSession(account);
+            MockHttpServletRequest sale = request("/bookings/box-office", "sale-key");
+            sale.setRemoteAddr("10.0.0.1");
+            filter.doFilterInternal(sale, new MockHttpServletResponse(), books("INN-" + account, made));
+        }
+        assertEquals(2, made.get(), "another account must never get this one's sale");
 
-        // The same app session retrying still gets its first answer.
-        MockHttpServletRequest retry = new MockHttpServletRequest("POST", "/bookings/box-office");
+        // Each app session retrying still gets its own first sale.
+        authenticateAppSession(mine);
+        MockHttpServletRequest retry = request("/bookings/box-office", "sale-key");
         retry.setRemoteAddr("10.0.0.1");
-        retry.addHeader("Idempotency-Key", "sale-key");
-        AtomicInteger again = new AtomicInteger();
-        filter.doFilterInternal(retry, new MockHttpServletResponse(), (req, res) -> again.incrementAndGet());
-        assertEquals(0, again.get());
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        filter.doFilterInternal(retry, res, books("INN-AGAIN", made));
+        assertEquals(2, made.get());
+        assertEquals("{\"confirmation\":\"INN-" + mine + "\"}", res.getContentAsString());
     }
 
-    // ---- TIC-183: guest entries are short-lived and share one byte budget ----
+    // ---- how long a key is remembered, and how much of Redis they may all take ----
+
+    private static final String GUEST_KEY = "POST /bookings#ip:198.51.100.20#";
+    private static final String ALICES_KEY = "POST /bookings#user:alice@example.com#";
 
     private static MockHttpServletRequest guestBooking(String key) {
-        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings");
-        req.addHeader("Idempotency-Key", key);
+        MockHttpServletRequest req = request("/bookings", key);
         req.addHeader("X-Real-IP", "198.51.100.20");
         return req;
     }
 
-    private static FilterChain created(String body) {
-        return (rq, rs) -> {
-            HttpServletResponse http = (HttpServletResponse) rs;
-            http.setStatus(201);
-            http.setContentType("application/json");
-            http.getWriter().write(body);
-        };
+    /** A store whose budgets have room, except those named. */
+    private static IdempotencyStore storeWithout(Budget... full) {
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        when(store.claimBudget(any(), anyLong(), anyLong(), anyLong()))
+                .thenAnswer(call -> !List.of(full).contains(call.<Budget>getArgument(0)));
+        return store;
+    }
+
+    private static double count(io.micrometer.core.instrument.MeterRegistry meters, String name) {
+        return meters.get(name).counter().count();
     }
 
     @Test
-    void aGuestsAnswer_isKeptForFifteenMinutes_andChargedToTheBudget() throws Exception {
-        IdempotencyStore store = mock(IdempotencyStore.class);
-        when(store.get(any())).thenReturn(Optional.empty());
-        when(store.tryReserve(any(), anyLong())).thenReturn(true);
-        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong())).thenReturn(true);
-        IdempotencyFilter filter = new IdempotencyFilter(store);
+    void aGuestsKey_isRememberedForFifteenMinutes_andChargedToTheGuestsBudget() throws Exception {
+        IdempotencyStore store = storeWithout();
+        new IdempotencyFilter(store).doFilterInternal(guestBooking("g-1"), new MockHttpServletResponse(),
+                books("INN-1"));
 
-        String body = "{\"confirmation\":\"INN-1\"}";
-        filter.doFilterInternal(guestBooking("g-1"), new MockHttpServletResponse(), created(body));
-
-        long expected = body.length() * 4L / 3 + 512;
-        verify(store).claimGuestBudget(expected, IdempotencyFilter.DEFAULT_GUEST_BUDGET_BYTES,
-                IdempotencyFilter.DEFAULT_GUEST_TTL_SECONDS);
-        verify(store).put(contains("g-1"), any(), eq(IdempotencyFilter.DEFAULT_GUEST_TTL_SECONDS));
+        verify(store).claimBudget(Budget.BRIEF, (GUEST_KEY + "g-1").length() + IdempotencyFilter.ENTRY_BYTES,
+                IdempotencyFilter.DEFAULT_GUEST_BUDGET_BYTES, 900);
+        verify(store).putMade(GUEST_KEY + "g-1", "INN-1", 900);
+        verify(store, never()).claimBudget(eq(Budget.DAY), anyLong(), anyLong(), anyLong());
         verify(store, never()).release(any());
     }
 
     @Test
-    void aSignedInCallersAnswer_isKeptADay_andNeverTouchesTheGuestBudget() throws Exception {
-        IdempotencyStore store = mock(IdempotencyStore.class);
-        when(store.get(any())).thenReturn(Optional.empty());
-        when(store.tryReserve(any(), anyLong())).thenReturn(true);
-        IdempotencyFilter filter = new IdempotencyFilter(store);
+    void aSignedInCallersKey_isRememberedForADay_andChargedToTheDaysBudget() throws Exception {
+        IdempotencyStore store = storeWithout();
         authenticate("alice@example.com");
+        new IdempotencyFilter(store).doFilterInternal(request("/bookings", "u-1"), new MockHttpServletResponse(),
+                books("INN-1"));
 
-        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings");
-        req.addHeader("Idempotency-Key", "u-1");
-        filter.doFilterInternal(req, new MockHttpServletResponse(), created("{}"));
-
-        verify(store).put(contains("u-1"), any(), eq(IdempotencyFilter.COMPLETED_TTL_SECONDS));
-        verify(store, never()).claimGuestBudget(anyLong(), anyLong(), anyLong());
+        verify(store).claimBudget(Budget.DAY, (ALICES_KEY + "u-1").length() + IdempotencyFilter.ENTRY_BYTES,
+                IdempotencyFilter.DEFAULT_DAY_BUDGET_BYTES, 86_400);
+        verify(store).putMade(ALICES_KEY + "u-1", "INN-1", 86_400);
+        verify(store, never()).claimBudget(eq(Budget.BRIEF), anyLong(), anyLong(), anyLong());
     }
 
     @Test
-    void whenTheGuestBudgetIsFull_theAnswerIsDelivered_butNotKept() throws Exception {
-        IdempotencyStore store = mock(IdempotencyStore.class);
-        when(store.get(any())).thenReturn(Optional.empty());
-        when(store.tryReserve(any(), anyLong())).thenReturn(true);
-        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong())).thenReturn(false);
+    void whenTheDaysBudgetIsFull_aSignedInCallersKey_isRememberedAsLongAsAGuests() throws Exception {
+        IdempotencyStore store = storeWithout(Budget.DAY);
         IdempotencyFilter filter = new IdempotencyFilter(store);
-        io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
-                new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        filter.setMeterRegistry(meters);
+        authenticate("alice@example.com");
+
+        filter.doFilterInternal(request("/bookings", "u-1"), new MockHttpServletResponse(), books("INN-1"));
+
+        verify(store).putMade(ALICES_KEY + "u-1", "INN-1", 900);
+        verify(store, never()).release(any());
+        assertEquals(1.0, count(meters, "booking.idempotency.day_budget_full"));
+        assertEquals(0.0, count(meters, "booking.idempotency.guest_not_cached"));
+    }
+
+    @Test
+    void whenThereIsNoRoomLeft_theAnswerIsDelivered_andTheKeyIsGivenBack() throws Exception {
+        IdempotencyStore store = storeWithout(Budget.DAY, Budget.BRIEF);
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+        var meters = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
         filter.setMeterRegistry(meters);
 
         MockHttpServletResponse res = new MockHttpServletResponse();
-        filter.doFilterInternal(guestBooking("g-full"), res, created("{\"confirmation\":\"INN-2\"}"));
+        filter.doFilterInternal(guestBooking("g-full"), res, books("INN-2"));
 
         assertEquals(201, res.getStatus());
         assertEquals("{\"confirmation\":\"INN-2\"}", res.getContentAsString());
-        verify(store, never()).put(any(), any(), anyLong());
+        verify(store, never()).putMade(any(), any(), anyLong());
         verify(store).release(contains("g-full"));
-        assertEquals(1.0, meters.get("booking.idempotency.guest_not_cached").counter().count());
+        assertEquals(1.0, count(meters, "booking.idempotency.guest_not_cached"));
+        assertEquals(0.0, count(meters, "booking.idempotency.day_budget_full"));
     }
 
     @Test
-    void whenTheGuestBudgetCannotBeRead_theAnswerIsDelivered_uncached() throws Exception {
+    void whenNoBudgetCanBeRead_aGuestsKeyIsGivenBack_andASignedInCallersIsStillTried() throws Exception {
         IdempotencyStore store = mock(IdempotencyStore.class);
-        when(store.get(any())).thenReturn(Optional.empty());
         when(store.tryReserve(any(), anyLong())).thenReturn(true);
-        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong()))
-                .thenThrow(new org.springframework.dao.QueryTimeoutException("redis down"));
+        when(store.claimBudget(any(), anyLong(), anyLong(), anyLong()))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("redis is slow"));
         IdempotencyFilter filter = new IdempotencyFilter(store);
 
-        MockHttpServletResponse res = new MockHttpServletResponse();
-        assertDoesNotThrow(() -> filter.doFilterInternal(guestBooking("g-down"), res, created("{}")));
-
-        assertEquals(201, res.getStatus());
-        verify(store, never()).put(any(), any(), anyLong());
+        MockHttpServletResponse guests = new MockHttpServletResponse();
+        filter.doFilterInternal(guestBooking("g-down"), guests, books("INN-1"));
+        assertEquals(201, guests.getStatus());
+        verify(store, never()).putMade(any(), any(), anyLong());
         verify(store).release(contains("g-down"));
+
+        authenticate("alice@example.com");
+        filter.doFilterInternal(request("/bookings", "u-down"), new MockHttpServletResponse(), books("INN-2"));
+        verify(store).putMade(ALICES_KEY + "u-down", "INN-2", 900);
     }
 
     @Test
-    void theGuestLimits_takeTheirConfiguredValues_andRefuseNonsense() throws Exception {
-        IdempotencyStore store = mock(IdempotencyStore.class);
-        when(store.get(any())).thenReturn(Optional.empty());
-        when(store.tryReserve(any(), anyLong())).thenReturn(true);
-        when(store.claimGuestBudget(anyLong(), anyLong(), anyLong())).thenReturn(true);
+    void theLimits_takeTheirConfiguredValues_andRefuseNonsense() throws Exception {
+        long mb = 1024 * 1024;
+        IdempotencyStore store = storeWithout();
         IdempotencyFilter filter = new IdempotencyFilter(store);
-        filter.setGuestLimits(300, 8L * 1024 * 1024);
+        filter.setLimits(4 * mb, 300, 8 * mb);
 
-        filter.doFilterInternal(guestBooking("g-cfg"), new MockHttpServletResponse(), created("{}"));
+        filter.doFilterInternal(guestBooking("g-cfg"), new MockHttpServletResponse(), books("INN-1"));
+        verify(store).claimBudget(eq(Budget.BRIEF), anyLong(), eq(8 * mb), eq(300L));
+        verify(store).putMade(any(), any(), eq(300L));
+        authenticate("alice@example.com");
+        filter.doFilterInternal(request("/bookings", "u-cfg"), new MockHttpServletResponse(), books("INN-2"));
+        verify(store).claimBudget(eq(Budget.DAY), anyLong(), eq(4 * mb), eq(86_400L));
 
-        verify(store).claimGuestBudget(anyLong(), eq(8L * 1024 * 1024), eq(300L));
-        verify(store).put(any(), any(), eq(300L));
-        assertThrows(IllegalArgumentException.class, () -> filter.setGuestLimits(59, 8L * 1024 * 1024));
-        assertThrows(IllegalArgumentException.class, () -> filter.setGuestLimits(300, 1024));
+        assertThrows(IllegalArgumentException.class, () -> filter.setLimits(1024, 300, 8 * mb));
+        assertThrows(IllegalArgumentException.class, () -> filter.setLimits(4 * mb, 59, 8 * mb));
+        assertThrows(IllegalArgumentException.class, () -> filter.setLimits(4 * mb, 300, 1024));
     }
 }
