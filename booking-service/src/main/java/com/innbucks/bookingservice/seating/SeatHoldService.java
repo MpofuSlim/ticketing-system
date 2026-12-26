@@ -44,6 +44,8 @@ public class SeatHoldService {
     public static final String SEAT_NOT_ON_PLAN = "SEAT_NOT_ON_PLAN";
     public static final int MAX_SEATS = 500;
     public static final int MAX_REASON = 200;
+    /** How much of a typed reason is read at all, so cleaning one costs the same whatever was sent. */
+    private static final int MAX_RAW_REASON = 1000;
     static final int HISTORY_LIMIT = 200;
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cntrl}\\p{Cf}\\u2028\\u2029]");
 
@@ -347,7 +349,8 @@ public class SeatHoldService {
     }
 
     static String cleanReason(String reason, boolean required) {
-        String r = reason == null ? "" : CONTROL.matcher(reason).replaceAll(" ").replaceAll("<[^>]*>", "")
+        String raw = reason == null ? "" : reason.substring(0, Math.min(reason.length(), MAX_RAW_REASON));
+        String r = CONTROL.matcher(raw).replaceAll(" ").replaceAll("<[^>]*>", "")
                 .replaceAll("\\s+", " ").trim();
         if (r.isEmpty()) {
             if (required) {

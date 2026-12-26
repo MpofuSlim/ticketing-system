@@ -1,20 +1,29 @@
 package com.innbucks.seatservice.exception;
 
+import com.innbucks.seatservice.config.RequestNumberBounds;
+import com.innbucks.seatservice.config.RequestNumberJacksonConfig.NumberOutOfRangeException;
 import com.innbucks.seatservice.dto.ApiResult;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.exc.MismatchedInputException;
 
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 @RestControllerAdvice
 @Slf4j
@@ -45,11 +54,98 @@ public class GlobalExceptionHandler {
                     fe.getDefaultMessage() == null ? "Invalid value" : fe.getDefaultMessage());
         }
         log.warn("Validation failed fields={}", fields);
+        return validationFailed(fields);
+    }
+
+    private static ResponseEntity<ApiResult<Map<String, String>>> validationFailed(Map<String, String> fields) {
         return ResponseEntity.badRequest().body(ApiResult.<Map<String, String>>builder()
                 .code("400 BAD_REQUEST")
                 .message("Validation failed")
                 .data(fields)
                 .build());
+    }
+
+    /**
+     * A body that can't be read into the request: a malformed id, a word where a
+     * number goes, a number outside {@link RequestNumberBounds}, broken JSON, no
+     * body at all. It used to reach the catch-all, a 500 for the caller's own
+     * mistake. Same shape as bean validation, keyed by the field's path
+     * ({@code addOns[1].price}), or {@code body} when it is about the whole of it.
+     *
+     * <p>Neither the body nor the exception's message is logged or returned:
+     * Jackson quotes what was sent.
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResult<Map<String, String>>> handleUnreadable(HttpMessageNotReadableException ex) {
+        String field = "body";
+        String problem = ex.getCause() == null
+                ? "A request body is required." : "The request body is not valid JSON.";
+        if (ex.getCause() instanceof JacksonException unread) {
+            String path = path(unread);
+            if (!path.isEmpty()) {
+                field = path;
+                problem = unread instanceof NumberOutOfRangeException ? RequestNumberBounds.MESSAGE
+                        : expectation(unread instanceof MismatchedInputException m ? m.getTargetType() : null);
+            } else if (unread instanceof MismatchedInputException) {
+                problem = "The request body must be a single JSON object.";
+            }
+        }
+        log.warn("Unreadable request body field={} cause={}", field,
+                ex.getMostSpecificCause().getClass().getSimpleName());
+        return validationFailed(Map.of(field, problem));
+    }
+
+    /**
+     * A path variable or query parameter of the wrong type
+     * ({@code GET /seat-categories/not-an-id}): 400 keyed by its name, not the
+     * catch-all's 500. The value sent is neither logged nor returned.
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResult<Map<String, String>>> handleArgumentTypeMismatch(
+            MethodArgumentTypeMismatchException ex) {
+        log.warn("Parameter type mismatch param={}", ex.getName());
+        return validationFailed(Map.of(ex.getName(), expectation(ex.getRequiredType())));
+    }
+
+    /** {@code addOns[1].price}: dotted properties, bracketed indexes, as bean validation writes them. */
+    private static String path(JacksonException ex) {
+        StringBuilder out = new StringBuilder();
+        for (JacksonException.Reference step : ex.getPath()) {
+            if (step.getPropertyName() != null) {
+                out.append(out.isEmpty() ? "" : ".").append(step.getPropertyName());
+            } else if (step.getIndex() >= 0) {
+                out.append('[').append(step.getIndex()).append(']');
+            }
+        }
+        return out.toString();
+    }
+
+    /** What a value of {@code type} must look like, for a person. */
+    private static String expectation(Class<?> type) {
+        if (UUID.class.equals(type)) {
+            return "Must be a valid UUID.";
+        }
+        if (type != null && (Number.class.isAssignableFrom(type) || int.class.equals(type) || long.class.equals(type))) {
+            return "Must be a number.";
+        }
+        return "Invalid value.";
+    }
+
+    /**
+     * A value its column can't hold (SQLSTATE class 22: a text too long, a number
+     * too large) is the caller's to fix, so 400. Every other integrity failure is
+     * still the catch-all's 500.
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiResult<Void>> handleDataIntegrity(DataIntegrityViolationException ex) {
+        if (ex.getMostSpecificCause() instanceof SQLException sql
+                && sql.getSQLState() != null && sql.getSQLState().startsWith("22")) {
+            log.warn("A value in the request does not fit its column sqlState={}", sql.getSQLState());
+            return ResponseEntity.badRequest().body(ApiResult.error(HttpStatus.BAD_REQUEST,
+                    "Something in this request is too long or too large to save. Shorten the text or check the "
+                            + "amounts, then try again."));
+        }
+        return handleRuntime(ex);
     }
 
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)

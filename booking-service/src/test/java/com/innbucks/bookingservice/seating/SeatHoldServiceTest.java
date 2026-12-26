@@ -3,6 +3,7 @@ package com.innbucks.bookingservice.seating;
 import com.innbucks.bookingservice.exception.ApiProblemException;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -10,6 +11,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 /** The request rules of keeping seats off sale (TIC-7), and who an organizer is told held a seat. */
 class SeatHoldServiceTest {
@@ -35,6 +37,14 @@ class SeatHoldServiceTest {
         assertThat(SeatHoldService.cleanReason("x".repeat(300), true)).hasSize(200);
         assertThatThrownBy(() -> SeatHoldService.cleanReason("  ", true)).hasMessageContaining("Say why");
         assertThat(SeatHoldService.cleanReason(null, false)).isNull();
+    }
+
+    @Test
+    void aReasonOfAnyLength_isCleanedAtOnce() {
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> {
+            assertThat(SeatHoldService.cleanReason("<".repeat(1_000_000), true)).isEqualTo("<".repeat(200));
+            assertThat(SeatHoldService.cleanReason("Camera " + "<b>".repeat(1_000_000), true)).startsWith("Camera");
+        });
     }
 
     @Test
