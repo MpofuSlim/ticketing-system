@@ -13,6 +13,7 @@ import com.innbucks.bookingservice.dto.PublicBookingResponseDTO;
 import com.innbucks.bookingservice.dto.TicketWindow;
 import com.innbucks.bookingservice.dto.EventActiveCountDTO;
 import com.innbucks.bookingservice.dto.CategoryActiveCountDTO;
+import com.innbucks.bookingservice.idempotency.KeyedRequest;
 import com.innbucks.bookingservice.security.AuthenticatedCaller;
 import com.innbucks.bookingservice.security.Buyer;
 import com.innbucks.bookingservice.security.JwtAuthDetails;
@@ -24,6 +25,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirements;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -46,6 +48,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @RestController
@@ -195,10 +198,10 @@ public class BookingController {
             { "code": "503 SERVICE_UNAVAILABLE", "message": "We couldn't check this event just now. Please try again.", "data": { "errorCode": "TRY_AGAIN" } }
             """;
 
-    /** {@code POST /bookings} with no admission pass (every event without a queue); not a mapping. */
+    /** {@code POST /bookings} with no admission pass and no Idempotency-Key; not a mapping. */
     public ResponseEntity<ApiResult<BookingResponseDTO>> createBooking(CreateBookingRequestDTO request,
                                                                      Authentication authentication) {
-        return createBooking(request, authentication, null);
+        return createBooking(request, authentication, null, null);
     }
 
     @PostMapping
@@ -440,8 +443,13 @@ public class BookingController {
                     + "(the event's `queue` is set, TIC-52): the admissionPass the queue gave this phone. Ignored "
                     + "on any other event.")
             @org.springframework.web.bind.annotation.RequestHeader(value = "X-Admission-Pass", required = false)
-            String admissionPass
+            String admissionPass,
+            HttpServletRequest httpRequest
     ) {
+        Optional<String> earlier = KeyedRequest.madeEarlier(httpRequest);
+        if (earlier.isPresent()) {
+            return created(bookingService.createdBooking(earlier.get()));
+        }
         boolean authenticated = authentication != null
                 && authentication.isAuthenticated()
                 && !"anonymousUser".equals(authentication.getPrincipal());
@@ -545,8 +553,13 @@ public class BookingController {
                 MsisdnMasking.mask(phoneNumber), request.getEventId(), request.getSeats().size(),
                 request.getSeats().stream().filter(s -> s.getAttendee() != null).count());
         BookingResponseDTO created = bookingService.createBooking(userEmail, phoneNumber, request, admissionPass);
+        KeyedRequest.made(httpRequest, created.getConfirmationNumber());
+        return created(created);
+    }
+
+    private static ResponseEntity<ApiResult<BookingResponseDTO>> created(BookingResponseDTO booking) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResult.created("Booking created successfully", created));
+                .body(ApiResult.created("Booking created successfully", booking));
     }
 
     private String extractPhoneNumber(Authentication authentication) {

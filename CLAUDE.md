@@ -1020,9 +1020,9 @@ design; neither works alone.
   trace.
   - **A write that times out may still be applied.** Redis runs it after we
     stopped waiting, so "timed out" is never "not stored". booking-service
-    has the two places where that matters: a stored answer
-    (`IdempotencyFilter.storeCompleted`) leaves its key alone on a timeout and
-    releases it only on a real refusal, so a retry never books twice; and a
+    has the two places where that matters: remembering a key's booking
+    (`IdempotencyFilter.put`) leaves the key alone on a timeout and releases
+    it only on a real refusal, so a retry never books twice; and a
     queue join with no answer gives the place back (`QueueStore.leave`), so
     the number can join again. A new write whose caller acts on failure
     decides this on purpose.
@@ -1033,47 +1033,63 @@ design; neither works alone.
   limit); neither survives a restart unless the manifest says the same
   (`CONFIG REWRITE` does not work: Redis runs with no config file).
 
-## booking-service's Idempotency-Key cache is bounded too (TIC-172)
+## An Idempotency-Key remembers its booking, never the answer (booking-service)
 
-**booking-service's `IdempotencyFilter` caches only `POST /bookings` and
-`POST /bookings/box-office` (`CACHED_POST_PATHS`), with a key of 1 to 64
-`[A-Za-z0-9_-]` (else 400 `IDEMPOTENCY_KEY_INVALID`).** A signed-in caller is
-scoped by the session's subject (or account); a guest by `X-Real-IP` (a literal,
-IPv6 by its /64), and a guest with no readable `X-Real-IP` is not cached at all.
-It used to cache every mutating path with any key, scoping a guest by
-`X-Forwarded-For` or the remote address: the gateway strips the first and is
-the second, so every guest shared one scope, and a public 200 like the promo-code
-check let anyone write 24-hour Redis entries. Same shape as TIC-169 below.
+**`POST /bookings` and `POST /bookings/box-office` (`KEYED_POST_PATHS`) take an
+`Idempotency-Key` of 1 to 64 `[A-Za-z0-9_-]` (else 400
+`IDEMPOTENCY_KEY_INVALID`). What stays under it is the confirmation number of
+the booking it made: a retry is answered with that booking as it is now, and
+makes nothing.** Until 2026-12-26 the whole answer was kept, QR images and all
+(review batch 3, no ticket: owner decision). The keys live in the one Redis every
+service shares (`noeviction`: once it is full, every write in the cell fails), so
+an entry is about 350 bytes now, whatever the booking holds.
 
-- Never scope a guest by `X-Forwarded-For` or the remote address, and never put
-  callers into a shared fallback scope: run them uncached instead.
-- Pinned by `IdempotencyFilterTest`.
-
-## A guest's booking replay is short-lived and budgeted (TIC-183)
-
-**A guest's (`ip:` scope) completed `POST /bookings` answer is kept for
-`app.idempotency.guest-ttl-seconds` (`BOOKING_IDEMPOTENCY_GUEST_TTL_SECONDS`,
-900), not 24 hours, and all guests together may store at most
-`app.idempotency.guest-budget-bytes` (`BOOKING_IDEMPOTENCY_GUEST_BUDGET_BYTES`,
-32 MiB) per window of that length.** Found in the bot-attack review
-(2026-12-16): the create answer carries a QR image per ticket even for an
-unpaid booking, so one address at the gateway's one booking a second filled
-the cell's 256 MB Redis (`noeviction`: every write in the cell then fails) in
-about two hours, and many addresses in minutes. A signed-in caller's entry is
-unchanged (24 hours, no budget).
-
-- **The charge is the stored size** (body × 4/3 for base64, plus 512),
-  claimed BEFORE the write by one Lua script on `idem:guest-bytes:<window>`:
-  `INCRBY`, `PEXPIRE` (two windows) when the key has no TTL, and `DECRBY` back
-  when over the cap. A window's counter outlives the window, so what guests
-  hold at once is at most twice the budget (64 MiB).
-- **Over the budget, or the budget unreadable, the booking still runs and
-  answers normally**; only its replay is not kept (the reservation is
-  released, so a retry with that key runs again and meets the per-phone rules).
-  Counted on `booking.idempotency.guest_not_cached{reason=budget}`.
-- Settings below 60 s or 1 MiB refuse to start the service.
-- Pinned by `IdempotencyFilterTest` (the guest cases), `InMemoryIdempotencyStoreTest`
-  and `RedisIdempotencyStoreTest`.
+- **How it runs** (`IdempotencyFilter`, `KeyedRequest`). The first request
+  reserves its key and runs; the controller says which booking it made
+  (`KeyedRequest.made`) and the filter keeps that before the answer leaves. A
+  retry goes on to the controller, whose FIRST step is
+  `KeyedRequest.madeEarlier`: it answers with that booking through the mapping
+  the first answer used (`BookingService.createdBooking`,
+  `BoxOfficeService.soldEarlier`), the tickets in the request's order. Same
+  code, message and fields; only `updatedAt`, and what has happened to the
+  booking since (paid, cancelled), can differ. While the first request still
+  runs, a second is 409 `REQUEST_IN_PROGRESS`; a request that made no booking
+  gives its key back, so a retry runs.
+- **Another path that takes a key** goes in `KEYED_POST_PATHS`, says which
+  booking it made, and answers `madeEarlier` before it checks anything. Its
+  answer must be rebuildable from what is stored: never keep an answer in Redis.
+- **Scope (TIC-172).** A signed-in caller is scoped by the session's subject (or
+  account); a guest by `X-Real-IP` (a literal, IPv6 by its /64), and a guest
+  with no readable `X-Real-IP` just runs. Never scope a guest by
+  `X-Forwarded-For` or the remote address (the gateway strips the first and is
+  the second), and never put callers into a shared fallback scope.
+- **How long, and how many.** A signed-in caller's key is remembered for 24
+  hours, up to `app.idempotency.day-budget-bytes`
+  (`BOOKING_IDEMPOTENCY_DAY_BUDGET_BYTES`, 32 MiB, about 100,000 bookings) a day
+  in all; past that for as long as a guest's, counted on
+  `booking.idempotency.day_budget_full`. A guest's (TIC-183) is remembered for
+  `guest-ttl-seconds` (`BOOKING_IDEMPOTENCY_GUEST_TTL_SECONDS`, 900), all such
+  keys together up to `guest-budget-bytes`
+  (`BOOKING_IDEMPOTENCY_GUEST_BUDGET_BYTES`, 16 MiB, about 50,000 bookings) in
+  that time; past that the booking still runs and answers normally, and only
+  its key is not remembered
+  (`booking.idempotency.guest_not_cached{reason=budget}`). What is live is at
+  most twice each budget.
+- **The charge** is the key's length plus `ENTRY_BYTES` (256;
+  `IdempotencyRedisIT` compares it with what Redis reports), claimed BEFORE the
+  write by one Lua script: `INCRBY`, `PEXPIRE` (two windows) when the counter
+  has no TTL, `DECRBY` back when over. Settings below 60 s or 1 MiB refuse to
+  start the service.
+- **Nothing here fails a booking that was made.** A refused write gives the key
+  back (a retry runs again and meets the per-phone rules); one that got no answer
+  in time leaves it alone, because it may still land.
+- **Deploy and rollback.** Entries the previous image wrote are still answered
+  (`IdempotencyEntry.Completed`; it can go a day after the deploy). The previous
+  image answers a key this one remembered with 409 `REQUEST_IN_PROGRESS` for as
+  long as it lives: never a second booking.
+- Pinned by `RetriedBookingPostgresIT` (the same request twice as a guest, a
+  customer, an organizer and a sales agent, cash and online: one booking, equal
+  answers), `IdempotencyFilterTest`, `IdempotencyRedisIT` and both stores' tests.
 
 ## A stranger's cancel notices are capped per recipient (booking-service, TIC-187)
 
@@ -1295,8 +1311,9 @@ phones) reached nobody.
     transaction commits, so a rolled-back cancel counts nothing.
 - **The alerts (email unless said):** `GatewayRateLimitedSpike` (gateway 429s
   > 2/s for 10 min), `GatewayRequestFlood` (> 150 req/s, 10 min),
-  `BookingCreationFlood` (> 1 booking/s, 15 min), `BookingLimitsRefusing`
-  (unpaid-per-number, ticket-limit and admission refusals > 0.2/s),
+  `BookingCreationFlood` (> 1 booking/s, box office sales included, 15 min),
+  `BookingLimitsRefusing` (unpaid-per-number, ticket-limit and admission
+  refusals > 0.2/s),
   `UnpaidHoldsLapsing` (> 500 places released in an hour), `RegistrationFlood`
   (`/auth/register` and its phone code > 0.1/s), `PaymentPromptFlood`
   (EcoCash charges plus OneMoney/O'mari starts > 0.5/s), `PromptCapRefusing`
@@ -2097,9 +2114,9 @@ codes for agents; voids stay the organizer's; cash handovers are recorded.
   and the totals' own fields are the cell currency's (USD) and `currencies`
   lists each. A handover names its `currency` (default the cell's) and reduces
   only what is owed in it; commission on a ZWG sale is in ZWG.
-- **`IdempotencyFilter` scopes an email-less session by `userUuid`.** App
-  sessions have no email and used to be scoped by IP, which behind the gateway
-  is the gateway's: every app session shared one scope.
+- **`IdempotencyFilter` scopes a session by its subject** (the email, else the
+  phone: an app session has no email), and one without a subject by `userUuid`,
+  never by an address.
 - **Deploy order:** user-service, api-gateway, event-service, booking-service.
   Every migration is additive.
 
@@ -5952,8 +5969,8 @@ CANCELLED booking was cancelled (CHECK: `EXPIRED`, `CUSTOMER_CANCELLED`,
 **`POST /bookings` takes any phone the caller types, and a booking is what
 `POST /payments` sends an EcoCash PIN prompt for.** Under the `/bookings/**`
 catch-all, booking creation got 50/s per caller, so one caller could aim a stream
-of bookings, and so of PIN prompts, at someone else's number. Three limits, each
-answering a different way round it:
+of bookings, and so of PIN prompts, at someone else's number. Several limits,
+each answering a different way round it:
 
 - **Gateway `booking-create-route`**: POST, exact path `/bookings`, IP-keyed
   (`preAuthIpKeyResolver`), fail-safe, 1/s burst 10
@@ -5961,6 +5978,12 @@ answering a different way round it:
   a booking nobody can pay for is only a hold. IP, not the catch-all's raw
   `Authorization` key, which the caller picks. Tills and the super app book with
   no session, so they were IP-keyed already. Pinned in `GatewayRouteTableTest`.
+- **Gateway `booking-box-office-route`** (2026-12-26): POST, exact path
+  `/bookings/box-office`, per session (`gatewayKeyResolver`), fail-safe, 2/s
+  burst 20 (`BOOKINGS_BOX_OFFICE_RATE_LIMIT_*`). A person sells one booking at a
+  time; two tills behind one shop's address must not share a bucket, and a
+  made-up token is a 401 before any work. Voids and an agent's own list stay on
+  the catch-all.
 - **Gateway `payment-create-route`** (TIC-171): POST, exact path `/payments`,
   IP-keyed (`preAuthIpKeyResolver`), fail-safe, 2/s burst 20
   (`PAYMENTS_CREATE_RATE_LIMIT_*`), ahead of `payment-service-write-route`. Under
@@ -8760,9 +8783,10 @@ the same window as online.
   CASH rail from payment-service's confirm, so nothing but the box office can
   make a booking look like a cash sale. `soldBy` / `voidedBy` / `voidedAt` /
   `voidReason` are on staff views and the guest list only, never the buyer's.
-- **`Idempotency-Key` is required** (400 `IDEMPOTENCY_KEY_REQUIRED`); the
-  existing `IdempotencyFilter` (per caller, 24 h) answers a retry with the
-  first sale, so a double click never sells twice.
+- **`Idempotency-Key` is required** (400 `IDEMPOTENCY_KEY_REQUIRED`): a retry
+  is answered with the first sale (section "An Idempotency-Key remembers its
+  booking"), so a double click never sells twice. The gateway gives each
+  session 2 sales a second (burst 20, `booking-box-office-route`).
 - **A void** (`CASH_VOIDED`, never resurrected) is shaped like the admin
   reversal: read; the event's start asked live (fail-closed 503); event-service
   availability released; then one transaction that takes the booking row, then

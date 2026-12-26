@@ -9,6 +9,7 @@ import com.innbucks.bookingservice.dto.report.AgentSalesReportDTO;
 import com.innbucks.bookingservice.exception.ApiProblemException;
 import com.innbucks.bookingservice.exception.BadRequestException;
 import com.innbucks.bookingservice.idempotency.IdempotencyFilter;
+import com.innbucks.bookingservice.idempotency.KeyedRequest;
 import com.innbucks.bookingservice.security.AuthenticatedCaller;
 import com.innbucks.bookingservice.service.BoxOfficeService;
 import com.innbucks.bookingservice.service.SalesAgentReportService;
@@ -21,6 +22,7 @@ import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,6 +43,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -274,7 +277,12 @@ public class BoxOfficeController {
     public ResponseEntity<ApiResult<BookingResponseDTO>> sell(
             @Parameter(description = "Any unique value per sale, e.g. a UUID made when the sale form opens")
             @RequestHeader(value = IdempotencyFilter.HEADER, required = false) String idempotencyKey,
-            @Valid @RequestBody BoxOfficeSaleRequestDTO request, Authentication authentication) {
+            @Valid @RequestBody BoxOfficeSaleRequestDTO request, Authentication authentication,
+            HttpServletRequest httpRequest) {
+        Optional<String> earlier = KeyedRequest.madeEarlier(httpRequest);
+        if (earlier.isPresent()) {
+            return recorded(boxOffice.soldEarlier(earlier.get()));
+        }
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new ApiProblemException(HttpStatus.BAD_REQUEST, "IDEMPOTENCY_KEY_REQUIRED",
                     "A box office sale needs an Idempotency-Key header, so a double click can't sell twice.");
@@ -312,10 +320,15 @@ public class BoxOfficeController {
         }
         log.info("POST /bookings/box-office eventId={} seats={} buyer={} method={}", request.getEventId(),
                 request.getSeats().size(), MsisdnMasking.mask(phone), request.paymentMethodOrDefault());
-        boolean online = request.paymentMethodOrDefault() == BoxOfficeSaleRequestDTO.PaymentMethod.ONLINE;
         BookingResponseDTO sold = boxOffice.sell(request, email, phone, caller(authentication));
+        KeyedRequest.made(httpRequest, sold.getConfirmationNumber());
+        return recorded(new BoxOfficeService.Sale(sold,
+                request.paymentMethodOrDefault() == BoxOfficeSaleRequestDTO.PaymentMethod.ONLINE));
+    }
+
+    private static ResponseEntity<ApiResult<BookingResponseDTO>> recorded(BoxOfficeService.Sale sale) {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResult.created(
-                online ? "Sale created, awaiting payment" : "Cash sale recorded", sold));
+                sale.online() ? "Sale created, awaiting payment" : "Cash sale recorded", sale.answer()));
     }
 
     @PostMapping("/{bookingId}/void")

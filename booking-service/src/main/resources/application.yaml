@@ -281,10 +281,14 @@ app:
     tier-reminder-cron: ${BOOKING_TIER_REMINDER_CRON:0 25 * * * *}
   idempotency:
     store: ${IDEMPOTENCY_STORE:memory}
-    # TIC-183: a guest's replay is kept this long (not 24 h), and all guests
-    # together may store at most this many bytes per window (live: at most twice).
+    # An Idempotency-Key and the booking it made take about 350 bytes of the
+    # cell's one Redis. A signed-in caller's is kept 24 hours, up to this many
+    # bytes a day in all (about 100,000 bookings); past that, as long as a
+    # guest's. A guest's (TIC-183) is kept this many seconds, up to this many
+    # bytes in that time. What is live is at most twice each budget.
+    day-budget-bytes: ${BOOKING_IDEMPOTENCY_DAY_BUDGET_BYTES:33554432}
     guest-ttl-seconds: ${BOOKING_IDEMPOTENCY_GUEST_TTL_SECONDS:900}
-    guest-budget-bytes: ${BOOKING_IDEMPOTENCY_GUEST_BUDGET_BYTES:33554432}
+    guest-budget-bytes: ${BOOKING_IDEMPOTENCY_GUEST_BUDGET_BYTES:16777216}
   # TIC-187: one email address, or one phone number, gets at most this many
   # notices about an UNPAID hold being cancelled per window, whoever booked.
   notices:

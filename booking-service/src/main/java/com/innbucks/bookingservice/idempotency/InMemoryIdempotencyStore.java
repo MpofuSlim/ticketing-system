@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class InMemoryIdempotencyStore implements IdempotencyStore {
 
     private final ConcurrentHashMap<String, Entry> entries = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Window, AtomicLong> charged = new ConcurrentHashMap<>();
 
     @Override
     public Optional<IdempotencyEntry> get(String key) {
@@ -40,9 +41,9 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
     }
 
     @Override
-    public void put(String key, StoredResponse value, long ttlSeconds) {
+    public void putMade(String key, String confirmationNumber, long ttlSeconds) {
         entries.put(key, new Entry(
-                new IdempotencyEntry.Completed(value),
+                new IdempotencyEntry.Made(confirmationNumber),
                 Instant.now().getEpochSecond() + ttlSeconds
         ));
     }
@@ -52,14 +53,11 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
         entries.remove(key);
     }
 
-    private final ConcurrentHashMap<Long, AtomicLong> guestBytes = new ConcurrentHashMap<>();
-
     @Override
-    public boolean claimGuestBudget(long bytes, long maxBytes, long windowSeconds) {
+    public boolean claimBudget(Budget budget, long bytes, long maxBytes, long windowSeconds) {
         long window = Instant.now().getEpochSecond() / windowSeconds;
-        guestBytes.keySet().removeIf(w -> w < window - 1);
-        AtomicLong used =
-                guestBytes.computeIfAbsent(window, w -> new AtomicLong());
+        charged.keySet().removeIf(w -> w.budget() == budget && w.number() < window - 1);
+        AtomicLong used = charged.computeIfAbsent(new Window(budget, window), w -> new AtomicLong());
         if (used.addAndGet(bytes) > maxBytes) {
             used.addAndGet(-bytes);
             return false;
@@ -68,5 +66,8 @@ public class InMemoryIdempotencyStore implements IdempotencyStore {
     }
 
     private record Entry(IdempotencyEntry payload, long expiresAtEpochSeconds) {
+    }
+
+    private record Window(Budget budget, long number) {
     }
 }
