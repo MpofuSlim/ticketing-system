@@ -3,6 +3,7 @@ package com.innbucks.bookingservice.security;
 import com.innbucks.bookingservice.client.UserServiceClient;
 import com.innbucks.bookingservice.config.SecurityConfig;
 import com.innbucks.bookingservice.controller.BookingController;
+import com.innbucks.bookingservice.dto.BookingResponseDTO;
 import com.innbucks.bookingservice.dto.CreateBookingRequestDTO;
 import com.innbucks.bookingservice.service.BookingService;
 import com.innbucks.bookingservice.service.EventChangeNotificationService;
@@ -139,6 +140,8 @@ class JwtFilterParseOnceTest {
         // A published version, so the supersession check reads tokenVersion too —
         // the worst case before this change (15 parses).
         when(versions.currentVersion(user.toString())).thenReturn(3L);
+        when(bookingService.createBooking(any(), any(), any(), any()))
+                .thenReturn(BookingResponseDTO.builder().confirmationNumber("INN-20261226-A1B2C3").build());
         String token = customerToken(user, 3L, "ZW");
 
         mvc.perform(post("/bookings").header("Authorization", "Bearer " + token)

@@ -249,6 +249,37 @@ tests:
         alertname: OutboundMessageFlood
         exp_alerts: []
 
+  # Bookings and box office sales count together, retries of one made and all;
+  # refusals and other posts under /bookings do not.
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="booking-service",method="POST",uri="/bookings",status="201"}'
+        values: '0+40x40'
+      - series: 'http_server_requests_seconds_count{job="booking-service",method="POST",uri="/bookings/box-office",status="201"}'
+        values: '0+40x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BookingCreationFlood
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Bookings are being created unusually fast"
+              description: "1.33 bookings a second created over 5m, for 15m, box office sales included. Unpaid bookings hold stock until they lapse."
+              runbook: "prometheus/slo.md#bookingcreationflood"
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="booking-service",method="POST",uri="/bookings",status="201"}'
+        values: '0+40x40'
+      - series: 'http_server_requests_seconds_count{job="booking-service",method="POST",uri="/bookings/box-office",status="409"}'
+        values: '0+600x40'
+      - series: 'http_server_requests_seconds_count{job="booking-service",method="POST",uri="/bookings/promo-codes/check",status="200"}'
+        values: '0+600x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BookingCreationFlood
+        exp_alerts: []
+
   # The booking limits' refusals are summed across their three counters.
   - interval: 1m
     input_series:

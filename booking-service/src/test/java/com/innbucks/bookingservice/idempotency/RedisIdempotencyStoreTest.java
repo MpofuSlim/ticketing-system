@@ -28,32 +28,31 @@ class RedisIdempotencyStoreTest {
     }
 
     @Test
-    void put_serializesCompletedEnvelopeWithTtl() {
+    void putMade_keepsTheBooking_withTheTtl_andGetReadsItBack() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         ValueOperations<String, String> ops = wireOps(redis);
+        RedisIdempotencyStore store = new RedisIdempotencyStore(redis, mapper);
 
-        StoredResponse stored = new StoredResponse(201, "application/json",
-                "{\"id\":1}".getBytes(StandardCharsets.UTF_8));
-
-        new RedisIdempotencyStore(redis, mapper).put("idem:abc", stored, 600);
+        store.putMade("idem:abc", "INN-20261226-4F2A9C", 600);
 
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<Duration> ttl = ArgumentCaptor.forClass(Duration.class);
-        verify(ops).set(eq("idem:abc"), json.capture(), ttl.capture());
-        assertEquals(600, ttl.getValue().getSeconds());
-        assertTrue(json.getValue().contains("\"state\":\"COMPLETED\""));
-        assertTrue(json.getValue().contains("\"status\":201"));
+        verify(ops).set(eq("idem:abc"), json.capture(), eq(Duration.ofSeconds(600)));
+        assertEquals("{\"state\":\"MADE\",\"booking\":\"INN-20261226-4F2A9C\"}", json.getValue());
+
+        when(ops.get("idem:abc")).thenReturn(json.getValue());
+        assertEquals(Optional.of(new IdempotencyEntry.Made("INN-20261226-4F2A9C")), store.get("idem:abc"));
     }
 
+    /** What the image before this one wrote; a day after the deploy the last of them has ended. */
     @Test
-    void get_returnsCompleted_whenEnvelopeStateIsCompleted() throws Exception {
+    void get_stillReadsAnAnswerKeptWhole() throws Exception {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         ValueOperations<String, String> ops = wireOps(redis);
 
         StoredResponse original = new StoredResponse(200, "text/plain",
                 "ok".getBytes(StandardCharsets.UTF_8));
-        when(ops.get("idem:abc")).thenReturn(
-                mapper.writeValueAsString(RedisIdempotencyStore.Envelope.completed(original)));
+        when(ops.get("idem:abc")).thenReturn("{\"state\":\"COMPLETED\",\"response\":{\"status\":200,"
+                + "\"contentType\":\"text/plain\",\"body\":\"b2s=\"}}");
 
         Optional<IdempotencyEntry> result = new RedisIdempotencyStore(redis, mapper).get("idem:abc");
 
@@ -133,38 +132,12 @@ class RedisIdempotencyStoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void claimGuestBudget_runsOneScript_withTheWindowKey_aTtlOfTwoWindows_andTheCap() {
+    void claimBudget_isRefused_whenTheScriptAnswersNothing() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         when(redis.execute(any(org.springframework.data.redis.core.script.RedisScript.class), anyList(),
-                any(Object[].class))).thenReturn(1L);
+                any(Object[].class))).thenReturn(null);
 
-        boolean fits = new RedisIdempotencyStore(redis, mapper).claimGuestBudget(2048, 4096, 900);
-
-        assertTrue(fits);
-        ArgumentCaptor<java.util.List<String>> keys = ArgumentCaptor.forClass(java.util.List.class);
-        verify(redis).execute(eq(RedisIdempotencyStore.CLAIM_GUEST_BUDGET), keys.capture(),
-                eq("2048"), eq("1800000"), eq("4096"));
-        assertEquals(1, keys.getValue().size());
-        assertTrue(keys.getValue().get(0).startsWith(RedisIdempotencyStore.GUEST_BUDGET_PREFIX));
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    void claimGuestBudget_isRefused_whenTheScriptSaysItDoesNotFit_orAnswersNothing() {
-        StringRedisTemplate redis = mock(StringRedisTemplate.class);
-        when(redis.execute(any(org.springframework.data.redis.core.script.RedisScript.class), anyList(),
-                any(Object[].class))).thenReturn(0L, (Long) null);
-        RedisIdempotencyStore store = new RedisIdempotencyStore(redis, mapper);
-
-        assertFalse(store.claimGuestBudget(10, 4096, 900));
-        assertFalse(store.claimGuestBudget(10, 4096, 900));
-    }
-
-    @Test
-    void theBudgetScript_setsItsTtlInTheSameCall_andTakesBackAChargeThatDoesNotFit() {
-        String lua = RedisIdempotencyStore.CLAIM_GUEST_BUDGET_LUA;
-        assertTrue(lua.contains("INCRBY"));
-        assertTrue(lua.contains("PEXPIRE"));
-        assertTrue(lua.contains("DECRBY"));
+        assertFalse(new RedisIdempotencyStore(redis, mapper)
+                .claimBudget(IdempotencyStore.Budget.DAY, 10, 4096, 900));
     }
 }

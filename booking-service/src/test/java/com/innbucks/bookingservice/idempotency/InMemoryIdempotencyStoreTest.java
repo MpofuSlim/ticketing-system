@@ -9,19 +9,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class InMemoryIdempotencyStoreTest {
 
     @Test
-    void putThenGet_returnsCompletedEntry() {
+    void putThenGet_returnsTheBooking() {
         InMemoryIdempotencyStore store = new InMemoryIdempotencyStore();
-        StoredResponse response = new StoredResponse(
-                201, "application/json", "{\"ok\":true}".getBytes());
 
-        store.put("key", response, 60);
+        store.putMade("key", "INN-1", 60);
 
-        Optional<IdempotencyEntry> result = store.get("key");
-        assertTrue(result.isPresent());
-        assertInstanceOf(IdempotencyEntry.Completed.class, result.get());
-        StoredResponse stored = ((IdempotencyEntry.Completed) result.get()).response();
-        assertEquals(201, stored.status());
-        assertArrayEquals("{\"ok\":true}".getBytes(), stored.body());
+        assertEquals(Optional.of(new IdempotencyEntry.Made("INN-1")), store.get("key"));
     }
 
     @Test
@@ -32,7 +25,7 @@ class InMemoryIdempotencyStoreTest {
     @Test
     void get_returnsEmptyAfterTtlExpires() {
         InMemoryIdempotencyStore store = new InMemoryIdempotencyStore();
-        store.put("key", new StoredResponse(200, "text/plain", new byte[0]), 0);
+        store.putMade("key", "INN-1", 0);
 
         assertTrue(store.get("key").isEmpty());
         assertTrue(store.get("key").isEmpty());
@@ -58,15 +51,14 @@ class InMemoryIdempotencyStoreTest {
     }
 
     @Test
-    void put_afterReserve_overwritesWithCompleted() {
+    void putMade_replacesTheReservation() {
         InMemoryIdempotencyStore store = new InMemoryIdempotencyStore();
         store.tryReserve("key", 60);
 
-        store.put("key", new StoredResponse(201, "application/json", "{}".getBytes()), 60);
+        store.putMade("key", "INN-1", 60);
 
-        Optional<IdempotencyEntry> result = store.get("key");
-        assertTrue(result.isPresent());
-        assertInstanceOf(IdempotencyEntry.Completed.class, result.get());
+        assertEquals(Optional.of(new IdempotencyEntry.Made("INN-1")), store.get("key"));
+        assertFalse(store.tryReserve("key", 60));
     }
 
     @Test
@@ -89,14 +81,15 @@ class InMemoryIdempotencyStoreTest {
     }
 
     @Test
-    void claimGuestBudget_fitsUpToTheCap_andRefusesWithoutKeepingTheCharge() {
+    void aBudget_fitsUpToTheCap_refusesWithoutKeepingTheCharge_andIsItsOwn() {
         InMemoryIdempotencyStore store = new InMemoryIdempotencyStore();
         long window = 3600;
 
-        assertTrue(store.claimGuestBudget(600, 1000, window));
-        assertFalse(store.claimGuestBudget(500, 1000, window));
+        assertTrue(store.claimBudget(IdempotencyStore.Budget.BRIEF, 600, 1000, window));
+        assertFalse(store.claimBudget(IdempotencyStore.Budget.BRIEF, 500, 1000, window));
         // The refused 500 was taken back, so 400 still fits.
-        assertTrue(store.claimGuestBudget(400, 1000, window));
-        assertFalse(store.claimGuestBudget(1, 1000, window));
+        assertTrue(store.claimBudget(IdempotencyStore.Budget.BRIEF, 400, 1000, window));
+        assertFalse(store.claimBudget(IdempotencyStore.Budget.BRIEF, 1, 1000, window));
+        assertTrue(store.claimBudget(IdempotencyStore.Budget.DAY, 1000, 1000, window));
     }
 }

@@ -744,6 +744,26 @@ spring:
                     key-resolver: "#{@preAuthIpKeyResolver}"
                     rate-limiter: "#{@resilientRedisRateLimiter}"
 
+            # Selling at a counter (POST /bookings/box-office, exact path), by an
+            # organizer or a sales agent, always signed in. A person makes one
+            # sale at a time, so each session gets 2 a second (burst 20), not the
+            # catch-all's 50: every sale holds stock and messages its buyer.
+            # Keyed on the token, so two tills behind one shop's address do not
+            # share a bucket; a made-up token is a 401 before any work.
+            - id: booking-box-office-route
+              uri: lb://booking-service
+              predicates:
+                - Path=/bookings/box-office
+                - Method=POST
+              filters:
+                - name: RequestRateLimiter
+                  args:
+                    redis-rate-limiter.replenishRate: ${BOOKINGS_BOX_OFFICE_RATE_LIMIT_REPLENISH_PER_SECOND:2}
+                    redis-rate-limiter.burstCapacity: ${BOOKINGS_BOX_OFFICE_RATE_LIMIT_BURST_CAPACITY:20}
+                    redis-rate-limiter.requestedTokens: 1
+                    key-resolver: "#{@gatewayKeyResolver}"
+                    rate-limiter: "#{@resilientRedisRateLimiter}"
+
             - id: booking-service-route
               uri: lb://booking-service
               predicates:

@@ -63,6 +63,7 @@ class GatewayRouteTableTest {
             "seat-service-seat-route", "seat-internal-deny", "seat-service-category-route",
             "booking-internal-deny", "booking-public-phone-deny", "booking-ticket-check-route",
             "booking-queue-join-route", "booking-queue-check-route", "booking-create-route",
+            "booking-box-office-route",
             "booking-service-route", "booking-invoices-route", "booking-tickets-route",
             "booking-seating-public-route", "booking-seating-plans-route",
             "scans-route", "brand-assets-route",
@@ -122,6 +123,7 @@ class GatewayRouteTableTest {
             "seat-service-seat-route", "seat-service-category-route",
             "booking-ticket-check-route",
             "booking-queue-join-route", "booking-queue-check-route", "booking-create-route",
+            "booking-box-office-route",
             "booking-service-route", "booking-invoices-route", "booking-tickets-route",
             "booking-seating-public-route", "booking-seating-plans-route",
             "scans-route", "brand-assets-route",
@@ -191,6 +193,8 @@ class GatewayRouteTableTest {
             // Creating a booking: public, holds stock, and is what an EcoCash
             // PIN prompt is sent for.
             "booking-create-route",
+            // A counter sale: holds stock and messages the buyer at once.
+            "booking-box-office-route",
             // Up to 15 MB a request to receive and store.
             "event-uploads-route",
             // Joining the on-sale queue (TIC-52): public, takes a phone.
@@ -532,6 +536,26 @@ class GatewayRouteTableTest {
         assertThat(usesResilientLimiter("booking-create-route"))
                 .as("must fail SAFE: a Redis outage must not drop the cap on new holds")
                 .isTrue();
+    }
+
+    @Test
+    void theBoxOfficeSellsAtAPersonsPace_perSession_andFailsSafe_beforeTheCatchAll() {
+        assertThat(predicateArgs("booking-box-office-route", "Method")).containsExactly("POST");
+        // Exact path: voids and the agent's own list stay on the catch-all.
+        assertThat(predicateArgs("booking-box-office-route", "Path")).containsExactly("/bookings/box-office");
+        var args = route("booking-box-office-route").getFilters().stream()
+                .filter(f -> "RequestRateLimiter".equals(f.getName()))
+                .findFirst().orElseThrow().getArgs();
+        assertThat(args.get("key-resolver"))
+                .as("per session: two tills behind one shop's address must not share a bucket")
+                .contains("@gatewayKeyResolver");
+        // The defaults, as bound (BOOKINGS_BOX_OFFICE_RATE_LIMIT_* override them).
+        assertThat(args.get("redis-rate-limiter.replenishRate")).isEqualTo("2");
+        assertThat(args.get("redis-rate-limiter.burstCapacity")).isEqualTo("20");
+        assertThat(usesResilientLimiter("booking-box-office-route")).isTrue();
+        List<String> order = orderedIds();
+        assertThat(order.indexOf("booking-box-office-route"))
+                .isBetween(0, order.indexOf("booking-service-route") - 1);
     }
 
     @Test

@@ -23,6 +23,7 @@ import java.util.List;
 public class RedisIdempotencyStore implements IdempotencyStore {
 
     private static final String STATE_RESERVED = "RESERVED";
+    private static final String STATE_MADE = "MADE";
     private static final String STATE_COMPLETED = "COMPLETED";
 
     private final StringRedisTemplate redis;
@@ -43,6 +44,9 @@ public class RedisIdempotencyStore implements IdempotencyStore {
             Envelope envelope = mapper.readValue(json, Envelope.class);
             if (STATE_RESERVED.equals(envelope.state())) {
                 return Optional.of(new IdempotencyEntry.Reserved());
+            }
+            if (STATE_MADE.equals(envelope.state()) && envelope.booking() != null) {
+                return Optional.of(new IdempotencyEntry.Made(envelope.booking()));
             }
             if (STATE_COMPLETED.equals(envelope.state()) && envelope.response() != null) {
                 return Optional.of(new IdempotencyEntry.Completed(envelope.response()));
@@ -72,9 +76,9 @@ public class RedisIdempotencyStore implements IdempotencyStore {
     }
 
     @Override
-    public void put(String key, StoredResponse value, long ttlSeconds) {
+    public void putMade(String key, String confirmationNumber, long ttlSeconds) {
         try {
-            String json = mapper.writeValueAsString(Envelope.completed(value));
+            String json = mapper.writeValueAsString(Envelope.made(confirmationNumber));
             redis.opsForValue().set(key, json, Duration.ofSeconds(ttlSeconds));
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Failed to serialise idempotency entry for key " + key, e);
@@ -86,15 +90,12 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         redis.delete(key);
     }
 
-    /** Key prefix of the guest budget's per-window byte counters. */
-    static final String GUEST_BUDGET_PREFIX = "idem:guest-bytes:";
-
     /**
      * Adds the bytes and gives the counter its TTL in ONE step (the
      * noeviction rule: a key never exists without a TTL); takes them back
      * when the window is over budget. 1 = fits, 0 = does not.
      */
-    static final String CLAIM_GUEST_BUDGET_LUA = """
+    static final String CLAIM_BUDGET_LUA = """
             local n = redis.call('INCRBY', KEYS[1], ARGV[1])
             if redis.call('PTTL', KEYS[1]) < 0 then
               redis.call('PEXPIRE', KEYS[1], ARGV[2])
@@ -106,25 +107,24 @@ public class RedisIdempotencyStore implements IdempotencyStore {
             return 1
             """;
 
-    static final RedisScript<Long> CLAIM_GUEST_BUDGET =
-            new DefaultRedisScript<>(CLAIM_GUEST_BUDGET_LUA, Long.class);
+    static final RedisScript<Long> CLAIM_BUDGET = new DefaultRedisScript<>(CLAIM_BUDGET_LUA, Long.class);
 
     @Override
-    public boolean claimGuestBudget(long bytes, long maxBytes, long windowSeconds) {
+    public boolean claimBudget(Budget budget, long bytes, long maxBytes, long windowSeconds) {
         long window = Instant.now().getEpochSecond() / windowSeconds;
-        Long fits = redis.execute(CLAIM_GUEST_BUDGET, List.of(GUEST_BUDGET_PREFIX + window),
+        Long fits = redis.execute(CLAIM_BUDGET, List.of(budget.prefix + window),
                 Long.toString(bytes), Long.toString(windowSeconds * 2 * 1000), Long.toString(maxBytes));
         return fits != null && fits == 1L;
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record Envelope(String state, StoredResponse response) {
+    record Envelope(String state, String booking, StoredResponse response) {
         static Envelope reserved() {
-            return new Envelope(STATE_RESERVED, null);
+            return new Envelope(STATE_RESERVED, null, null);
         }
 
-        static Envelope completed(StoredResponse response) {
-            return new Envelope(STATE_COMPLETED, response);
+        static Envelope made(String confirmationNumber) {
+            return new Envelope(STATE_MADE, confirmationNumber, null);
         }
     }
 }
