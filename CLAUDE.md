@@ -2054,14 +2054,22 @@ codes for agents; voids stay the organizer's; cash handovers are recorded.
   organizer's own box office and online bookings are unchanged. Applies to the
   resend too (same `deliver`). Pinned by the `agentSale_*` cases in
   `TicketDeliveryServiceTest`.
-- **Nor an id that opens a ticket page.** While a cell's `BOOKINGS_ID_LINKS` is
-  `open`, a booking id or item id still opens the QR pages (V31). So an agent's
-  answer has no `items[].bookingItemId`, a cash sale's `id` is null, and
-  `my-sales` gives `bookingId` only on a PENDING online sale (`POST /payments`
-  takes it); agents key sales by `confirmationNumber`. An online sale's id
-  stays with the agent once paid, so **switch agents on in a cell only once its
-  id links are `legacy` or `closed`**. Don't add a booking or item id back to
-  anything an agent reads.
+- **Nor an id that opens a ticket page.** No id opens the tickets of an agent's
+  sale, whatever a cell's `BOOKINGS_ID_LINKS` says (`IdLinkPolicy.opensTickets`,
+  owner's go 2026-12-26, no ticket). Its pages and QR images by booking or item
+  id are the unknown id's 404; `GET /bookings/public/{id}` still says how the
+  sale stands, with no `ticketNumber` or `qrCode`, as on an unpaid booking.
+  - The agent keeps an online sale's id, because `POST /payments` takes it, and
+    no link we ever sent for an agent's sale is keyed by an id (agents came
+    after V31). So a cell may have agents on while its id links are open.
+  - An agent's answer still has no `items[].bookingItemId`, a cash sale's `id`
+    is null, and `my-sales` gives `bookingId` only on a PENDING online sale;
+    agents key sales by `confirmationNumber`. Don't add a booking or item id
+    back to anything an agent reads.
+  - Booking-service alone, no migration; rollback is a clean `set image`.
+    Pinned by `IdLinkPolicyTest`, `TicketRenderingServiceTest`,
+    `BookingLinkTokenServiceTest` (the `anAgentsSale_*` cases) and
+    `SalesAgentsPostgresIT.anOnlineSalesId_*`.
 - **Nor through the gate lookup (owner's decision, 2026-11-18).** A team row
   may scan AND sell for one event (V21), and the agent holds every sale's
   `confirmationNumber`, which `POST /tickets/lookup` answered with every
@@ -3629,7 +3637,8 @@ hex; V31 backfilled 122 from `gen_random_uuid()`).
   the V31 image finished rolling out; `legacy` without it fails the boot), then
   `closed`. Refused = the same 404 as an unknown id. It governs
   `/bookings/public/{id}`, `/bookings/{bookingId}/tickets` and its QR images,
-  and `/bookings/tickets/{itemId}` and its QR. Move to `legacy` once every client
+  and `/bookings/tickets/{itemId}` and its QR. A sales agent's sale shows no
+  ticket by id in any mode ("Sales agents"). Move to `legacy` once every client
   polls `/bookings/view/{viewToken}`; to `closed` once the last legacy booking's
   event has ended and `booking_id_link_total{outcome="served"}` is flat. Then
   delete the id routes and the switch.

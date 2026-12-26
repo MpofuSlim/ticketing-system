@@ -541,6 +541,26 @@ class TicketRenderingServiceTest {
     }
 
     @Test
+    void anAgentsSale_opensNoPageAndNoQrById_whileTheIdLinksAreOpen_andItsTokenLinksStillWork() {
+        Booking sale = twoTicketBooking(Booking.BookingStatus.CONFIRMED);
+        sale.setSoldByAgentId(UUID.randomUUID());
+        BookingItem guest = sale.getItems().get(1);
+        when(repo.findByIdWithItems(sale.getId())).thenReturn(Optional.of(sale));
+        when(itemRepo.findByIdWithBooking(guest.getId())).thenReturn(Optional.of(guest));
+        when(repo.findByLinkTokenWithItems(BOOKING_TOKEN)).thenReturn(Optional.of(sale));
+        when(itemRepo.findByLinkTokenWithBooking(GUEST_TOKEN)).thenReturn(Optional.of(guest));
+
+        assertThat(service.ticketPageHtml(sale.getId(), BASE)).isEmpty();
+        assertThat(service.ticketQrPng(sale.getId(), "20260610-T1")).isEmpty();
+        assertThat(service.holderTicketPageHtml(guest.getId(), BASE)).isEmpty();
+        assertThat(service.holderTicketQrPng(guest.getId())).isEmpty();
+
+        assertThat(service.ticketPageHtmlByToken(BOOKING_TOKEN, BASE)).isPresent();
+        assertThat(service.holderTicketPageHtmlByToken(GUEST_TOKEN, BASE)).isPresent();
+        assertThat(service.ticketQrPngByToken(GUEST_TOKEN)).isPresent();
+    }
+
+    @Test
     void legacy_servesTheIdRoutes_onlyForBookingsCreatedBeforeTheCutOver() {
         service.setIdLinkPolicy(new IdLinkPolicy(IdLinkPolicy.Mode.LEGACY,
                 LocalDateTime.of(2026, 11, 10, 8, 0), null));

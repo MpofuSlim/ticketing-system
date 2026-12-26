@@ -190,7 +190,7 @@ public class TicketRenderingService {
         }
         boolean belongs = items(booking).stream()
                 .anyMatch(i -> ticketNumber != null && ticketNumber.equals(i.getTicketNumber()));
-        if (!belongs || !idLinks.allows(booking)) {
+        if (!belongs || !idLinks.opensTickets(booking)) {
             return Optional.empty();
         }
         return Optional.ofNullable(qrCodeGenerator.toPngBytes(ticketNumber));
@@ -205,7 +205,7 @@ public class TicketRenderingService {
     public Optional<String> ticketPageHtml(UUID bookingId, String publicBaseUrl) {
         Booking booking = bookingRepository.findByIdWithItems(bookingId).orElse(null);
         if (booking == null || booking.getStatus() != Booking.BookingStatus.CONFIRMED
-                || !idLinks.allows(booking)) {
+                || !idLinks.opensTickets(booking)) {
             return Optional.empty();
         }
         return Optional.of(renderHtml(booking,
@@ -236,7 +236,7 @@ public class TicketRenderingService {
 
     private Optional<BookingItem> confirmedItemById(UUID itemId) {
         BookingItem item = itemId == null ? null : bookingItemRepository.findByIdWithBooking(itemId).orElse(null);
-        if (item == null || !renderable(item) || !idLinks.allows(item.getBooking())) {
+        if (item == null || !renderable(item) || !idLinks.opensTickets(item.getBooking())) {
             return Optional.empty();
         }
         return Optional.of(item);

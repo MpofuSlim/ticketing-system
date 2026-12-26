@@ -7,7 +7,9 @@ import org.springframework.beans.factory.ObjectProvider;
 
 import java.time.LocalDateTime;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -62,6 +64,26 @@ class IdLinkPolicyTest {
     }
 
     @Test
+    void anAgentsSale_neverOpensItsTicketsById_whateverTheSwitch_butCanSayHowItStands() {
+        Booking sale = createdAt(LocalDateTime.of(2026, 11, 9, 0, 0));
+        sale.setSoldByAgentId(UUID.randomUUID());
+        Booking online = createdAt(LocalDateTime.of(2026, 11, 9, 0, 0));
+        IdLinkPolicy open = configured("open", "", null);
+        IdLinkPolicy legacy = configured("legacy", "2026-11-10T08:00:00Z", null);
+        IdLinkPolicy closed = configured("closed", "", null);
+
+        for (IdLinkPolicy policy : List.of(open, legacy)) {
+            assertThat(policy.opensTickets(sale)).as("%s", policy.mode()).isFalse();
+            assertThat(policy.allows(sale)).as("%s", policy.mode()).isTrue();
+            // Every other booking follows the switch on both.
+            assertThat(policy.opensTickets(online)).as("%s", policy.mode()).isTrue();
+        }
+        assertThat(closed.opensTickets(sale)).isFalse();
+        assertThat(closed.allows(sale)).isFalse();
+        assertThat(closed.opensTickets(online)).isFalse();
+    }
+
+    @Test
     void aMisconfiguredSwitch_failsTheBoot_ratherThanGuessing() {
         assertThatThrownBy(() -> configured("legacy", "", null))
                 .isInstanceOf(IllegalStateException.class)
@@ -88,6 +110,14 @@ class IdLinkPolicyTest {
 
         assertThat(registry.get("booking.id_link").tag("outcome", "served").counter().count()).isEqualTo(1.0);
         assertThat(registry.get("booking.id_link").tag("outcome", "refused").counter().count()).isEqualTo(2.0);
+
+        Booking sale = createdAt(LocalDateTime.of(2026, 11, 1, 0, 0));
+        sale.setSoldByAgentId(UUID.randomUUID());
+        policy.opensTickets(sale);
+        policy.opensTickets(createdAt(LocalDateTime.of(2026, 11, 1, 0, 0)));
+
+        assertThat(registry.get("booking.id_link").tag("outcome", "served").counter().count()).isEqualTo(2.0);
+        assertThat(registry.get("booking.id_link").tag("outcome", "refused").counter().count()).isEqualTo(3.0);
     }
 
     @Test

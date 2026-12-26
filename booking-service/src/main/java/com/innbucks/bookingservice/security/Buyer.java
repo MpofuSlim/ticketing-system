@@ -33,7 +33,7 @@ public record Buyer(String phoneE164, Set<String> signInNames) {
     public static Buyer of(Authentication authentication, String deploymentCountry) {
         String proven = AuthenticatedCaller.provenPhone(authentication);
         String phone = MsisdnValidator.normalizeToE164(proven, deploymentCountry).orElse(null);
-        if (phone == null) {
+        if (proven == null || phone == null) {
             return NOBODY;
         }
         Set<String> names = new LinkedHashSet<>();

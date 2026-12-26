@@ -40,6 +40,9 @@ import java.util.Locale;
  * A refused id answers exactly like an unknown one (404). The switch is a
  * rollout device: once every cell is {@code closed}, delete the id routes and
  * this class.
+ *
+ * <p>A sales agent's sale never shows its tickets by id, whatever the switch
+ * says ({@link #opensTickets}).
  */
 @Slf4j
 @Component
@@ -84,15 +87,34 @@ public class IdLinkPolicy {
     }
 
     /**
-     * True when this booking's public pages may be opened by its id or one of
-     * its items' ids. Counted either way.
+     * True when this booking may be read by its id at all: the JSON view, which
+     * says how it stands. Counted either way.
      */
     public boolean allows(Booking booking) {
-        boolean allowed = switch (mode) {
+        return counted(switchAllows(booking));
+    }
+
+    /**
+     * True when this booking's ticket pages and QR images may be opened by its
+     * id or one of its items' ids. Never for a sales agent's sale
+     * ({@code sold_by_agent_id}): the agent keeps the id of an online sale,
+     * because {@code POST /payments} takes it, and its tickets are the buyer's
+     * alone. No link we ever sent for one is keyed by an id: agents came after
+     * the link tokens. Counted either way.
+     */
+    public boolean opensTickets(Booking booking) {
+        return counted(booking.getSoldByAgentId() == null && switchAllows(booking));
+    }
+
+    private boolean switchAllows(Booking booking) {
+        return switch (mode) {
             case OPEN -> true;
             case LEGACY -> booking.getCreatedAt() != null && booking.getCreatedAt().isBefore(legacyBefore);
             case CLOSED -> false;
         };
+    }
+
+    private boolean counted(boolean allowed) {
         Counter counter = allowed ? served : refused;
         if (counter != null) {
             counter.increment();
