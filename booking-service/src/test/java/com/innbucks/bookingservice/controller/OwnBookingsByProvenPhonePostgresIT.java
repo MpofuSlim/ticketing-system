@@ -13,8 +13,10 @@ import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -107,6 +109,77 @@ class OwnBookingsByProvenPhonePostgresIT extends BookingStockPostgresTestBase {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[*].confirmationNumber",
                         containsInAnyOrder(before.getConfirmationNumber(), after.getConfirmationNumber())));
+    }
+
+    @Test
+    void myBookings_comeNewestFirst_aPageAtATime_withAQrOnAPaidOneOnly() throws Exception {
+        LocalDateTime start = LocalDateTime.now(ZoneOffset.UTC).minusHours(1);
+        Booking oldest = madeAt(hold(BUYER_PHONE), start);
+        // Two made at the same instant keep one order between them, page after page.
+        Booking[] together = {madeAt(hold(BUYER_PHONE), start.plusMinutes(1)),
+                madeAt(hold(BUYER_PHONE), start.plusMinutes(1))};
+        Booking paid = madeAt(hold(BUYER_PHONE), start.plusMinutes(2));
+        jdbc.update("UPDATE bookings SET status = 'CONFIRMED' WHERE id = ?", paid.getId());
+        List<String> sameInstant = jdbc.queryForList("SELECT confirmation_number FROM bookings WHERE id IN (?, ?) "
+                + "ORDER BY id DESC", String.class, together[0].getId(), together[1].getId());
+        String session = appSession(BUYER_PHONE, BUYER_PHONE);
+
+        mvc.perform(get("/bookings/my").param("size", "2").header("Authorization", session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[*].confirmationNumber",
+                        contains(paid.getConfirmationNumber(), sameInstant.get(0))))
+                .andExpect(jsonPath("$.data[0].items[0].qrCode").value(startsWith("data:image/png;base64,")))
+                .andExpect(jsonPath("$.data[1].status").value("PENDING"))
+                .andExpect(jsonPath("$.data[1].items[0].ticketNumber").isNotEmpty())
+                .andExpect(jsonPath("$.data[1].items[0].qrCode").value(nullValue()));
+        mvc.perform(get("/bookings/my").param("size", "2").param("page", "1").header("Authorization", session))
+                .andExpect(jsonPath("$.data[*].confirmationNumber",
+                        contains(sameInstant.get(1), oldest.getConfirmationNumber())));
+        for (String beyond : List.of("2", String.valueOf(Integer.MAX_VALUE))) {
+            mvc.perform(get("/bookings/my").param("size", "2").param("page", beyond).header("Authorization", session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data", hasSize(0)));
+        }
+        // A client that asks for no page still gets them all in one.
+        mvc.perform(get("/bookings/my").header("Authorization", session))
+                .andExpect(jsonPath("$.data", hasSize(4)));
+    }
+
+    @Test
+    void aReadByPhone_isTheNewestTwoHundredPaidBookings_andMyBookingsTheNewestHundred() throws Exception {
+        Booking old = madeAt(hold(BUYER_PHONE), LocalDateTime.now(ZoneOffset.UTC).minusDays(2));
+        jdbc.update("UPDATE bookings SET status = 'CONFIRMED' WHERE id = ?", old.getId());
+        // 200 newer paid ones and 20 unpaid ones newer still, with no tickets.
+        jdbc.update("""
+                INSERT INTO bookings (id, user_email, phone_number, event_id, confirmation_number, status,
+                                      total_amount, created_at, updated_at, version)
+                SELECT gen_random_uuid(), ?, ?, ?, 'INN-LIST-' || n, CASE WHEN n <= 200 THEN 'CONFIRMED' ELSE 'PENDING' END,
+                       10, now() AT TIME ZONE 'UTC' - make_interval(mins => 300 - n), now() AT TIME ZONE 'UTC', 0
+                FROM generate_series(1, 220) n
+                """, BUYER_PHONE, BUYER_PHONE, old.getEventId());
+        try {
+            String session = appSession(BUYER_PHONE, BUYER_PHONE);
+
+            mvc.perform(get("/bookings/phone/" + BUYER_PHONE).header("Authorization", session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data", hasSize(200)))
+                    .andExpect(jsonPath("$.data[0].confirmationNumber").value("INN-LIST-200"))
+                    .andExpect(jsonPath("$.data[199].confirmationNumber").value("INN-LIST-1"));
+            mvc.perform(get("/bookings/me/tickets").header("Authorization", session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data", hasSize(200)));
+            mvc.perform(get("/bookings/my").param("size", "5000").header("Authorization", session))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data", hasSize(100)))
+                    .andExpect(jsonPath("$.data[0].confirmationNumber").value("INN-LIST-220"));
+        } finally {
+            jdbc.update("DELETE FROM bookings WHERE confirmation_number LIKE 'INN-LIST-%'");
+        }
+    }
+
+    private Booking madeAt(Booking booking, LocalDateTime when) {
+        jdbc.update("UPDATE bookings SET created_at = ? WHERE id = ?", when, booking.getId());
+        return booking;
     }
 
     /** An unpaid hold on {@link #BUYER_PHONE} with this typed email. */

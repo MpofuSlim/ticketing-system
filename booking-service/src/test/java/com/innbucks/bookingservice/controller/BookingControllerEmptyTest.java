@@ -14,6 +14,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -26,14 +27,14 @@ class BookingControllerEmptyTest {
     @Test
     void getMyBookings_empty_returns200_notNotFound() {
         BookingService svc = mock(BookingService.class);
-        when(svc.getMyBookings(any())).thenReturn(List.of());
+        when(svc.getMyBookings(any(), anyInt(), anyInt())).thenReturn(List.of());
         Authentication auth = mock(Authentication.class);
         when(auth.getName()).thenReturn("u@example.com");
 
         ResponseEntity<ApiResult<List<BookingResponseDTO>>> resp =
                 new BookingController(svc, mock(UserServiceClient.class),
                         mock(com.innbucks.bookingservice.service.EventChangeNotificationService.class))
-                        .getMyBookings(auth);
+                        .getMyBookings(0, 100, auth);
 
         assertEquals(HttpStatus.OK, resp.getStatusCode());
         assertTrue(resp.getBody().getData().isEmpty());

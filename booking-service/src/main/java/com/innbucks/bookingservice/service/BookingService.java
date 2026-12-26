@@ -25,6 +25,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -1546,41 +1548,41 @@ public class BookingService {
                 && item.getPriceAtBooking() != null;
     }
 
-    /** The caller's own bookings, made in the app on the phone their session proved; none without one. */
-    public List<BookingResponseDTO> getMyBookings(Buyer caller) {
+    /** The most bookings in one page of {@code GET /bookings/my}. */
+    static final int MY_BOOKINGS_PAGE = 100;
+
+    /** The most paid bookings a read by phone number answers with, newest first. */
+    static final int PHONE_BOOKINGS = 200;
+
+    /**
+     * One page of the caller's own bookings, made in the app on the phone their
+     * session proved, newest first; none without one. Only a paid booking's
+     * tickets carry a QR: no other gets anyone in, and drawing one takes time.
+     */
+    public List<BookingResponseDTO> getMyBookings(Buyer caller, int page, int size) {
         if (caller.phoneE164() == null) {
             return List.of();
         }
         log.debug("Fetching own bookings phoneNumber={}", MsisdnMasking.mask(caller.phoneE164()));
-        return loadWithItems(() -> bookingRepository.findByPhoneNumberAndUserEmailIn(
-                caller.phoneE164(), caller.signInNames()))
+        // A page past every booking is an empty one, however far away it is.
+        PageRequest wanted = PageRequest.of(Math.clamp(page, 0, Integer.MAX_VALUE / MY_BOOKINGS_PAGE),
+                Math.clamp(size, 1, MY_BOOKINGS_PAGE));
+        return loadWithItems(() -> bookingRepository.findByPhoneNumberAndUserEmailInOrderByCreatedAtDescIdDesc(
+                caller.phoneE164(), caller.signInNames(), wanted))
                 .stream()
-                .map(this::toBuyerDTO)
+                .map(b -> toBuyerDTO(b, b.getStatus() == Booking.BookingStatus.CONFIRMED))
                 .collect(Collectors.toList());
     }
 
-    // Phone-number lookup (most-recent first). One phone may have many
-    // bookings; the caller decides how to render the list.
-    public List<BookingResponseDTO> getByPhoneNumber(String phoneNumber) {
-        log.debug("Fetching bookings phoneNumber={}", MsisdnMasking.mask(phoneNumber));
-        return loadWithItems(() -> bookingRepository.findByPhoneNumberOrderByCreatedAtDesc(phoneNumber))
-                .stream()
-                .map(this::toDTO)
-                .collect(Collectors.toList());
-    }
-
-    // Returns only CONFIRMED bookings for a phone number — excludes PENDING and
-    // CANCELLED so customers see only paid, valid tickets.
-    public List<BookingResponseDTO> getActiveByPhoneNumber(String phoneNumber) {
-        return getActiveByPhoneNumber(phoneNumber, true);
-    }
-
-    /** @param forBuyer false when platform staff read someone else's number: masked, no QR. */
+    /**
+     * Only the CONFIRMED bookings of a phone number, so customers see only paid,
+     * valid tickets.
+     *
+     * @param forBuyer false when platform staff read someone else's number: masked, no QR
+     */
     public List<BookingResponseDTO> getActiveByPhoneNumber(String phoneNumber, boolean forBuyer) {
-        log.debug("Fetching confirmed bookings phoneNumber={}", MsisdnMasking.mask(phoneNumber));
-        return loadWithItems(() -> bookingRepository.findByPhoneNumberOrderByCreatedAtDesc(phoneNumber))
+        return paidOn(phoneNumber)
                 .stream()
-                .filter(b -> b.getStatus() == Booking.BookingStatus.CONFIRMED)
                 .map(b -> toDTO(b, !forBuyer))
                 .collect(Collectors.toList());
     }
@@ -1596,11 +1598,23 @@ public class BookingService {
         log.debug("Fetching confirmed bookings phoneNumber={} for organizerUuid={}",
                 MsisdnMasking.mask(phoneNumber), organizerUuid);
         return loadWithItems(() -> bookingRepository
-                        .findByPhoneNumberAndTenantUserUuidOrderByCreatedAtDesc(phoneNumber, organizerUuid))
+                        .findByPhoneNumberAndTenantUserUuidAndStatusOrderByCreatedAtDescIdDesc(phoneNumber,
+                                organizerUuid, Booking.BookingStatus.CONFIRMED, Limit.of(PHONE_BOOKINGS)))
                 .stream()
-                .filter(b -> b.getStatus() == Booking.BookingStatus.CONFIRMED)
                 .map(b -> toDTO(b, true))
                 .collect(Collectors.toList());
+    }
+
+    /** The newest paid bookings of a phone number, items loaded: at most {@link #PHONE_BOOKINGS}. */
+    private List<Booking> paidOn(String phoneNumber) {
+        List<Booking> paid = loadWithItems(() -> bookingRepository
+                .findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(phoneNumber,
+                        Booking.BookingStatus.CONFIRMED, Limit.of(PHONE_BOOKINGS)));
+        if (paid.size() == PHONE_BOOKINGS) {
+            log.warn("A phone number's paid bookings reached the {} a read answers with phoneNumber={}",
+                    PHONE_BOOKINGS, MsisdnMasking.mask(phoneNumber));
+        }
+        return paid;
     }
 
     /**
@@ -1618,17 +1632,14 @@ public class BookingService {
      * without that, this endpoint would amplify an outage into a per-booking
      * retry storm against a service that is already struggling.
      *
+     * <p>The newest {@link #PHONE_BOOKINGS} paid bookings, before the filter.
+     *
      * @param filter the bucket to return, or {@code null} for all of them
      */
     public List<CustomerTicketDTO> getPublicTicketsByPhoneNumber(String phoneNumber, TicketWindow filter) {
         // Items loaded in loadWithItems' short transaction; the event lookups
         // below are remote calls and run after it has closed.
-        List<Booking> confirmed = loadWithItems(() -> bookingRepository.findByPhoneNumberOrderByCreatedAtDesc(phoneNumber))
-                .stream()
-                .filter(b -> b.getStatus() == Booking.BookingStatus.CONFIRMED)
-                .toList();
-        log.debug("Public ticket lookup phoneNumber={} confirmed={} filter={}",
-                MsisdnMasking.mask(phoneNumber), confirmed.size(), filter);
+        List<Booking> confirmed = paidOn(phoneNumber);
 
         // containsKey/put rather than computeIfAbsent: the latter does not cache
         // a null mapping, so a failed lookup would be retried for every booking
@@ -1735,16 +1746,18 @@ public class BookingService {
      *        QR left out.
      */
     private List<BookingItemDTO> toItemDTOs(Booking booking, boolean includeAttendeeContact, boolean staffView) {
-        return toItemDTOs(booking, includeAttendeeContact, staffView, false);
+        return toItemDTOs(booking, includeAttendeeContact, staffView, false, true);
     }
 
     /**
      * @param withAnswers true on the reads a person makes of a booking they may
      *        see answers on (the buyer's own, the organizer's and staff's):
      *        never the public views, the S2S read or a confirm/cancel answer.
+     * @param withQr false leaves the QR out of a view that may show it, and
+     *        draws none
      */
     private List<BookingItemDTO> toItemDTOs(Booking booking, boolean includeAttendeeContact, boolean staffView,
-                                            boolean withAnswers) {
+                                            boolean withAnswers, boolean withQr) {
         // A ticket number is the gate credential: anyone but its buyer, holder
         // or the gate (staff, an organizer) gets it masked and no QR.
         boolean masked = staffView;
@@ -1769,7 +1782,7 @@ public class BookingService {
                                 .fareName(i.getFareName())
                             .discountAmount(i.getDiscountAmount())
                                 .ticketNumber(masked ? TicketNumbers.forDisplay(i.getTicketNumber()) : i.getTicketNumber())
-                                .qrCode(masked ? null : qrCodeGenerator.toDataUri(i.getTicketNumber()))
+                                .qrCode(masked || !withQr ? null : qrCodeGenerator.toDataUri(i.getTicketNumber()))
                                 .attendeeName(i.getAttendeeName())
                                 .attendeeEmail(includeAttendeeContact ? i.getAttendeeEmail() : null)
                                 .attendeePhone(includeAttendeeContact ? i.getAttendeePhone() : null)
@@ -3335,7 +3348,12 @@ public class BookingService {
      * is never set there.
      */
     private BookingResponseDTO toBuyerDTO(Booking booking) {
-        BookingResponseDTO dto = toDTO(booking, false, true);
+        return toBuyerDTO(booking, true);
+    }
+
+    /** @param withQr see {@link #toItemDTOs(Booking, boolean, boolean, boolean, boolean)}. */
+    private BookingResponseDTO toBuyerDTO(Booking booking, boolean withQr) {
+        BookingResponseDTO dto = toDTO(booking, false, true, withQr);
         dto.setViewToken(booking.getLinkToken());
         return dto;
     }
@@ -3349,10 +3367,14 @@ public class BookingService {
         return toDTO(booking, staffView, false);
     }
 
-    /** @param withAnswers see {@link #toItemDTOs(Booking, boolean, boolean, boolean)}. */
+    /** @param withAnswers see {@link #toItemDTOs(Booking, boolean, boolean, boolean, boolean)}. */
     private BookingResponseDTO toDTO(Booking booking, boolean staffView, boolean withAnswers) {
+        return toDTO(booking, staffView, withAnswers, true);
+    }
+
+    private BookingResponseDTO toDTO(Booking booking, boolean staffView, boolean withAnswers, boolean withQr) {
         // Authenticated/owner view: the full attendee record travels.
-        List<BookingItemDTO> itemDTOs = toItemDTOs(booking, true, staffView, withAnswers);
+        List<BookingItemDTO> itemDTOs = toItemDTOs(booking, true, staffView, withAnswers, withQr);
 
         return BookingResponseDTO.builder()
                 .id(booking.getId())

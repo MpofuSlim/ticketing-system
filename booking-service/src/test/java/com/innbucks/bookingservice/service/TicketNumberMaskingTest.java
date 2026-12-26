@@ -17,6 +17,7 @@ import com.innbucks.bookingservice.repository.ScanAttemptRepository;
 import com.innbucks.bookingservice.security.Buyer;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -183,7 +184,9 @@ class TicketNumberMaskingTest {
 
     @Test
     void phoneLookup_staffReadingSomeoneElsesNumber_isMasked_theirOwnIsWhole() {
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc("+263772000111")).thenReturn(List.of(booking()));
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                "+263772000111", Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
+                .thenReturn(List.of(booking()));
 
         assertThat(service().getActiveByPhoneNumber("+263772000111", false).get(0).getItems().get(0)
                 .getTicketNumber()).isEqualTo(MASKED);
@@ -194,7 +197,7 @@ class TicketNumberMaskingTest {
     @Test
     void phoneLookup_byAnOrganizer_isMasked() {
         UUID organizer = UUID.randomUUID();
-        when(bookingRepo.findByPhoneNumberAndTenantUserUuidOrderByCreatedAtDesc("+263772000111", organizer))
+        when(bookingRepo.findByPhoneNumberAndTenantUserUuidAndStatusOrderByCreatedAtDescIdDesc("+263772000111", organizer, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
                 .thenReturn(List.of(booking()));
 
         assertThat(service().getActiveByPhoneNumberForOrganizer("+263772000111", organizer).get(0)

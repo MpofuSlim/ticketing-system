@@ -342,14 +342,14 @@ class BookingControllerOwnerScopeTest {
         UUID id = UUID.randomUUID();
         Authentication app = auth(OWNER_EMAIL, OWNER_PHONE_LOCAL, "ROLE_CUSTOMER");
 
-        controller.getMyBookings(app);
+        controller.getMyBookings(1, 20, app);
         controller.getBookingById(id, app);
         controller.cancelBooking(id, app);
 
         // The claim in local form reaches the service as E.164, beside the
         // names a booking made in the app on that phone can hold.
         Buyer owner = new Buyer(OWNER_PHONE_E164, Set.of(OWNER_PHONE_E164, OWNER_PHONE_LOCAL, OWNER_EMAIL));
-        verify(bookingService).getMyBookings(owner);
+        verify(bookingService).getMyBookings(owner, 1, 20);
         verify(bookingService).getBookingById(id, owner, false);
         verify(bookingService).cancelBooking(id, owner, false);
     }
@@ -365,12 +365,12 @@ class BookingControllerOwnerScopeTest {
                 List.of(new SimpleGrantedAuthority("ROLE_EVENT_ORGANIZER")));
         password.setDetails(new JwtAuthDetails(OWNER_EMAIL, OWNER_PHONE_E164, null, ORGANIZER_UUID, null, null, false));
 
-        controller.getMyBookings(password);
+        controller.getMyBookings(0, 100, password);
         controller.getBookingById(id, password);
         controller.cancelBooking(id, password);
         controller.getByConfirmationNumber("INN-20260502-AB12CD", password);
 
-        verify(bookingService).getMyBookings(Buyer.NOBODY);
+        verify(bookingService).getMyBookings(Buyer.NOBODY, 0, 100);
         verify(bookingService).getBookingById(id, Buyer.NOBODY, false);
         verify(bookingService).cancelBooking(id, Buyer.NOBODY, false);
         verify(bookingService).getByConfirmationNumber(

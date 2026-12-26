@@ -2342,10 +2342,11 @@ batch 2, no ticket).
   caller's are unchanged: 403 by id and on a cancel, 404 by confirmation number
   and on a refund. Staff, and an organizer on their own events, read as before.
 - **`GET /bookings/my`** is the bookings on the proven phone whose email is the
-  caller's sign-in name or that phone (`findByPhoneNumberAndUserEmailIn`): what
-  the app made on it, before and after the account had an email. A session no
-  phone proved gets an empty list. A booking bought as a guest on that number
-  is on `GET /bookings/me/tickets`, as it always was.
+  caller's sign-in name or that phone
+  (`findByPhoneNumberAndUserEmailInOrderByCreatedAtDescIdDesc`): what the app
+  made on it, before and after the account had an email, a page at a time (next
+  section). A session no phone proved gets an empty list. A booking bought as a
+  guest on that number is on `GET /bookings/me/tickets`, as it always was.
 - **A new read, cancel or refund of "my" booking asks `Buyer.owns`.** Never
   compare `user_email` with anything about the caller, and never log either
   address on these paths.
@@ -2360,6 +2361,34 @@ batch 2, no ticket).
 - Pinned by `BuyerTest`, `OwnBookingsByProvenPhonePostgresIT` (real sessions
   against Postgres), `BookingControllerOwnerScopeTest`, the ownership cases in
   `BookingServiceTest` and `EventCancellationPostgresIT` (the refund).
+
+## A buyer's booking lists have a size (booking-service, 2026-12-26)
+
+**`GET /bookings/my` answers one page, newest first: `page` from 0, `size` 1 to
+100 (default 100, a larger one is read as 100), and only a CONFIRMED booking's
+tickets carry a `qrCode`. The reads by phone number (`GET /bookings/me/tickets`,
+`GET /bookings/phone/{phone}`) answer with the newest 200 paid bookings.** Review
+batch 3, no ticket (owner: the review batches run without tickets). A phone
+number's bookings only ever grow, and a QR takes 2 to 3 ms to draw and 8 KB of
+the answer.
+
+- **The array and its fields are as they were.** A page shorter than `size` is the
+  last one. A customer with up to 100 bookings gets them all without asking for a
+  page. More than 200 paid bookings on one number is somebody selling at a door
+  on their own phone; it logs a WARN.
+- **The create answer, and a booking read by its id or confirmation number, still
+  carry a QR whatever the status:** a checkout may keep it until the payment
+  lands.
+- **A new read by phone number names its status and its limit in the query.** No
+  repository method loads all of a phone's bookings; don't add one.
+- **`userEmail` on `POST /bookings` is at most 255 characters** (a 400 naming the
+  field): the column never held more. It is not checked for looking like an
+  address, because that would refuse bookings that work today.
+- **Deploy:** booking-service alone, no migration. Rollback is a clean `set image`.
+- Pinned by `BookingServiceTest` (`getMyBookings_*`), `PublicTicketWalletTest`,
+  `OwnBookingsByProvenPhonePostgresIT` (pages, order, the QR, both limits),
+  `CreateBookingRequestEmailTest` and `LazyAssociationsPostgresIT` (two statements
+  each, as before).
 
 ## A proven phone takes its number back from an unapproved registration (user-service V60, TIC-186)
 

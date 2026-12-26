@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Limit;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -70,7 +71,9 @@ class BookingServiceEventLookupCachingTest {
                 .build();
         booking.setItems(List.of(BookingItem.builder().seatId(UUID.randomUUID()).categoryName("VIP")
                 .priceAtBooking(new BigDecimal("100.00")).ticketNumber("T-1").build()));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE)).thenReturn(List.of(booking));
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                PHONE, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
+                .thenReturn(List.of(booking));
     }
 
     @Test

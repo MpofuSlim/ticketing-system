@@ -3,6 +3,7 @@ package com.innbucks.bookingservice.repository;
 import com.innbucks.bookingservice.entity.Booking;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
@@ -18,11 +19,12 @@ import java.util.UUID;
 public interface BookingRepository extends JpaRepository<Booking, UUID> {
 
     /**
-     * The bookings made in the app on the caller's proven phone
-     * ({@code security/Buyer}). Never by the email alone: it is typed, and
-     * nothing says it is the caller's.
+     * One page of the bookings made in the app on the caller's proven phone
+     * ({@code security/Buyer}), newest first. Never by the email alone: it is
+     * typed, and nothing says it is the caller's.
      */
-    List<Booking> findByPhoneNumberAndUserEmailIn(String phoneNumber, Collection<String> signInNames);
+    List<Booking> findByPhoneNumberAndUserEmailInOrderByCreatedAtDescIdDesc(
+            String phoneNumber, Collection<String> signInNames, Pageable page);
 
     Optional<Booking> findByConfirmationNumber(String confirmationNumber);
 
@@ -57,14 +59,16 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
 
     // Phone-number lookup (most-recent first). One phone may have many
     // bookings across events / over time, so this returns a list rather than
-    // an Optional. See GET /bookings/phone/{phoneNumber}.
-    List<Booking> findByPhoneNumberOrderByCreatedAtDesc(String phoneNumber);
+    // an Optional, and always with a limit: there is no read of all of them.
+    // See GET /bookings/phone/{phoneNumber} and GET /bookings/me/tickets.
+    List<Booking> findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+            String phoneNumber, Booking.BookingStatus status, Limit limit);
 
     // The same lookup for an EVENT_ORGANIZER: only bookings of events they own
     // (tenantUserUuid is stamped from the event at booking time). A row with no
     // stamp never matches, so it fails closed for organizers.
-    List<Booking> findByPhoneNumberAndTenantUserUuidOrderByCreatedAtDesc(String phoneNumber,
-                                                                         UUID tenantUserUuid);
+    List<Booking> findByPhoneNumberAndTenantUserUuidAndStatusOrderByCreatedAtDescIdDesc(
+            String phoneNumber, UUID tenantUserUuid, Booking.BookingStatus status, Limit limit);
 
     // POST /bookings, the per-number cap: bookings for this purchaser phone
     // created after `since` that are not `paid` (PENDING or CANCELLED). Uses

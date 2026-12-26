@@ -597,8 +597,12 @@ public class BookingController {
 
     @GetMapping("/my")
     @Operation(summary = "List my bookings", description = "The bookings the caller made in the app on the phone "
-            + "number they signed in with, whatever their status. A session no phone proved (a Foundry password "
-            + "sign-in) gets an empty list.")
+            + "number they signed in with, whatever their status, newest first. A session no phone proved (a Foundry "
+            + "password sign-in) gets an empty list.\n\n"
+            + "**One page at a time:** `page` from 0 (the default), `size` 1 to 100 (default 100; a larger one is "
+            + "read as 100). A page shorter than `size` is the last one.\n\n"
+            + "**`qrCode` is set on a CONFIRMED booking's tickets only**; on any other it is null, because only a "
+            + "paid ticket gets anyone in.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -651,8 +655,12 @@ public class BookingController {
             ),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Missing/invalid JWT")
     })
-    public ResponseEntity<ApiResult<List<BookingResponseDTO>>> getMyBookings(Authentication authentication) {
-        List<BookingResponseDTO> result = bookingService.getMyBookings(Buyer.of(authentication, deploymentCountry));
+    public ResponseEntity<ApiResult<List<BookingResponseDTO>>> getMyBookings(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "100") int size,
+            Authentication authentication) {
+        List<BookingResponseDTO> result = bookingService.getMyBookings(
+                Buyer.of(authentication, deploymentCountry), page, size);
         return ResponseEntity.ok(ApiResult.ok("Bookings retrieved successfully", result));
     }
 
@@ -912,7 +920,7 @@ public class BookingController {
     @PreAuthorize("isAuthenticated()")
     @Operation(summary = "My tickets (signed in)",
             description = "The ticket wallet of the phone on the caller's session. "
-                    + "CONFIRMED bookings only, each with its event (title, venue, start/end), the "
+                    + "CONFIRMED bookings only (the newest 200), each with its event (title, venue, start/end), the "
                     + "scannable per-seat QR codes and a server-decided `window` of UPCOMING / LIVE / PAST.\n\n"
                     + "**Filtering**: `?filter=UPCOMING|LIVE|PAST` (case-insensitive); `FUTURE` and "
                     + "`PRESENT` are aliases. Omit it, or pass `ALL`, for everything.\n\n"
@@ -1491,7 +1499,7 @@ public class BookingController {
     @Operation(
             summary = "Lookup bookings by phone number",
             description = "Authenticated, owner-scoped. Returns the CONFIRMED bookings attached to the given " +
-                    "phone number, most recent first — i.e. the customer's paid, valid tickets. A CUSTOMER may " +
+                    "phone number, most recent first (the newest 200) — i.e. the customer's paid, valid tickets. A CUSTOMER may " +
                     "only query THEIR OWN phone number: the path value (normalised to E.164) must equal the " +
                     "phone claim on their JWT, otherwise the call is rejected with 403. An EVENT_ORGANIZER may " +
                     "query any number for support but gets only the bookings of their OWN events (all of " +

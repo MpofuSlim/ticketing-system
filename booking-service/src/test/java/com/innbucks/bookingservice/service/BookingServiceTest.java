@@ -27,9 +27,14 @@ import com.innbucks.bookingservice.testsupport.OnSaleEvents;
 import com.innbucks.common.ticket.TicketNumbers;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Limit;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
@@ -45,6 +50,7 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -950,10 +956,53 @@ class BookingServiceTest {
         BookingService service = newService(bookingRepo,
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
         Buyer caller = new Buyer(OWNER_PHONE, Set.of(OWNER_PHONE, "alice@example.com"));
-        when(bookingRepo.findByPhoneNumberAndUserEmailIn(OWNER_PHONE, caller.signInNames()))
+        when(bookingRepo.findByPhoneNumberAndUserEmailInOrderByCreatedAtDescIdDesc(
+                OWNER_PHONE, caller.signInNames(), PageRequest.of(2, 20)))
                 .thenReturn(List.of(confirmedBooking("alice@example.com", OWNER_PHONE)));
 
-        assertEquals(1, service.getMyBookings(caller).size());
+        assertEquals(1, service.getMyBookings(caller, 2, 20).size());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, 100, 0, 100", "0, 101, 0, 100", "3, 2147483647, 3, 100", "0, 0, 0, 1", "-1, -5, 0, 1",
+            "2147483647, 100, 21474836, 100"})
+    void getMyBookings_readsAPageOfAtMostAHundred(int page, int size, int readPage, int readSize) {
+        BookingRepository bookingRepo = mock(BookingRepository.class);
+        BookingService service = newService(bookingRepo,
+                mock(BookingItemRepository.class), mock(SeatServiceClient.class));
+        Buyer caller = new Buyer(OWNER_PHONE, Set.of(OWNER_PHONE));
+
+        service.getMyBookings(caller, page, size);
+
+        verify(bookingRepo).findByPhoneNumberAndUserEmailInOrderByCreatedAtDescIdDesc(
+                OWNER_PHONE, caller.signInNames(), PageRequest.of(readPage, readSize));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Booking.BookingStatus.class)
+    void getMyBookings_drawsAQrOnAPaidBookingsTicketsOnly(Booking.BookingStatus status) {
+        BookingRepository bookingRepo = mock(BookingRepository.class);
+        QrCodeGenerator qr = mock(QrCodeGenerator.class);
+        when(qr.toDataUri(anyString())).thenReturn("data:image/png;base64,AAAA");
+        BookingService service = new BookingService(bookingRepo, mock(BookingItemRepository.class),
+                successfulInventory(), mock(SeatServiceClient.class), mock(ApplicationEventPublisher.class),
+                qr, OnSaleEvents.provider(), mock(PlatformTransactionManager.class));
+        Booking booking = confirmedBooking("alice@example.com", OWNER_PHONE);
+        booking.setStatus(status);
+        booking.setItems(List.of(BookingItem.builder().ticketNumber("20261226-7KQ4M-9XZ2B").build()));
+        Buyer caller = new Buyer(OWNER_PHONE, Set.of(OWNER_PHONE));
+        when(bookingRepo.findByPhoneNumberAndUserEmailInOrderByCreatedAtDescIdDesc(any(), any(), any()))
+                .thenReturn(List.of(booking));
+
+        var ticket = service.getMyBookings(caller, 0, 100).get(0).getItems().get(0);
+
+        assertEquals("20261226-7KQ4M-9XZ2B", ticket.getTicketNumber());
+        if (status == Booking.BookingStatus.CONFIRMED) {
+            assertEquals("data:image/png;base64,AAAA", ticket.getQrCode());
+        } else {
+            assertNull(ticket.getQrCode());
+            verifyNoInteractions(qr);
+        }
     }
 
     @Test
@@ -962,7 +1011,7 @@ class BookingServiceTest {
         BookingService service = newService(bookingRepo,
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
-        assertTrue(service.getMyBookings(Buyer.NOBODY).isEmpty());
+        assertTrue(service.getMyBookings(Buyer.NOBODY, 0, 100).isEmpty());
 
         verifyNoInteractions(bookingRepo);
     }
@@ -1537,45 +1586,6 @@ class BookingServiceTest {
         assertEquals(Booking.BookingStatus.PENDING, resp.getStatus());
     }
 
-    @Test
-    void getByPhoneNumber_returnsAllMatchingBookingsMostRecentFirst() {
-        BookingRepository bookingRepo = mock(BookingRepository.class);
-        BookingService service = newService(bookingRepo,
-                mock(BookingItemRepository.class), mock(SeatServiceClient.class));
-
-        Booking older = Booking.builder().id(UUID.randomUUID()).userEmail("u@example.com")
-                .phoneNumber("+254700000000").confirmationNumber("INN-1")
-                .status(Booking.BookingStatus.CONFIRMED).totalAmount(BigDecimal.TEN).build();
-        Booking newer = Booking.builder().id(UUID.randomUUID()).userEmail("u@example.com")
-                .phoneNumber("+254700000000").confirmationNumber("INN-2")
-                .status(Booking.BookingStatus.PENDING).totalAmount(BigDecimal.TEN).build();
-        // Repository orders most-recent-first by contract; assert that order
-        // surfaces unchanged.
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc("+254700000000"))
-                .thenReturn(List.of(newer, older));
-
-        List<BookingResponseDTO> result = service.getByPhoneNumber("+254700000000");
-
-        assertEquals(2, result.size());
-        assertEquals("INN-2", result.get(0).getConfirmationNumber());
-        assertEquals("INN-1", result.get(1).getConfirmationNumber());
-        assertEquals("+254700000000", result.get(0).getPhoneNumber());
-    }
-
-    @Test
-    void getByPhoneNumber_returnsEmptyListWhenNoMatch() {
-        BookingRepository bookingRepo = mock(BookingRepository.class);
-        BookingService service = newService(bookingRepo,
-                mock(BookingItemRepository.class), mock(SeatServiceClient.class));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc("+999"))
-                .thenReturn(List.of());
-
-        List<BookingResponseDTO> result = service.getByPhoneNumber("+999");
-
-        assertNotNull(result);
-        assertTrue(result.isEmpty());
-    }
-
     // ---- getByConfirmationNumber owner-scoping (OWASP A01 / BOLA) ----
     // The endpoint used to be public; it now requires auth and scopes to the
     // caller. A CUSTOMER who doesn't own the booking must get a 404
@@ -1716,21 +1726,19 @@ class BookingServiceTest {
     }
 
     @Test
-    void getActiveByPhoneNumberForOrganizer_queriesByOwner_andKeepsConfirmedOnly() {
+    void getActiveByPhoneNumberForOrganizer_asksForTheirOwnEventsPaidBookingsOnly() {
         BookingRepository bookingRepo = mock(BookingRepository.class);
         BookingService service = newService(bookingRepo,
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
-        Booking confirmed = confirmedBookingOwnedBy(ORGANIZER);
-        Booking pending = confirmedBookingOwnedBy(ORGANIZER);
-        pending.setStatus(Booking.BookingStatus.PENDING);
-        when(bookingRepo.findByPhoneNumberAndTenantUserUuidOrderByCreatedAtDesc("+263782606983", ORGANIZER))
-                .thenReturn(List.of(confirmed, pending));
+        when(bookingRepo.findByPhoneNumberAndTenantUserUuidAndStatusOrderByCreatedAtDescIdDesc("+263782606983",
+                ORGANIZER, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
+                .thenReturn(List.of(confirmedBookingOwnedBy(ORGANIZER)));
 
         List<BookingResponseDTO> result = service.getActiveByPhoneNumberForOrganizer("+263782606983", ORGANIZER);
 
         assertEquals(1, result.size());
-        assertEquals(Booking.BookingStatus.CONFIRMED, result.get(0).getStatus());
-        verify(bookingRepo, never()).findByPhoneNumberOrderByCreatedAtDesc(any());
+        verify(bookingRepo, only()).findByPhoneNumberAndTenantUserUuidAndStatusOrderByCreatedAtDescIdDesc(
+                any(), any(), any(), any());
     }
 
     @Test

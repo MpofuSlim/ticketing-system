@@ -11,6 +11,7 @@ import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
 import com.innbucks.bookingservice.security.Buyer;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
@@ -77,10 +78,10 @@ class BookingLinkTokenServiceTest {
     @Test
     void theBuyersOwnList_carriesTheViewToken() {
         Booking booking = booking(LocalDateTime.of(2026, 11, 3, 8, 0));
-        when(bookingRepo.findByPhoneNumberAndUserEmailIn(BUYER.phoneE164(), BUYER.signInNames()))
-                .thenReturn(List.of(booking));
+        when(bookingRepo.findByPhoneNumberAndUserEmailInOrderByCreatedAtDescIdDesc(
+                BUYER.phoneE164(), BUYER.signInNames(), PageRequest.of(0, 20))).thenReturn(List.of(booking));
 
-        assertThat(service(IdLinkPolicy.OPEN).getMyBookings(BUYER))
+        assertThat(service(IdLinkPolicy.OPEN).getMyBookings(BUYER, 0, 20))
                 .singleElement()
                 .satisfies(dto -> assertThat(dto.getViewToken()).isEqualTo(TOKEN));
     }

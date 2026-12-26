@@ -15,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Limit;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
@@ -87,14 +88,13 @@ class PublicTicketWalletTest {
     }
 
     @Test
-    @DisplayName("only CONFIRMED bookings reach the wallet — never PENDING or CANCELLED")
-    void excludesUnpaidAndCancelled() {
+    @DisplayName("the wallet is read as the newest 200 CONFIRMED bookings — never PENDING or CANCELLED")
+    void asksForPaidBookingsOnly_andForNoMoreThanItShows() {
         LocalDateTime soon = LocalDateTime.now(ZoneOffset.UTC).plusDays(10);
         stubEvent(FESTIVAL, "Jazz Festival", soon, soon.plusHours(6));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE)).thenReturn(List.of(
-                booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-PAID"),
-                booking(FESTIVAL, Booking.BookingStatus.PENDING, "T-UNPAID"),
-                booking(FESTIVAL, Booking.BookingStatus.CANCELLED, "T-CANCELLED")));
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                PHONE, Booking.BookingStatus.CONFIRMED, Limit.of(200)))
+                .thenReturn(List.of(booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-PAID")));
 
         List<CustomerTicketDTO> tickets = serviceWithEvents().getPublicTicketsByPhoneNumber(PHONE, null);
 
@@ -110,7 +110,8 @@ class PublicTicketWalletTest {
         // fields are genuinely absent rather than trusting the mapper.
         LocalDateTime soon = LocalDateTime.now(ZoneOffset.UTC).plusDays(3);
         stubEvent(FESTIVAL, "Jazz Festival", soon, soon.plusHours(4));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE))
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                PHONE, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
                 .thenReturn(List.of(booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-1")));
 
         CustomerTicketDTO ticket = serviceWithEvents().getPublicTicketsByPhoneNumber(PHONE, null).get(0);
@@ -132,8 +133,10 @@ class PublicTicketWalletTest {
         // on every wallet open.
         LocalDateTime soon = LocalDateTime.now(ZoneOffset.UTC).plusDays(5);
         stubEvent(FESTIVAL, "Jazz Festival", soon, soon.plusHours(6));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE)).thenReturn(List.of(
-                booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-1"),
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                PHONE, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
+                .thenReturn(List.of(
+                        booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-1"),
                 booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-2"),
                 booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-3"),
                 booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-4")));
@@ -150,8 +153,10 @@ class PublicTicketWalletTest {
         // against a service already in trouble.
         when(eventClient.getEventInternal(eq(FESTIVAL), any()))
                 .thenThrow(new RuntimeException("event-service down"));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE)).thenReturn(List.of(
-                booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-1"),
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                PHONE, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
+                .thenReturn(List.of(
+                        booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-1"),
                 booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-2"),
                 booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-3")));
 
@@ -172,8 +177,10 @@ class PublicTicketWalletTest {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         stubEvent(FESTIVAL, "Next month", now.plusDays(30), now.plusDays(30).plusHours(5));
         stubEvent(CONCERT, "Last year", now.minusDays(365), now.minusDays(365).plusHours(5));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE)).thenReturn(List.of(
-                booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-FUTURE"),
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                PHONE, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
+                .thenReturn(List.of(
+                        booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-FUTURE"),
                 booking(CONCERT, Booking.BookingStatus.CONFIRMED, "T-PAST")));
         BookingService service = serviceWithEvents();
 
@@ -200,8 +207,10 @@ class PublicTicketWalletTest {
         stubEvent(later, "Next year", now.plusDays(300), now.plusDays(300).plusHours(3));
         stubEvent(recentPast, "Last month", now.minusDays(30), now.minusDays(30).plusHours(3));
         stubEvent(oldPast, "Two years ago", now.minusDays(700), now.minusDays(700).plusHours(3));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE)).thenReturn(List.of(
-                booking(oldPast, Booking.BookingStatus.CONFIRMED, "T-1"),
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                PHONE, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
+                .thenReturn(List.of(
+                        booking(oldPast, Booking.BookingStatus.CONFIRMED, "T-1"),
                 booking(later, Booking.BookingStatus.CONFIRMED, "T-2"),
                 booking(recentPast, Booking.BookingStatus.CONFIRMED, "T-3"),
                 booking(live, Booking.BookingStatus.CONFIRMED, "T-4"),
@@ -218,7 +227,9 @@ class PublicTicketWalletTest {
     void unknownNumberIsEmpty() {
         // A 404-vs-200 split would itself confirm whether a given number has ever
         // bought a ticket — an oracle on an already-enumerable endpoint.
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc("+263700000000")).thenReturn(List.of());
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                "+263700000000", Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
+                .thenReturn(List.of());
         assertThat(serviceWithEvents().getPublicTicketsByPhoneNumber("+263700000000", null)).isEmpty();
     }
 
@@ -227,7 +238,8 @@ class PublicTicketWalletTest {
     void liveFlagMirrorsWindow() {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         stubEvent(FESTIVAL, "Happening now", now.minusMinutes(30), now.plusHours(2));
-        when(bookingRepo.findByPhoneNumberOrderByCreatedAtDesc(PHONE))
+        when(bookingRepo.findByPhoneNumberAndStatusOrderByCreatedAtDescIdDesc(
+                PHONE, Booking.BookingStatus.CONFIRMED, Limit.of(BookingService.PHONE_BOOKINGS)))
                 .thenReturn(List.of(booking(FESTIVAL, Booking.BookingStatus.CONFIRMED, "T-1")));
 
         CustomerTicketDTO ticket = serviceWithEvents().getPublicTicketsByPhoneNumber(PHONE, null).get(0);

@@ -35,7 +35,9 @@ public class CreateBookingRequestDTO {
     // authenticated, the JWT's email/phone claims win and these fields are
     // ignored.
     @Schema(example = "alice@example.com", nullable = true,
-            description = "Only required for guest (unauthenticated) bookings. Ignored when a JWT is present.")
+            description = "Only required for guest (unauthenticated) bookings. Ignored when a JWT is present. "
+                    + "At most 255 characters.")
+    @Size(max = 255, message = "Email must be at most 255 characters")
     private String userEmail;
 
     @Schema(example = "+263771234567", nullable = true,
