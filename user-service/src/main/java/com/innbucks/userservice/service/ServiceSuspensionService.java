@@ -5,6 +5,7 @@ import com.innbucks.userservice.entity.Organization;
 import com.innbucks.userservice.entity.OrganizationMember;
 import com.innbucks.userservice.entity.OrganizationProduct;
 import com.innbucks.userservice.entity.SuspendedLoyaltyMerchant;
+import com.innbucks.userservice.entity.SuspendedOrganizer;
 import com.innbucks.userservice.entity.User;
 import com.innbucks.userservice.exception.OrganizationException;
 import com.innbucks.userservice.integration.EventServiceClient;
@@ -13,6 +14,7 @@ import com.innbucks.userservice.repository.OrganizationMemberRepository;
 import com.innbucks.userservice.repository.OrganizationProductRepository;
 import com.innbucks.userservice.repository.OrganizationRepository;
 import com.innbucks.userservice.repository.SuspendedLoyaltyMerchantRepository;
+import com.innbucks.userservice.repository.SuspendedOrganizerRepository;
 import com.innbucks.userservice.repository.UserRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -43,9 +45,12 @@ import java.util.UUID;
  * <ul>
  *   <li>the product in {@code products} (loyalty and marketplace scope a
  *       business's admins on it; already true of any non-ACTIVE product);</li>
- *   <li>for ticketing, the OWNER's {@code EVENT_ORGANIZER} role, which is what
- *       event, booking and seat-service authorise on
- *       ({@code ServiceSuspensionFilter});</li>
+ *   <li>for ticketing, the {@code EVENT_ORGANIZER} role of the people who run
+ *       it, which is what event, booking and seat-service authorise on
+ *       ({@code ServiceSuspensionFilter}): {@link #reachOf} says who. They are
+ *       listed as the suspension is written ({@code suspended_organizers}, V63)
+ *       and it stays on them until it is reinstated, whoever owns the business
+ *       meanwhile;</li>
  *   <li>for loyalty, the shop roles of every cashier of the business's
  *       merchants (signed out too), and its till keys are refused and their
  *       live tokens stopped.</li>
@@ -53,8 +58,8 @@ import java.util.UUID;
  *
  * <p><b>Order.</b> A read-only phase checks the business, then the remote
  * questions are asked with NO transaction open (CLAUDE.md "No remote call while
- * a transaction is open"), both fail closed: ticketing is refused while the
- * owners have a published event that has not ended, or when event-service
+ * a transaction is open"), both fail closed: ticketing is refused while those
+ * people have a published event that has not ended, or when event-service
  * cannot say (503); loyalty needs InnRewards' list of the business's merchants,
  * or it is a 503. Then one write transaction locks the product row, re-checks
  * it, writes, signs out, and seals a REQUIRED audit as its last statement. The
@@ -77,6 +82,7 @@ public class ServiceSuspensionService {
     private final OrganizationMemberRepository members;
     private final UserRepository users;
     private final SuspendedLoyaltyMerchantRepository suspendedMerchants;
+    private final SuspendedOrganizerRepository suspendedOrganizers;
     private final TokenVersionBumper tokenVersions;
     private final PosApiKeyService posKeys;
     private final EventServiceClient events;
@@ -91,6 +97,7 @@ public class ServiceSuspensionService {
                                     OrganizationMemberRepository members,
                                     UserRepository users,
                                     SuspendedLoyaltyMerchantRepository suspendedMerchants,
+                                    SuspendedOrganizerRepository suspendedOrganizers,
                                     TokenVersionBumper tokenVersions,
                                     PosApiKeyService posKeys,
                                     EventServiceClient events,
@@ -103,6 +110,7 @@ public class ServiceSuspensionService {
         this.members = members;
         this.users = users;
         this.suspendedMerchants = suspendedMerchants;
+        this.suspendedOrganizers = suspendedOrganizers;
         this.tokenVersions = tokenVersions;
         this.posKeys = posKeys;
         this.events = events;
@@ -136,7 +144,7 @@ public class ServiceSuspensionService {
             if (row.getStatus() != OrganizationProduct.Status.ACTIVE) {
                 throw alreadySuspended(product);
             }
-            return new Plan(org, Services.TICKETING.equals(product) ? ownerOrganizers(orgId) : List.of());
+            return new Plan(org, Services.TICKETING.equals(product) ? reachOf(orgId).organizerUuids() : List.of());
         });
 
         // Remote questions, no transaction open, both fail closed.
@@ -190,12 +198,22 @@ public class ServiceSuspensionService {
                 cashiers = tokenVersions.bumpAllAtMerchants(merchantIds);
                 tillKeys = posKeys.stopKeysOfMerchants(merchantIds);
             }
-            int signedOut = signOutMembers(orgId);
+            Reach reach = Services.TICKETING.equals(product) ? placeOnItsPeople(orgId, now) : null;
+            Members people = reach == null ? membersOf(orgId) : reach.members();
+            List<OrganizationDTOs.MemberResponse> others = reach == null ? List.of() : reach.otherOrganizers();
+            people.accounts().values().forEach(tokenVersions::bump);
+            int signedOut = people.accounts().size();
 
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("product", product);
             metadata.put("reason", reason);
             metadata.put("membersSignedOut", signedOut);
+            if (reach != null) {
+                metadata.put("organizersSuspended", reach.uuids());
+                if (!others.isEmpty()) {
+                    metadata.put("otherOrganizers", others.stream().map(o -> String.valueOf(o.userUuid())).toList());
+                }
+            }
             if (Services.LOYALTY.equals(product)) {
                 metadata.put("merchants", merchantIds.size());
                 metadata.put("cashiersSignedOut", cashiers);
@@ -207,7 +225,7 @@ public class ServiceSuspensionService {
             audit.recordRequired(AuditEventType.ORGANIZATION_PRODUCT_SUSPENDED, actor(admin), actorType(admin),
                     orgId.toString(), AuditService.TARGET_TYPE_ORGANIZATION, metadata, orNone(context));
             return new OrganizationDTOs.ServiceSuspensionResult(orgId, org.getName(), product,
-                    OrganizationProduct.Status.SUSPENDED.name(), reason, signedOut, cashiers, tillKeys);
+                    OrganizationProduct.Status.SUSPENDED.name(), reason, signedOut, cashiers, tillKeys, others);
         });
     }
 
@@ -241,44 +259,106 @@ public class ServiceSuspensionService {
             row.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
             products.saveAndFlush(row);
             int merchants = Services.LOYALTY.equals(product) ? suspendedMerchants.deleteByOrganization(orgId) : 0;
+            int organizers = Services.TICKETING.equals(product)
+                    ? suspendedOrganizers.deleteByOrganization(orgId) : 0;
 
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("product", product);
             if (wasReason != null) metadata.put("suspensionReason", wasReason);
             if (note != null) metadata.put("note", note);
             if (Services.LOYALTY.equals(product)) metadata.put("merchants", merchants);
+            if (Services.TICKETING.equals(product)) metadata.put("organizersReleased", organizers);
             publisher.publishEvent(new ServiceSuspensionChanged(orgId, org.getName(), product, false, null));
             log.info("Service reinstated organizationId={} product={} by={}", orgId, product, admin);
             audit.recordRequired(AuditEventType.ORGANIZATION_PRODUCT_REINSTATED, actor(admin), actorType(admin),
                     orgId.toString(), AuditService.TARGET_TYPE_ORGANIZATION, metadata, orNone(context));
             return new OrganizationDTOs.ServiceSuspensionResult(orgId, org.getName(), product,
-                    OrganizationProduct.Status.ACTIVE.name(), null, 0, 0, 0);
+                    OrganizationProduct.Status.ACTIVE.name(), null, 0, 0, 0, List.of());
         });
     }
 
     // ------------------------------------------------------------------
 
-    /** The business's OWNERs who hold EVENT_ORGANIZER: whose events decide a ticketing suspension. */
-    private List<UUID> ownerOrganizers(UUID orgId) {
-        List<Long> ownerIds = members.findByOrganizationIdAndRoleIn(orgId, java.util.EnumSet.of(
-                OrganizationMember.Role.OWNER)).stream().map(OrganizationMember::getUserId).toList();
-        if (ownerIds.isEmpty()) {
-            return List.of();
-        }
-        return users.findAllById(ownerIds).stream()
-                .filter(u -> u.hasRole(User.Role.EVENT_ORGANIZER))
-                .map(User::getUserUuid)
-                .filter(java.util.Objects::nonNull)
-                .toList();
+    /** A business's members and their accounts, by account id. */
+    private record Members(List<OrganizationMember> memberships, Map<Long, User> accounts) {}
+
+    private Members membersOf(UUID orgId) {
+        Map<Long, User> accounts = new LinkedHashMap<>();
+        List<OrganizationMember> everyone = members.findByOrganizationIdOrderByCreatedAtAsc(orgId);
+        users.findAllById(everyone.stream().map(OrganizationMember::getUserId).toList())
+                .forEach(person -> accounts.put(person.getId(), person));
+        return new Members(everyone.stream().filter(m -> accounts.containsKey(m.getUserId())).toList(), accounts);
     }
 
-    private int signOutMembers(UUID orgId) {
-        List<OrganizationMember> everyone = members.findByOrganizationIdOrderByCreatedAtAsc(orgId);
-        List<User> people = users.findAllById(everyone.stream().map(OrganizationMember::getUserId).toList());
-        for (User person : people) {
-            tokenVersions.bump(person);
+    /**
+     * @param on     who a ticketing suspension is placed on
+     * @param others members who hold the organizer role and are left alone
+     */
+    private record Reach(Members members, List<OrganizationMember> on, List<OrganizationMember> others) {
+
+        private User account(OrganizationMember member) {
+            return members.accounts().get(member.getUserId());
         }
-        return people.size();
+
+        /** Whose events decide whether ticketing can be suspended. */
+        List<UUID> organizerUuids() {
+            return on.stream().map(this::account).filter(ServiceSuspensionService::organizes)
+                    .map(User::getUserUuid).filter(java.util.Objects::nonNull).toList();
+        }
+
+        /** The people it is on, as an audit row names people. */
+        List<String> uuids() {
+            return on.stream().map(m -> String.valueOf(account(m).getUserUuid())).toList();
+        }
+
+        List<OrganizationDTOs.MemberResponse> otherOrganizers() {
+            return others.stream().map(m -> OrganizationService.toMember(m, account(m))).toList();
+        }
+    }
+
+    /**
+     * Who a suspension of this business's ticketing is placed on:
+     * <ul>
+     *   <li>every OWNER, whether or not they hold the organizer role today;</li>
+     *   <li>any other member who holds it and belongs to no other business with
+     *       ticketing, because this business is the only one it can be for.</li>
+     * </ul>
+     * A member whose role may be for another business keeps it: being a colleague
+     * in a suspended business must not switch off their own. The answer and the
+     * audit row name them, because one of them may still be who runs this
+     * business's events, and then the role is the operator's to take away.
+     */
+    private Reach reachOf(UUID orgId) {
+        Members people = membersOf(orgId);
+        List<Long> organizing = people.memberships().stream()
+                .filter(m -> m.getRole() != OrganizationMember.Role.OWNER)
+                .map(OrganizationMember::getUserId)
+                .filter(id -> organizes(people.accounts().get(id)))
+                .toList();
+        Set<Long> elsewhere = organizing.isEmpty() ? Set.of()
+                : new LinkedHashSet<>(members.findInAnotherTicketingBusiness(orgId, organizing));
+        return new Reach(people,
+                people.memberships().stream()
+                        .filter(m -> m.getRole() == OrganizationMember.Role.OWNER
+                                || (organizing.contains(m.getUserId()) && !elsewhere.contains(m.getUserId())))
+                        .toList(),
+                people.memberships().stream().filter(m -> elsewhere.contains(m.getUserId())).toList());
+    }
+
+    /** Lists the people a ticketing suspension is on (V63), afresh: nothing of an earlier one is kept. */
+    private Reach placeOnItsPeople(UUID orgId, LocalDateTime now) {
+        suspendedOrganizers.deleteByOrganization(orgId);
+        Reach reach = reachOf(orgId);
+        for (OrganizationMember member : reach.on()) {
+            suspendedOrganizers.save(SuspendedOrganizer.builder()
+                    .organizationId(orgId).userId(member.getUserId()).suspendedAt(now).build());
+        }
+        suspendedOrganizers.flush();
+        return reach;
+    }
+
+    private static boolean organizes(User person) {
+        return person.hasRole(User.Role.EVENT_ORGANIZER);
     }
 
     private Organization activeOrganization(UUID orgId) {

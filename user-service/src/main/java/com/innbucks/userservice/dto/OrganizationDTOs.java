@@ -1,5 +1,6 @@
 package com.innbucks.userservice.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.innbucks.userservice.entity.OrganizationMember;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Email;
@@ -208,5 +209,11 @@ public final class OrganizationDTOs {
             int cashiersSignedOut,
             @Schema(example = "1", description = "Loyalty only: live till API keys whose tokens were stopped. "
                     + "The keys are not revoked: they work again after a reinstate. 0 otherwise.")
-            int tillKeysStopped) {}
+            int tillKeysStopped,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY)
+            @Schema(description = "Ticketing only, and absent when there are none: members of this business who "
+                    + "hold the organiser role and also belong to another business with ticketing. The suspension "
+                    + "leaves them alone, because the role may be for that business. If one of them runs this "
+                    + "business's events, take the role away with `PUT /admin/users/{id}/roles`.")
+            List<MemberResponse> otherOrganizers) {}
 }

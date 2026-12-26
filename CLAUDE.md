@@ -3833,12 +3833,37 @@ suspension is refused while the business has events on sale.
   merchant and shop claims. Neither looks at the business's products.
 - **The mint withholds the roles** (`ServiceSuspensionFilter`, called from
   `AuthService.buildResponse` before any claim that keys on a role):
-  `EVENT_ORGANIZER` (and so `organizerUuid`) from an account that OWNS a
-  business whose ticketing is SUSPENDED (fail closed: events belong to the
+  `EVENT_ORGANIZER` (and so `organizerUuid`) from the people a ticketing
+  suspension was placed on (next bullet; fail closed: events belong to the
   person, so a second business of theirs loses ticketing too); `SHOP_ADMIN` /
   `SHOP_USER` (and so `merchantId` / `shopId`) from an account whose
   `loyalty_merchant_id` is in `suspended_loyalty_merchants`. The account itself
   is untouched; the roles return at the first token after a reinstate.
+- **A ticketing suspension stays on the people it was placed on
+  (`suspended_organizers`, V63, owner's go 2026-12-26, no ticket).** They are
+  listed as it is written, and the mint reads the list
+  (`SuspendedOrganizerRepository.isSuspended`), never who owns the business
+  today.
+  - **Who it is placed on** (`ServiceSuspensionService.reachOf`, the one rule):
+    every OWNER, whether or not they hold the organizer role, and any other
+    member who holds it and belongs to no other business with ticketing
+    (`findInAnotherTicketingBusiness`: an ACTIVE organization with ACTIVE
+    ticketing), because this business is the only one it can be for. The
+    `events_on_sale` question is about the same people.
+  - **Everyone else keeps the role.** A member whose role may be for another
+    business is left alone and named to the operator: `otherOrganizers` on the
+    suspend answer (absent when there are none), `userUuid`s on the audit row.
+    One of them may still be who runs this business's events, and then the
+    operator takes the role away with `PUT /admin/users/{id}/roles`. Someone who
+    left the business before it was suspended is neither reached nor named.
+  - Only reinstating gives the role back: a change of ownership or membership
+    does not, and someone made an owner afterwards is not reached. **To let one
+    listed person go**, reinstate and suspend again: every suspension lists its
+    people afresh.
+  - **A build that does not know the list** (a rollout's old pod, or a rollback)
+    changes the product row alone. A suspended business that lists nobody
+    reaches its current owners, as that build had it, and a list left behind
+    withholds nothing once the service is ACTIVE.
 - **Loyalty merchants are read from InnRewards AT SUSPEND TIME**
   (`merchantIdsForOrganizationIfKnown`, strict: unknown is 503
   `loyalty_check_unavailable`) and kept in `suspended_loyalty_merchants`, so no
@@ -3853,8 +3878,8 @@ suspension is refused while the business has events on sale.
 - **Ticketing asks event-service first** (`GET /events/internal/live-event-count`,
   internal trio: controller token, `/events/internal/*` permitAll,
   `event-internal-deny`): published, not deleted, not rejected, not ended, for
-  the business's OWNERs who hold `EVENT_ORGANIZER`. Above zero is 409
-  `events_on_sale` (`data.liveEvents`); no answer is 503
+  the people the suspension would be on who hold `EVENT_ORGANIZER`. Above zero
+  is 409 `events_on_sale` (`data.liveEvents`); no answer is 503
   `ticketing_check_unavailable`. `EventServiceClient` is user-service's first
   call to event-service (pooled, in `OutboundClientsArePooledTest`).
 - **Order:** read-only checks, then the remote questions with NO transaction
@@ -3874,6 +3899,13 @@ suspension is refused while the business has events on sale.
   suspension is not listed, so its cashiers are not stopped; a cashier's or
   till key's token dies at once only through Redis (the 15-minute TTL is the
   backstop, as for every revocation).
+- **Deploy of V63:** user-service alone. One new table, filled with the current
+  owners of every business whose ticketing is suspended. Rollback is a clean
+  `set image` (the owners are then read at each sign-in again).
+- Pinned by `ServiceSuspensionServiceTest`, `ServiceSuspensionFilterTest`,
+  `ServiceSuspensionIT` (who it is placed on, a change of membership through the
+  real endpoints, a later owner, two businesses, what an older build leaves
+  behind) and `SuspendedOrganizersMigrationPostgresIT` (the backfill).
 
 ## Organizations — the business is the tenant (user-service V39)
 

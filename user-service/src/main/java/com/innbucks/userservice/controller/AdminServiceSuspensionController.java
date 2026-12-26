@@ -54,6 +54,32 @@ public class AdminServiceSuspensionController {
               }
             }""";
 
+    public static final String EXAMPLE_TICKETING_SUSPENDED = """
+            {
+              "code": "200 OK",
+              "message": "Service suspended",
+              "data": {
+                "organizationId": "7b1e2c4d-9f3a-4e5b-8c6d-0a1b2c3d4e5f",
+                "name": "Moyo Fresh Foods",
+                "product": "ticketing",
+                "status": "SUSPENDED",
+                "reason": "Ticketing was approved for this business by mistake (OPS-1231).",
+                "membersSignedOut": 3,
+                "cashiersSignedOut": 0,
+                "tillKeysStopped": 0,
+                "otherOrganizers": [
+                  {
+                    "userUuid": "3f6c1a2b-7d8e-4f90-a1b2-c3d4e5f60718",
+                    "firstName": "Tafadzwa",
+                    "lastName": "Ncube",
+                    "email": "tafadzwa@moyo-fresh.co.zw",
+                    "role": "ADMIN",
+                    "joinedAt": "2026-10-02T09:30:00+02:00"
+                  }
+                ]
+              }
+            }""";
+
     public static final String EXAMPLE_REINSTATED = """
             {
               "code": "200 OK",
@@ -98,10 +124,13 @@ public class AdminServiceSuspensionController {
                     `marketplace` for one business. Not a delete: a reinstate puts it back.
 
                     - Every member is signed out, and their next token carries no such product.
-                    - **ticketing:** the business's owners lose the organiser role until reinstated, so every
-                      event, booking and seat action is refused. **Refused (409 `events_on_sale`) while they
-                      have a published event that has not ended**, and 503 `ticketing_check_unavailable`
-                      when event-service can't say.
+                    - **ticketing:** the business's owners, and any member whose only business with ticketing
+                      this is, lose the organiser role until reinstated, so every event, booking and seat
+                      action is refused. It stays on them whatever changes in the business meanwhile, and does
+                      not reach someone who becomes an owner later. **Refused (409 `events_on_sale`) while
+                      they have a published event that has not ended**, and 503 `ticketing_check_unavailable`
+                      when event-service can't say. `otherOrganizers` names the members who hold the organiser
+                      role and also belong to another business with ticketing: they keep it.
                     - **loyalty:** the business's cashiers (shop staff of its merchants) are signed out and get
                       no shop role, and its till API keys are refused, until reinstated. 503
                       `loyalty_check_unavailable` when InnRewards can't list the merchants.
@@ -112,8 +141,10 @@ public class AdminServiceSuspensionController {
                     """)
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Suspended", content = @Content(
-                    mediaType = "application/json", examples = @ExampleObject(name = "Loyalty suspended",
-                    value = EXAMPLE_SUSPENDED))),
+                    mediaType = "application/json", examples = {
+                    @ExampleObject(name = "Loyalty suspended", value = EXAMPLE_SUSPENDED),
+                    @ExampleObject(name = "Ticketing suspended, another organiser in the business",
+                            value = EXAMPLE_TICKETING_SUSPENDED)})),
             @ApiResponse(responseCode = "400", description = "Unknown product, or no reason", content = @Content(
                     mediaType = "application/json", examples = {
                     @ExampleObject(name = "Unknown product", value = EXAMPLE_UNKNOWN_PRODUCT),

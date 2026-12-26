@@ -742,7 +742,7 @@ public class OrganizationService {
                 activeProducts(o.getId()), me == null ? null : me.getRole().name());
     }
 
-    private static OrganizationDTOs.MemberResponse toMember(OrganizationMember m, User u) {
+    static OrganizationDTOs.MemberResponse toMember(OrganizationMember m, User u) {
         return new OrganizationDTOs.MemberResponse(u.getUserUuid(), u.getFirstName(), u.getLastName(),
                 u.getEmail(), m.getRole().name(), m.getCreatedAt());
     }
