@@ -49,7 +49,9 @@ public class RevokedTokenDenylist {
             return Boolean.TRUE.equals(redis.hasKey(SHARED_DENYLIST_PREFIX + sha256HexLower(token)));
         } catch (RuntimeException ex) {
             // Fail open — see class javadoc. The access-token TTL is the backstop.
-            log.warn("Shared revoked-token denylist unreachable; allowing token through", ex);
+            // One line, no stack trace: this runs on every signed-in request.
+            log.warn("Shared revoked-token denylist unreachable; allowing token through reason={}",
+                    ex.getClass().getSimpleName());
             return false;
         }
     }

@@ -368,6 +368,34 @@ class IdempotencyFilterTest {
         verify(store).release(contains("oom-1"));
     }
 
+    @Test
+    void deliversTheRealResponse_andKeepsTheKey_whenTheCompletedWriteIsNotAnsweredInTime() throws Exception {
+        // Past the command timeout Redis may still apply the write. Deleting
+        // the key could remove the stored answer, and a retry would book again.
+        IdempotencyStore store = mock(IdempotencyStore.class);
+        when(store.get(any())).thenReturn(Optional.empty());
+        when(store.tryReserve(any(), anyLong())).thenReturn(true);
+        doThrow(new org.springframework.dao.QueryTimeoutException("Redis command timed out"))
+                .when(store).put(any(), any(), anyLong());
+        IdempotencyFilter filter = new IdempotencyFilter(store);
+
+        authenticate("alice@example.com");
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/bookings/box-office");
+        req.addHeader("Idempotency-Key", "slow-1");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+
+        filter.doFilterInternal(req, res, (rq, rs) -> {
+            HttpServletResponse http = (HttpServletResponse) rs;
+            http.setStatus(201);
+            http.setContentType("application/json");
+            http.getWriter().write("{\"confirmation\":\"INN-10\"}");
+        });
+
+        assertEquals(201, res.getStatus());
+        assertEquals("{\"confirmation\":\"INN-10\"}", res.getContentAsString());
+        verify(store, never()).release(any());
+    }
+
     /** A super-app session: no email (so no name), CUSTOMER only, its account id in the JWT details. */
     private void authenticateAppSession(java.util.UUID userUuid) {
         var auth = new UsernamePasswordAuthenticationToken(null, null,

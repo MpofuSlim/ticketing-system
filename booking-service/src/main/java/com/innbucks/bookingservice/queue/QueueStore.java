@@ -22,8 +22,8 @@ import java.util.UUID;
  *   <li>{@code bq:{E}:line}: a sorted set of entries (by the SHA-256 of their
  *       queue token). Anyone who joins before the open gets a random score in
  *       [0, 1), so the open shuffles them; after the open, {@code 1 + seq}, so
- *       it is first come, first served. Nothing is ever removed: a place's rank
- *       never moves once the queue is open.</li>
+ *       it is first come, first served. A place never moves back: only a join
+ *       that nobody got an answer to is ever taken out ({@link #leave}).</li>
  *   <li>{@code bq:{E}:admitted}: how many places have been let through (a
  *       decimal), moved by {@link #advance} at the event's rate and never past
  *       the line's size. A place whose rank is below it may take a pass.</li>
@@ -98,6 +98,12 @@ public class QueueStore {
             return 0
             """, Long.class);
 
+    private static final DefaultRedisScript<Long> LEAVE = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
+            redis.call('DEL', KEYS[3])
+            return redis.call('ZREM', KEYS[2], ARGV[1])
+            """, Long.class);
+
     private final StringRedisTemplate redis;
 
     public QueueStore(StringRedisTemplate redis) {
@@ -160,6 +166,16 @@ public class QueueStore {
     /** Frees the phone for a new place, only if it still points at {@code entryHash}. */
     public void forgetPhone(UUID eventId, String phone, String entryHash) {
         redis.execute(FORGET_PHONE, List.of(phoneKey(eventId, phone)), entryHash);
+    }
+
+    /**
+     * Takes a place out of the line again: for a join that was not answered in
+     * time, whose token the buyer never got. Frees the phone only if it still
+     * points at {@code entryHash}. Everyone behind the place moves up by one.
+     */
+    public void leave(UUID eventId, String phone, String entryHash) {
+        redis.execute(LEAVE, List.of(phoneKey(eventId, phone), lineKey(eventId), entryKey(eventId, entryHash)),
+                entryHash);
     }
 
     /** The entry's rank in the line (0 = first), or empty when it is not in it. */

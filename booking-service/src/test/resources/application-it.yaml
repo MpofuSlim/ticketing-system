@@ -29,7 +29,7 @@ app:
   # refuse. UnpaidBookingsPerNumberPostgresIT switches it back on.
   booking:
     # No polling job may tick during a test (TIC-170). Each IT context has its
-    # own scheduler, ONE thread, and every job below used to tick in it: the
+    # own scheduler, and every job below used to tick in it: the
     # queue and expiry jobs once as the context starts, the event-cancellation
     # sweep 30 s in and every minute after. A tick inside a measured request
     # adds a statement to LazyAssociationsPostgresIT's counts; a tick that

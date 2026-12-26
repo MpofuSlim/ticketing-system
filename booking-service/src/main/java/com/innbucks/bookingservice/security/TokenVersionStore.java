@@ -50,7 +50,9 @@ public class TokenVersionStore {
             return (raw == null || raw.isBlank()) ? null : Long.valueOf(raw.trim());
         } catch (RuntimeException ex) {
             // Fail open — see class javadoc. The access-token TTL is the backstop.
-            log.warn("Shared token-version store lookup failed; allowing token through", ex);
+            // One line, no stack trace: this runs on every signed-in request.
+            log.warn("Shared token-version store lookup failed; allowing token through reason={}",
+                    ex.getClass().getSimpleName());
             return null;
         }
     }
