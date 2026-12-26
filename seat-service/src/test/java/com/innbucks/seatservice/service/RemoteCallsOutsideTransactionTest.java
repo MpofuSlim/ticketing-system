@@ -7,11 +7,9 @@ import com.innbucks.seatservice.dto.CreateCategoryResponseDTO;
 import com.innbucks.seatservice.dto.EventAnalyticsDTO;
 import com.innbucks.seatservice.dto.EventLookupDTO;
 import com.innbucks.seatservice.dto.UpdateCategoryRequestDTO;
-import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.exception.NotFoundException;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import com.innbucks.seatservice.testsupport.RecordingTransactionManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -54,7 +52,7 @@ class RemoteCallsOutsideTransactionTest {
     private final List<String> calls = new ArrayList<>();
 
     private final SeatCategoryRepository categoryRepo = mock(SeatCategoryRepository.class);
-    private final SeatRepository seatRepo = mock(SeatRepository.class);
+    private final CategorySections sections = mock(CategorySections.class);
     private final BookingServiceClient bookingClient = mock(BookingServiceClient.class);
     private final EventServiceClient eventClient = mock(EventServiceClient.class);
 
@@ -87,7 +85,7 @@ class RemoteCallsOutsideTransactionTest {
     }
 
     @Test
-    void analytics_bookingServiceDown_readsTheSeatFallbackInsideTheSameReadTransaction() {
+    void analytics_bookingServiceDown_fallsBackToTheCategorysOwnNumbers_withNoFurtherRead() {
         SeatCategory vip = category(UUID.randomUUID());
         when(bookingClient.fetchTicketTypes(eq(eventId), anyInt(), anyInt(), any())).thenAnswer(inv -> {
             record("booking-service");
@@ -97,21 +95,13 @@ class RemoteCallsOutsideTransactionTest {
             record("categories");
             return List.of(vip);
         });
-        when(seatRepo.countStatuses(List.of(vip.getId()))).thenAnswer(inv -> {
-            record("seats");
-            SeatRepository.StatusCount available = mock(SeatRepository.StatusCount.class);
-            when(available.getCategoryId()).thenReturn(vip.getId());
-            when(available.getStatus()).thenReturn(Seat.SeatStatus.AVAILABLE);
-            when(available.getSeatCount()).thenReturn(1L);
-            return List.of(available);
-        });
 
         EventAnalyticsDTO result = analytics().getEventAnalytics(eventId, null, "admin@example.com",
                 true, 0, 20, "Bearer x");
 
         assertThat(result.isBookingServiceReachable()).isFalse();
-        assertThat(result.getTotals().getAvailableSeats()).isEqualTo(1);
-        assertThat(calls).containsExactly("booking-service|false", "categories|true", "seats|true");
+        assertThat(result.getTotals().getAvailableSeats()).isEqualTo(10);
+        assertThat(calls).containsExactly("booking-service|false", "categories|true");
         assertThat(txManager.readOnlyFlags()).containsExactly(true);
     }
 
@@ -143,9 +133,9 @@ class RemoteCallsOutsideTransactionTest {
             record("save");
             return inv.getArgument(0);
         });
-        when(seatRepo.countSections(anyCollection())).thenAnswer(inv -> {
+        when(sections.of(anyCollection())).thenAnswer(inv -> {
             record("sections");
-            return List.of();
+            return Map.of();
         });
         when(bookingClient.fetchActiveCountsByCategories(anyCollection())).thenAnswer(inv -> {
             record("booking-service");
@@ -249,13 +239,13 @@ class RemoteCallsOutsideTransactionTest {
 
     private SeatCategoryAnalyticsService analytics() {
         SeatCategoryAnalyticsService service =
-                new SeatCategoryAnalyticsService(categoryRepo, seatRepo, bookingClient, eventProvider());
+                new SeatCategoryAnalyticsService(categoryRepo, bookingClient, eventProvider());
         service.setTransactionManager(txManager);
         return service;
     }
 
     private SeatCategoryService categories() {
-        SeatCategoryService service = new SeatCategoryService(categoryRepo, seatRepo, bookingClient, eventProvider());
+        SeatCategoryService service = new SeatCategoryService(categoryRepo, sections, bookingClient, eventProvider());
         service.setTransactionManager(txManager);
         return service;
     }

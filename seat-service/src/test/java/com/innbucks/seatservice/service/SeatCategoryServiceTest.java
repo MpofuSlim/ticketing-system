@@ -7,12 +7,10 @@ import com.innbucks.seatservice.dto.EventLookupDTO;
 import com.innbucks.seatservice.dto.CreateCategoryResponseDTO;
 import com.innbucks.seatservice.dto.SectionSeatConfigDTO;
 import com.innbucks.seatservice.dto.UpdateCategoryRequestDTO;
-import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.exception.ConflictException;
 import com.innbucks.seatservice.exception.ServiceUnavailableException;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
@@ -31,7 +29,7 @@ import static org.mockito.Mockito.*;
 
 class SeatCategoryServiceTest {
 
-    // The service constructor takes (categoryRepo, seatRepo, bookingServiceClient,
+    // The service constructor takes (categoryRepo, sections, bookingServiceClient,
     // ObjectProvider<EventServiceClient>). Most tests don't exercise the booking
     // client, so this helper supplies a default mock; the live-availability tests
     // pass their own stubbed client.
@@ -43,20 +41,20 @@ class SeatCategoryServiceTest {
     private static final int UNLIMITED_CAPACITY = Integer.MAX_VALUE;
 
     private SeatCategoryService service(SeatCategoryRepository catRepo,
-                                        SeatRepository seatRepo,
+                                        CategorySections stored,
                                         BookingServiceClient bookingClient) {
-        return service(catRepo, seatRepo, bookingClient, eventClientWithCapacity(UNLIMITED_CAPACITY));
+        return service(catRepo, stored, bookingClient, eventClientWithCapacity(UNLIMITED_CAPACITY));
     }
 
     @SuppressWarnings("unchecked")
     private SeatCategoryService service(SeatCategoryRepository catRepo,
-                                        SeatRepository seatRepo,
+                                        CategorySections stored,
                                         BookingServiceClient bookingClient,
                                         EventServiceClient eventClient) {
         ObjectProvider<EventServiceClient> provider =
                 (ObjectProvider<EventServiceClient>) mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(eventClient);
-        return new SeatCategoryService(catRepo, seatRepo, bookingClient, provider);
+        return new SeatCategoryService(catRepo, stored, bookingClient, provider);
     }
 
     /**
@@ -71,8 +69,8 @@ class SeatCategoryServiceTest {
         return client;
     }
 
-    private SeatCategoryService service(SeatCategoryRepository catRepo, SeatRepository seatRepo) {
-        return service(catRepo, seatRepo, mock(BookingServiceClient.class));
+    private SeatCategoryService service(SeatCategoryRepository catRepo, CategorySections stored) {
+        return service(catRepo, stored, mock(BookingServiceClient.class));
     }
 
     private SectionSeatConfigDTO section(String label, int count) {
@@ -109,11 +107,19 @@ class SeatCategoryServiceTest {
                 .build();
     }
 
+    /** The sections a create stored, in order. */
+    @SuppressWarnings("unchecked")
+    private static List<SectionSeatConfigDTO> savedSections(CategorySections stored) {
+        ArgumentCaptor<List<SectionSeatConfigDTO>> saved = ArgumentCaptor.forClass(List.class);
+        verify(stored).save(any(), saved.capture());
+        return saved.getValue();
+    }
+
     @Test
-    void createCategory_autoGeneratesSeatsPerSection_andInitializesAvailability() {
+    void createCategory_storesItsSectionsInOrder_andInitializesAvailability() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatCategoryService service = service(catRepo, seatRepo);
+        CategorySections stored = mock(CategorySections.class);
+        SeatCategoryService service = service(catRepo, stored);
         UUID eventId = UUID.randomUUID();
 
         CreateCategoryResponseDTO resp = service.createCategory(
@@ -124,14 +130,7 @@ class SeatCategoryServiceTest {
         assertEquals(5, savedCategory.getValue().getTotalSeats());
         assertEquals(5, savedCategory.getValue().getAvailableSeats());
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<Seat>> seatsCaptor = ArgumentCaptor.forClass(List.class);
-        verify(seatRepo).saveAll(seatsCaptor.capture());
-        List<Seat> saved = seatsCaptor.getValue();
-        assertEquals(5, saved.size());
-        assertEquals(3, saved.stream().filter(s -> s.getSectionLabel().equals("A")).count());
-        assertEquals(2, saved.stream().filter(s -> s.getSectionLabel().equals("B")).count());
-        assertTrue(saved.stream().allMatch(s -> s.getStatus() == Seat.SeatStatus.AVAILABLE));
+        assertEquals(List.of(section("A", 3), section("B", 2)), savedSections(stored));
 
         assertEquals("VIP", resp.getName());
         assertEquals(2, resp.getSections().size());
@@ -140,25 +139,17 @@ class SeatCategoryServiceTest {
     }
 
     @Test
-    void createCategory_stampsSectionImageOnEverySeat_andEchoesInResponse() {
+    void createCategory_storesEachSectionsImage_andEchoesInResponse() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatCategoryService service = service(catRepo, seatRepo);
+        CategorySections stored = mock(CategorySections.class);
+        SeatCategoryService service = service(catRepo, stored);
         UUID eventId = UUID.randomUUID();
         String imgA = "https://cdn.innbucks.co.zw/sections/vip-a.png";
 
         CreateCategoryResponseDTO resp = service.createCategory(request(eventId, "VIP",
                 List.of(section("A", 2, imgA), section("B", 1, null))));
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<Seat>> seatsCaptor = ArgumentCaptor.forClass(List.class);
-        verify(seatRepo).saveAll(seatsCaptor.capture());
-        List<Seat> saved = seatsCaptor.getValue();
-        // Every seat in section A carries the image; section B's seats carry none.
-        assertTrue(saved.stream().filter(s -> s.getSectionLabel().equals("A"))
-                .allMatch(s -> imgA.equals(s.getSectionImageUrl())));
-        assertTrue(saved.stream().filter(s -> s.getSectionLabel().equals("B"))
-                .allMatch(s -> s.getSectionImageUrl() == null));
+        assertEquals(List.of(section("A", 2, imgA), section("B", 1, null)), savedSections(stored));
 
         // Response echoes the per-section image from the request.
         Map<String, String> imgBySection = resp.getSections().stream()
@@ -171,15 +162,12 @@ class SeatCategoryServiceTest {
     @Test
     void createCategory_blankImageUrl_storedAsNull() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatCategoryService service = service(catRepo, seatRepo);
+        CategorySections stored = mock(CategorySections.class);
+        SeatCategoryService service = service(catRepo, stored);
 
         service.createCategory(request(UUID.randomUUID(), "VIP", List.of(section("A", 2, "   "))));
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<Seat>> seatsCaptor = ArgumentCaptor.forClass(List.class);
-        verify(seatRepo).saveAll(seatsCaptor.capture());
-        assertTrue(seatsCaptor.getValue().stream().allMatch(s -> s.getSectionImageUrl() == null),
+        assertEquals(List.of(section("A", 2, null)), savedSections(stored),
                 "blank image URL must normalize to null, not a blank string");
     }
 
@@ -195,15 +183,16 @@ class SeatCategoryServiceTest {
                 "ftp://cdn.example.com/x.png",
                 "not a url")) {
             SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-            SeatRepository seatRepo = mock(SeatRepository.class);
-            SeatCategoryService service = service(catRepo, seatRepo);
+            CategorySections stored = mock(CategorySections.class);
+            SeatCategoryService service = service(catRepo, stored);
 
             assertThrows(com.innbucks.seatservice.exception.BadRequestException.class,
                     () -> service.createCategory(request(UUID.randomUUID(), "VIP",
                             List.of(section("A", 2, bad)))),
                     "expected 400 for image URL: " + bad);
-            // The bad request must be rejected BEFORE any seats are persisted.
-            verify(seatRepo, never()).saveAll(anyList());
+            // The bad request must be rejected BEFORE anything is persisted.
+            verify(catRepo, never()).save(any());
+            verify(stored, never()).save(any(), anyList());
         }
     }
 
@@ -214,8 +203,8 @@ class SeatCategoryServiceTest {
                 "http://cdn.example.com/a.png",
                 "HTTPS://Cdn.Example.com/a.png")) {
             SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-            SeatRepository seatRepo = mock(SeatRepository.class);
-            SeatCategoryService service = service(catRepo, seatRepo);
+            CategorySections stored = mock(CategorySections.class);
+            SeatCategoryService service = service(catRepo, stored);
 
             assertDoesNotThrow(() -> service.createCategory(request(UUID.randomUUID(), "VIP",
                     List.of(section("A", 1, ok)))), "expected accept for image URL: " + ok);
@@ -223,9 +212,9 @@ class SeatCategoryServiceTest {
     }
 
     @Test
-    void getCategoriesByEvent_recoversSectionImage_fromSeats() {
+    void getCategoriesByEvent_listsEachSectionWithItsImage() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
         UUID eventId = UUID.randomUUID();
         UUID catId = UUID.randomUUID();
@@ -234,12 +223,11 @@ class SeatCategoryServiceTest {
 
         when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of(cat));
         // Section A (two seats) carries the image, section B (one seat) none.
-        when(seatRepo.countSections(anyList())).thenReturn(List.of(
-                section(catId, "A", 2, imgA),
-                section(catId, "B", 1, null)));
+        when(stored.of(List.of(catId))).thenReturn(Map.of(catId,
+                List.of(section("A", 2, imgA), section("B", 1, null))));
         when(booking.fetchActiveCountsByCategories(any())).thenReturn(Optional.empty());
 
-        CreateCategoryResponseDTO dto = service(catRepo, seatRepo, booking)
+        CreateCategoryResponseDTO dto = service(catRepo, stored, booking)
                 .getCategoriesByEvent(eventId).get(0);
 
         Map<String, String> imgBySection = dto.getSections().stream()
@@ -257,7 +245,7 @@ class SeatCategoryServiceTest {
         // at the controller (@DecimalMin inclusive=false), but the service
         // re-checks as defence-in-depth so S2S / direct callers can't bypass.
         SeatCategoryService service = service(
-                mock(SeatCategoryRepository.class), mock(SeatRepository.class));
+                mock(SeatCategoryRepository.class), mock(CategorySections.class));
         CreateCategoryRequestDTO req = request(UUID.randomUUID(), "VIP",
                 List.of(section("A", 5)));
         req.setPrice(BigDecimal.ZERO);
@@ -271,7 +259,7 @@ class SeatCategoryServiceTest {
     @Test
     void createCategory_rejectsNegativePrice() {
         SeatCategoryService service = service(
-                mock(SeatCategoryRepository.class), mock(SeatRepository.class));
+                mock(SeatCategoryRepository.class), mock(CategorySections.class));
         CreateCategoryRequestDTO req = request(UUID.randomUUID(), "VIP",
                 List.of(section("A", 5)));
         req.setPrice(new BigDecimal("-1.00"));
@@ -287,7 +275,7 @@ class SeatCategoryServiceTest {
         // controller, but a service-level call (or a future broken caller)
         // must not silently insert NULL into the price column.
         SeatCategoryService service = service(
-                mock(SeatCategoryRepository.class), mock(SeatRepository.class));
+                mock(SeatCategoryRepository.class), mock(CategorySections.class));
         CreateCategoryRequestDTO req = request(UUID.randomUUID(), "VIP",
                 List.of(section("A", 5)));
         req.setPrice(null);
@@ -298,8 +286,8 @@ class SeatCategoryServiceTest {
     @Test
     void createCategory_rejectsDuplicateCategoryNameForSameEvent() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatCategoryService service = service(catRepo, seatRepo);
+        CategorySections stored = mock(CategorySections.class);
+        SeatCategoryService service = service(catRepo, stored);
         UUID eventId = UUID.randomUUID();
         when(catRepo.existsByEventIdAndNameAndDeletedFalse(eventId, "VIP")).thenReturn(true);
 
@@ -307,13 +295,13 @@ class SeatCategoryServiceTest {
                 () -> service.createCategory(request(eventId, "VIP", List.of(section("A", 1)))));
         assertTrue(ex.getMessage().contains("already exists"));
         verify(catRepo, never()).save(any());
-        verify(seatRepo, never()).saveAll(anyList());
+        verify(stored, never()).save(any(), anyList());
     }
 
     @Test
     void createCategory_rejectsDuplicateSectionsCaseInsensitively() {
         SeatCategoryService service = service(
-                mock(SeatCategoryRepository.class), mock(SeatRepository.class));
+                mock(SeatCategoryRepository.class), mock(CategorySections.class));
 
         RuntimeException ex = assertThrows(RuntimeException.class,
                 () -> service.createCategory(request(UUID.randomUUID(), "VIP",
@@ -324,24 +312,49 @@ class SeatCategoryServiceTest {
     @Test
     void createCategory_normalizesSectionLabelToUppercase() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatCategoryService service = service(catRepo, seatRepo);
+        CategorySections stored = mock(CategorySections.class);
+        SeatCategoryService service = service(catRepo, stored);
 
         service.createCategory(request(UUID.randomUUID(), "VIP",
                 List.of(section(" a ", 2))));
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<Seat>> seatsCaptor = ArgumentCaptor.forClass(List.class);
-        verify(seatRepo).saveAll(seatsCaptor.capture());
-        assertTrue(seatsCaptor.getValue().stream()
-                .allMatch(s -> s.getSectionLabel().equals("A")));
+        assertEquals(List.of(section("A", 2)), savedSections(stored));
+    }
+
+    @Test
+    void createCategory_twoLabelsThatReadTheSameOnceCleaned_areADuplicate() {
+        CategorySections stored = mock(CategorySections.class);
+        SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
+
+        com.innbucks.seatservice.exception.BadRequestException ex = assertThrows(
+                com.innbucks.seatservice.exception.BadRequestException.class,
+                () -> service(catRepo, stored).createCategory(request(UUID.randomUUID(), "VIP",
+                        List.of(section("A", 3), section("<b>A</b>", 2)))));
+
+        assertTrue(ex.getMessage().contains("Duplicate section 'A'"), "actual: " + ex.getMessage());
+        verify(catRepo, never()).save(any());
+        verify(stored, never()).save(any(), anyList());
+    }
+
+    @Test
+    void createCategory_asksForRoomOnTheEvent_beforeAnythingIsSaved() {
+        SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
+        CategorySections stored = mock(CategorySections.class);
+        UUID eventId = UUID.randomUUID();
+        doThrow(new ConflictException("no room")).when(stored).requireRoom(eventId, 2);
+
+        assertEquals("no room", assertThrows(ConflictException.class, () -> service(catRepo, stored)
+                .createCategory(request(eventId, "VIP", List.of(section("A", 1), section("B", 1))))).getMessage());
+
+        verify(catRepo, never()).save(any());
+        verify(stored, never()).save(any(), anyList());
     }
 
     @Test
     void createCategory_rejectsTotalSeatsAboveAggregateCap() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatCategoryService service = service(catRepo, seatRepo);
+        CategorySections stored = mock(CategorySections.class);
+        SeatCategoryService service = service(catRepo, stored);
 
         // 6 sections × 100,000 seats = 600,000 — within per-section @Max (100k)
         // and sections @Size (100), but above the service's 500k aggregate cap.
@@ -357,14 +370,14 @@ class SeatCategoryServiceTest {
         assertTrue(ex.getMessage().contains("exceeds the per-category cap"),
                 "expected aggregate-cap message, got: " + ex.getMessage());
         verify(catRepo, never()).save(any());
-        verify(seatRepo, never()).saveAll(anyList());
+        verify(stored, never()).save(any(), anyList());
     }
 
     @Test
     void createCategory_acceptsSeatsExactlyAtAggregateCap() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatCategoryService service = service(catRepo, seatRepo);
+        CategorySections stored = mock(CategorySections.class);
+        SeatCategoryService service = service(catRepo, stored);
 
         // 5 × 100,000 = 500,000 — exactly the cap, must succeed.
         List<SectionSeatConfigDTO> sections = List.of(
@@ -387,9 +400,9 @@ class SeatCategoryServiceTest {
     }
 
     @Test
-    void updateCategory_appliesNameDescriptionPrice_andReturnsRebuiltSections() {
+    void updateCategory_appliesNameDescriptionPrice_andReturnsItsSections() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
         UUID eventId = UUID.randomUUID();
         UUID id = UUID.randomUUID();
@@ -398,14 +411,12 @@ class SeatCategoryServiceTest {
         existing.setName("VIP");
         when(catRepo.findById(id)).thenReturn(Optional.of(existing));
         when(catRepo.existsByEventIdAndNameAndDeletedFalseAndIdNot(eventId, "VVIP", id)).thenReturn(false);
-        // Sections come back from the persisted seats, not the request.
-        when(seatRepo.countSections(List.of(id))).thenReturn(List.of(
-                section(id, "A", 2, null),
-                section(id, "B", 1, null)));
+        // Sections come back from what is stored, not the request.
+        when(stored.of(List.of(id))).thenReturn(Map.of(id, List.of(section("A", 2), section("B", 1))));
         when(booking.fetchActiveCountsByCategories(List.of(id)))
                 .thenReturn(Optional.of(Map.of(id, 13L)));
 
-        CreateCategoryResponseDTO resp = service(catRepo, seatRepo, booking)
+        CreateCategoryResponseDTO resp = service(catRepo, stored, booking)
                 .updateCategory(id, updateRequest("VVIP", "Now with lounge", "120.00"));
 
         // Entity mutated + persisted.
@@ -414,7 +425,7 @@ class SeatCategoryServiceTest {
         assertEquals(new BigDecimal("120.00"), existing.getPrice());
         verify(catRepo).save(existing);
 
-        // Response carries the new metadata, sections rebuilt from seats (A:2, B:1),
+        // Response carries the new metadata, the stored sections (A:2, B:1),
         // and LIVE availability (50 total − 13 active = 37).
         assertEquals("VVIP", resp.getName());
         assertEquals(37, resp.getAvailableSeats());
@@ -427,7 +438,7 @@ class SeatCategoryServiceTest {
     @Test
     void updateCategory_renameToOwnCurrentName_isAllowed() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
         UUID id = UUID.randomUUID();
         SeatCategory existing = category(id, eventId, 10, 10);
@@ -435,9 +446,8 @@ class SeatCategoryServiceTest {
         when(catRepo.findById(id)).thenReturn(Optional.of(existing));
         // ...AndIdNot excludes self, so the same-name check returns false → no conflict.
         when(catRepo.existsByEventIdAndNameAndDeletedFalseAndIdNot(eventId, "VIP", id)).thenReturn(false);
-        when(seatRepo.countSections(List.of(id))).thenReturn(List.of());
 
-        assertDoesNotThrow(() -> service(catRepo, seatRepo)
+        assertDoesNotThrow(() -> service(catRepo, stored)
                 .updateCategory(id, updateRequest("VIP", "tweaked copy", "75.00")));
         verify(catRepo).save(existing);
     }
@@ -445,14 +455,14 @@ class SeatCategoryServiceTest {
     @Test
     void updateCategory_rejectsNameTakenByAnotherCategory() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
         UUID id = UUID.randomUUID();
         SeatCategory existing = category(id, eventId, 10, 10);
         when(catRepo.findById(id)).thenReturn(Optional.of(existing));
         when(catRepo.existsByEventIdAndNameAndDeletedFalseAndIdNot(eventId, "GA", id)).thenReturn(true);
 
-        RuntimeException ex = assertThrows(RuntimeException.class, () -> service(catRepo, seatRepo)
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service(catRepo, stored)
                 .updateCategory(id, updateRequest("GA", null, "50.00")));
         assertTrue(ex.getMessage().contains("already exists"), "actual: " + ex.getMessage());
         verify(catRepo, never()).save(any());
@@ -464,26 +474,26 @@ class SeatCategoryServiceTest {
         UUID id = UUID.randomUUID();
         when(catRepo.findById(id)).thenReturn(Optional.empty());
 
-        assertThrows(RuntimeException.class, () -> service(catRepo, mock(SeatRepository.class))
+        assertThrows(RuntimeException.class, () -> service(catRepo, mock(CategorySections.class))
                 .updateCategory(id, updateRequest("VIP", null, "50.00")));
 
         // A soft-deleted category is treated as not-found too.
         SeatCategory deleted = category(id, UUID.randomUUID(), 10, 10);
         deleted.setDeleted(true);
         when(catRepo.findById(id)).thenReturn(Optional.of(deleted));
-        assertThrows(RuntimeException.class, () -> service(catRepo, mock(SeatRepository.class))
+        assertThrows(RuntimeException.class, () -> service(catRepo, mock(CategorySections.class))
                 .updateCategory(id, updateRequest("VIP", null, "50.00")));
     }
 
     @Test
     void updateCategory_rejectsNonPositivePrice() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
         UUID id = UUID.randomUUID();
         when(catRepo.findById(id)).thenReturn(Optional.of(category(id, eventId, 10, 10)));
 
-        RuntimeException ex = assertThrows(RuntimeException.class, () -> service(catRepo, seatRepo)
+        RuntimeException ex = assertThrows(RuntimeException.class, () -> service(catRepo, stored)
                 .updateCategory(id, updateRequest("VIP", null, "0.00")));
         assertTrue(ex.getMessage().contains("Price must be greater than 0"), "actual: " + ex.getMessage());
         verify(catRepo, never()).save(any());
@@ -499,13 +509,13 @@ class SeatCategoryServiceTest {
     @Test
     void createCategory_refusedWhenItWouldExceedEventCapacity() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
 
         // Capacity 100, already 80 allocated, asking for 30 more.
         when(catRepo.findByEventIdAndDeletedFalse(eventId))
                 .thenReturn(List.of(category(UUID.randomUUID(), eventId, 80, 80)));
-        SeatCategoryService service = service(catRepo, seatRepo,
+        SeatCategoryService service = service(catRepo, stored,
                 mock(BookingServiceClient.class), eventClientWithCapacity(100));
 
         ConflictException ex = assertThrows(ConflictException.class,
@@ -515,20 +525,20 @@ class SeatCategoryServiceTest {
         assertTrue(ex.getMessage().contains("80"), "actual: " + ex.getMessage());
         assertTrue(ex.getMessage().contains("100"), "actual: " + ex.getMessage());
         assertTrue(ex.getMessage().contains("10"), "actual: " + ex.getMessage());
-        // Nothing persisted — neither the category nor its seats.
+        // Nothing persisted — neither the category nor its sections.
         verify(catRepo, never()).save(any());
-        verify(seatRepo, never()).saveAll(any());
+        verify(stored, never()).save(any(), any());
     }
 
     @Test
     void createCategory_allowedWhenItExactlyFillsCapacity() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
 
         when(catRepo.findByEventIdAndDeletedFalse(eventId))
                 .thenReturn(List.of(category(UUID.randomUUID(), eventId, 80, 80)));
-        SeatCategoryService service = service(catRepo, seatRepo,
+        SeatCategoryService service = service(catRepo, stored,
                 mock(BookingServiceClient.class), eventClientWithCapacity(100));
 
         // 80 + 20 == 100 exactly. The boundary is inclusive: filling the venue
@@ -544,11 +554,11 @@ class SeatCategoryServiceTest {
         // oversell, and refusing a short allocation would block an organizer
         // adding categories one at a time — every intermediate state is short.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
 
         when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of());
-        SeatCategoryService service = service(catRepo, seatRepo,
+        SeatCategoryService service = service(catRepo, stored,
                 mock(BookingServiceClient.class), eventClientWithCapacity(1000));
 
         assertDoesNotThrow(() ->
@@ -561,12 +571,12 @@ class SeatCategoryServiceTest {
         // Fails CLOSED: an unanswerable capacity is refused, never assumed
         // infinite. Same discipline as the delete guard.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
 
         EventServiceClient down = mock(EventServiceClient.class);
         when(down.fetchEvent(any(), any())).thenReturn(Optional.empty());
-        SeatCategoryService service = service(catRepo, seatRepo,
+        SeatCategoryService service = service(catRepo, stored,
                 mock(BookingServiceClient.class), down);
 
         assertThrows(ServiceUnavailableException.class,
@@ -586,10 +596,10 @@ class SeatCategoryServiceTest {
         // and a malformed payload need different operator responses even though
         // the caller sees the same 503.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
 
-        SeatCategoryService service = service(catRepo, seatRepo,
+        SeatCategoryService service = service(catRepo, stored,
                 mock(BookingServiceClient.class), eventClientWithCapacity(null));
 
         assertThrows(ServiceUnavailableException.class,
@@ -603,11 +613,11 @@ class SeatCategoryServiceTest {
         // frees its allocation back. Pinned because using the wrong finder here
         // would make capacity un-reclaimable after any delete.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         UUID eventId = UUID.randomUUID();
 
         when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of());
-        SeatCategoryService service = service(catRepo, seatRepo,
+        SeatCategoryService service = service(catRepo, stored,
                 mock(BookingServiceClient.class), eventClientWithCapacity(50));
 
         assertDoesNotThrow(() ->
@@ -616,10 +626,11 @@ class SeatCategoryServiceTest {
     }
 
     @Test
-    void deleteCategory_softDeletes() {
+    void deleteCategory_softDeletes_andDropsTheSeatRowsItStillHas() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
-        SeatCategoryService service = service(catRepo, mock(SeatRepository.class), booking);
+        SeatCategoryService service = service(catRepo, stored, booking);
 
         UUID id = UUID.randomUUID();
         SeatCategory category = SeatCategory.builder().id(id).name("VIP").deleted(false).build();
@@ -634,13 +645,14 @@ class SeatCategoryServiceTest {
 
         assertTrue(category.isDeleted());
         verify(catRepo).save(category);
+        verify(stored).dropSeatRows(id);
     }
 
     @Test
     void deleteCategory_refusedWhenActiveBookingsExist() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
-        SeatCategoryService service = service(catRepo, mock(SeatRepository.class), booking);
+        SeatCategoryService service = service(catRepo, mock(CategorySections.class), booking);
 
         UUID id = UUID.randomUUID();
         SeatCategory category = SeatCategory.builder().id(id).name("VIP").deleted(false).build();
@@ -669,7 +681,7 @@ class SeatCategoryServiceTest {
         // delete through at precisely the moment it cannot be checked.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
-        SeatCategoryService service = service(catRepo, mock(SeatRepository.class), booking);
+        SeatCategoryService service = service(catRepo, mock(CategorySections.class), booking);
 
         UUID id = UUID.randomUUID();
         SeatCategory category = SeatCategory.builder().id(id).name("VIP").deleted(false).build();
@@ -689,7 +701,7 @@ class SeatCategoryServiceTest {
         // not" would be the same fail-open bug by another route.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
-        SeatCategoryService service = service(catRepo, mock(SeatRepository.class), booking);
+        SeatCategoryService service = service(catRepo, mock(CategorySections.class), booking);
 
         UUID id = UUID.randomUUID();
         UUID other = UUID.randomUUID();
@@ -711,7 +723,7 @@ class SeatCategoryServiceTest {
         // the plan selling places for a ticket type the event no longer lists.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
-        SeatCategoryService service = service(catRepo, mock(SeatRepository.class), booking);
+        SeatCategoryService service = service(catRepo, mock(CategorySections.class), booking);
 
         UUID id = UUID.randomUUID();
         SeatCategory category = SeatCategory.builder().id(id).name("VIP").deleted(false).build();
@@ -732,7 +744,7 @@ class SeatCategoryServiceTest {
     void deleteCategory_refusedWhenTheSeatingPlanCheckCannotBeAnswered() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
-        SeatCategoryService service = service(catRepo, mock(SeatRepository.class), booking);
+        SeatCategoryService service = service(catRepo, mock(CategorySections.class), booking);
 
         UUID id = UUID.randomUUID();
         SeatCategory category = SeatCategory.builder().id(id).name("VIP").deleted(false).build();
@@ -751,7 +763,7 @@ class SeatCategoryServiceTest {
         // category off the plan keeps its own count; one on it shows places
         // minus those held, sold or kept off sale.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
         UUID eventId = UUID.randomUUID();
         SeatCategory onPlan = category(UUID.randomUUID(), eventId, 100, 100);
@@ -761,7 +773,7 @@ class SeatCategoryServiceTest {
         when(booking.fetchSeatingByCategories(any())).thenReturn(Optional.of(Map.of(onPlan.getId(),
                 new BookingServiceClient.PlanSeating(onPlan.getId(), 300, 42))));
 
-        List<CreateCategoryResponseDTO> listed = service(catRepo, seatRepo, booking).getCategoriesByEvent(eventId);
+        List<CreateCategoryResponseDTO> listed = service(catRepo, stored, booking).getCategoriesByEvent(eventId);
 
         assertEquals(258, listed.get(0).getAvailableSeats());
         assertEquals(45, listed.get(1).getAvailableSeats());
@@ -777,7 +789,7 @@ class SeatCategoryServiceTest {
         when(booking.fetchActiveCountsByCategories(any())).thenReturn(Optional.of(Map.of(cat.getId(), 7L)));
         when(booking.fetchSeatingByCategories(any())).thenReturn(Optional.empty());
 
-        assertEquals(93, service(catRepo, mock(SeatRepository.class), booking).getCategoriesByEvent(eventId)
+        assertEquals(93, service(catRepo, mock(CategorySections.class), booking).getCategoriesByEvent(eventId)
                 .get(0).getAvailableSeats());
     }
 
@@ -792,7 +804,7 @@ class SeatCategoryServiceTest {
         when(booking.fetchSeatingByCategories(any())).thenReturn(Optional.of(Map.of(cat.getId(),
                 new BookingServiceClient.PlanSeating(cat.getId(), 13, 15))));
 
-        assertEquals(0, service(catRepo, mock(SeatRepository.class), booking).getCategoriesByEvent(eventId)
+        assertEquals(0, service(catRepo, mock(CategorySections.class), booking).getCategoriesByEvent(eventId)
                 .get(0).getAvailableSeats());
     }
 
@@ -805,7 +817,7 @@ class SeatCategoryServiceTest {
         // cannot restate a sold ticket. Blocking it would mean one sale locks a
         // category's price for the life of the event.
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
         UUID eventId = UUID.randomUUID();
         UUID id = UUID.randomUUID();
@@ -814,11 +826,10 @@ class SeatCategoryServiceTest {
         existing.setName("VIP");
         when(catRepo.findById(id)).thenReturn(Optional.of(existing));
         when(catRepo.existsByEventIdAndNameAndDeletedFalseAndIdNot(eventId, "VIP", id)).thenReturn(false);
-        when(seatRepo.countSections(List.of(id))).thenReturn(List.of());
         when(booking.fetchActiveCountsByCategories(List.of(id)))
                 .thenReturn(Optional.of(Map.of(id, 12L)));
 
-        service(catRepo, seatRepo, booking)
+        service(catRepo, stored, booking)
                 .updateCategory(id, updateRequest("VIP", "same category, new price", "150.00"));
 
         assertEquals(new BigDecimal("150.00"), existing.getPrice());
@@ -828,7 +839,7 @@ class SeatCategoryServiceTest {
     @Test
     void getCategoriesByEvent_setsLiveAvailableSeats_fromBookingServiceCount() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
         UUID eventId = UUID.randomUUID();
         UUID vip = UUID.randomUUID();
@@ -836,12 +847,11 @@ class SeatCategoryServiceTest {
 
         when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of(
                 category(vip, eventId, 50, 50), category(ga, eventId, 50, 50)));
-        when(seatRepo.countSections(anyList())).thenReturn(List.of());
         when(booking.fetchActiveCountsByCategories(any()))
                 .thenReturn(Optional.of(Map.of(vip, 37L, ga, 12L)));
 
         Map<UUID, Integer> avail = availabilityByCategory(
-                service(catRepo, seatRepo, booking).getCategoriesByEvent(eventId));
+                service(catRepo, stored, booking).getCategoriesByEvent(eventId));
 
         assertEquals(13, avail.get(vip), "50 total − 37 active");
         assertEquals(38, avail.get(ga), "50 total − 12 active");
@@ -850,7 +860,7 @@ class SeatCategoryServiceTest {
     @Test
     void getCategoriesByEvent_categoryWithNoActiveBookings_readsFullCapacity() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
         UUID eventId = UUID.randomUUID();
         UUID vip = UUID.randomUUID();
@@ -858,13 +868,12 @@ class SeatCategoryServiceTest {
 
         when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of(
                 category(vip, eventId, 50, 50), category(ga, eventId, 50, 50)));
-        when(seatRepo.countSections(anyList())).thenReturn(List.of());
         // Only VIP appears in the counts; GA is absent → no active bookings → full.
         when(booking.fetchActiveCountsByCategories(any()))
                 .thenReturn(Optional.of(Map.of(vip, 50L)));
 
         Map<UUID, Integer> avail = availabilityByCategory(
-                service(catRepo, seatRepo, booking).getCategoriesByEvent(eventId));
+                service(catRepo, stored, booking).getCategoriesByEvent(eventId));
 
         assertEquals(0, avail.get(vip), "sold out");
         assertEquals(50, avail.get(ga), "absent from counts → full capacity");
@@ -873,19 +882,18 @@ class SeatCategoryServiceTest {
     @Test
     void getCategoriesByEvent_clampsNegativeToZero_whenCountExceedsCapacity() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
         UUID eventId = UUID.randomUUID();
         UUID vip = UUID.randomUUID();
 
         when(catRepo.findByEventIdAndDeletedFalse(eventId))
                 .thenReturn(List.of(category(vip, eventId, 50, 50)));
-        when(seatRepo.countSections(anyList())).thenReturn(List.of());
         when(booking.fetchActiveCountsByCategories(any()))
                 .thenReturn(Optional.of(Map.of(vip, 60L)));
 
         Map<UUID, Integer> avail = availabilityByCategory(
-                service(catRepo, seatRepo, booking).getCategoriesByEvent(eventId));
+                service(catRepo, stored, booking).getCategoriesByEvent(eventId));
 
         assertEquals(0, avail.get(vip), "never negative");
     }
@@ -893,7 +901,7 @@ class SeatCategoryServiceTest {
     @Test
     void getCategoriesByEvent_bookingServiceDown_fallsBackToStoredMirror() {
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
-        SeatRepository seatRepo = mock(SeatRepository.class);
+        CategorySections stored = mock(CategorySections.class);
         BookingServiceClient booking = mock(BookingServiceClient.class);
         UUID eventId = UUID.randomUUID();
         UUID vip = UUID.randomUUID();
@@ -901,11 +909,10 @@ class SeatCategoryServiceTest {
         // Stored mirror says 20 available; booking-service is unreachable.
         when(catRepo.findByEventIdAndDeletedFalse(eventId))
                 .thenReturn(List.of(category(vip, eventId, 50, 20)));
-        when(seatRepo.countSections(anyList())).thenReturn(List.of());
         when(booking.fetchActiveCountsByCategories(any())).thenReturn(Optional.empty());
 
         Map<UUID, Integer> avail = availabilityByCategory(
-                service(catRepo, seatRepo, booking).getCategoriesByEvent(eventId));
+                service(catRepo, stored, booking).getCategoriesByEvent(eventId));
 
         assertEquals(20, avail.get(vip), "falls back to stored availableSeats");
     }
@@ -914,15 +921,5 @@ class SeatCategoryServiceTest {
         return result.stream().collect(Collectors.toMap(
                 CreateCategoryResponseDTO::getSeatCategoryId,
                 CreateCategoryResponseDTO::getAvailableSeats));
-    }
-
-    /** One row of SeatRepository.countSections: a section and its seat count. */
-    private static SeatRepository.SectionCount section(UUID categoryId, String label, long seats, String imageUrl) {
-        return new SeatRepository.SectionCount() {
-            @Override public UUID getCategoryId() { return categoryId; }
-            @Override public String getSectionLabel() { return label; }
-            @Override public Long getSeatCount() { return seats; }
-            @Override public String getImageUrl() { return imageUrl; }
-        };
     }
 }

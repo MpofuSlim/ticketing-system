@@ -6,7 +6,6 @@ import com.innbucks.seatservice.dto.CategoryBookingDTO;
 import com.innbucks.seatservice.dto.EventAnalyticsDTO;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import com.innbucks.seatservice.testsupport.TicketTypes;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -36,12 +35,11 @@ class SeatCategoryAnalyticsCurrencyTest {
     private static final UUID GA = UUID.randomUUID();
 
     private final SeatCategoryRepository categories = mock(SeatCategoryRepository.class);
-    private final SeatRepository seats = mock(SeatRepository.class);
     private final BookingServiceClient bookings = mock(BookingServiceClient.class);
 
     @SuppressWarnings("unchecked")
     private SeatCategoryAnalyticsService service() {
-        return new SeatCategoryAnalyticsService(categories, seats, bookings, mock(ObjectProvider.class));
+        return new SeatCategoryAnalyticsService(categories, bookings, mock(ObjectProvider.class));
     }
 
     private static SeatCategory category(UUID id, String name, String price) {

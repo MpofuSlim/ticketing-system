@@ -13,7 +13,6 @@ import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.exception.ConflictException;
 import com.innbucks.seatservice.exception.ServiceUnavailableException;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -38,7 +37,7 @@ import static org.mockito.Mockito.*;
 class SeatCategoryServiceCachingTest {
 
     private SeatCategoryRepository catRepo;
-    private SeatRepository seatRepo;
+    private CategorySections sections;
     private BookingServiceClient bookings;
     private EventServiceClient events;
     private SeatCategoryService service;
@@ -50,20 +49,20 @@ class SeatCategoryServiceCachingTest {
     @SuppressWarnings("unchecked")
     void setUp() {
         catRepo = mock(SeatCategoryRepository.class);
-        seatRepo = mock(SeatRepository.class);
+        sections = mock(CategorySections.class);
         bookings = mock(BookingServiceClient.class);
         events = mock(EventServiceClient.class);
         ObjectProvider<EventServiceClient> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(events);
         when(events.fetchEvent(any(), any()))
                 .thenReturn(Optional.of(EventLookupDTO.builder().totalCapacity(1_000).build()));
-        service = new SeatCategoryService(catRepo, seatRepo, bookings, provider,
+        service = new SeatCategoryService(catRepo, sections, bookings, provider,
                 new ReadCacheConfig().readCacheManager(new ReadCacheProperties()));
 
         vip = category(UUID.randomUUID(), "VIP", 50, 50);
         when(catRepo.findByEventIdAndDeletedFalse(eventId)).thenReturn(List.of(vip));
         when(catRepo.findById(vip.getId())).thenReturn(Optional.of(vip));
-        when(seatRepo.countSections(anyCollection())).thenAnswer(inv -> sectionsFor(inv.getArgument(0)));
+        when(sections.of(anyCollection())).thenAnswer(inv -> sectionsFor(inv.getArgument(0)));
         when(bookings.fetchActiveCountsByCategories(anyCollection())).thenReturn(Optional.of(Map.of()));
         when(bookings.fetchSeatingByCategories(anyCollection())).thenReturn(Optional.of(Map.of()));
     }
@@ -75,13 +74,9 @@ class SeatCategoryServiceCachingTest {
                 .deleted(false).build();
     }
 
-    private static List<SeatRepository.SectionCount> sectionsFor(java.util.Collection<UUID> ids) {
-        return ids.stream().<SeatRepository.SectionCount>map(id -> new SeatRepository.SectionCount() {
-            public UUID getCategoryId() { return id; }
-            public String getSectionLabel() { return "A"; }
-            public Long getSeatCount() { return 50L; }
-            public String getImageUrl() { return null; }
-        }).toList();
+    private static Map<UUID, List<SectionSeatConfigDTO>> sectionsFor(java.util.Collection<UUID> ids) {
+        return ids.stream().collect(java.util.stream.Collectors.toMap(id -> id,
+                id -> List.of(CategorySections.section("A", 50, null))));
     }
 
     @Test
@@ -97,7 +92,7 @@ class SeatCategoryServiceCachingTest {
         assertEquals("VIP", second.getName());
         assertEquals(50, second.getSections().get(0).getSeatCount());
         verify(catRepo, times(1)).findByEventIdAndDeletedFalse(eventId);
-        verify(seatRepo, times(1)).countSections(anyCollection());
+        verify(sections, times(1)).of(anyCollection());
         verify(bookings, times(2)).fetchActiveCountsByCategories(anyCollection());
     }
 
@@ -149,7 +144,7 @@ class SeatCategoryServiceCachingTest {
         when(bookings.fetchActiveCountsByCategories(anyCollection()))
                 .thenReturn(Optional.of(Map.of(vip.getId(), 5L, ga.getId(), 10L)));
         service.getCategoriesByEvent(eventId); // eventId's layout is now cached
-        clearInvocations(catRepo, bookings, seatRepo);
+        clearInvocations(catRepo, bookings, sections);
 
         List<CreateCategoryResponseDTO> listing = service.getCategoriesByEvents(List.of(eventId, second, third));
 
@@ -160,7 +155,7 @@ class SeatCategoryServiceCachingTest {
         assertEquals(40, listing.get(1).getAvailableSeats());
         verify(catRepo).findByEventIdInAndDeletedFalse(List.of(second, third));
         verify(catRepo, never()).findByEventIdAndDeletedFalse(any());
-        verify(seatRepo, times(1)).countSections(anyCollection());
+        verify(sections, times(1)).of(anyCollection());
         verify(bookings, times(1)).fetchActiveCountsByCategories(anyCollection());
 
         // The two events loaded now are cached too, the empty one included.
@@ -287,7 +282,7 @@ class SeatCategoryServiceCachingTest {
     void withoutACacheManager_everyListingLoads() {
         @SuppressWarnings("unchecked")
         ObjectProvider<EventServiceClient> provider = mock(ObjectProvider.class);
-        SeatCategoryService uncached = new SeatCategoryService(catRepo, seatRepo, bookings, provider);
+        SeatCategoryService uncached = new SeatCategoryService(catRepo, sections, bookings, provider);
         uncached.getCategoriesByEvent(eventId);
         uncached.getCategoriesByEvent(eventId);
         verify(catRepo, times(2)).findByEventIdAndDeletedFalse(eventId);

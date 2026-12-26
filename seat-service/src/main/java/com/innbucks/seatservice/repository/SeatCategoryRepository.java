@@ -17,6 +17,8 @@ public interface SeatCategoryRepository extends JpaRepository<SeatCategory, UUID
     /** Several events' live categories in one query (GET /seat-categories/by-events). */
     List<SeatCategory> findByEventIdInAndDeletedFalse(Collection<UUID> eventIds);
 
+    long countByEventIdAndDeletedFalse(UUID eventId);
+
     boolean existsByEventIdAndNameAndDeletedFalse(UUID eventId, String name);
 
     // Same duplicate-name guard as create, but excludes the category being

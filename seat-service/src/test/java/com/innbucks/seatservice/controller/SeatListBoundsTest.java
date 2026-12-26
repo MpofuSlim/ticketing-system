@@ -39,7 +39,8 @@ class SeatListBoundsTest {
     void theSeatList_asksTheDatabaseForOnePageInAStableOrder() {
         SeatRepository repo = mock(SeatRepository.class);
         when(repo.findByCategoryId(eq(category), any(Pageable.class))).thenReturn(List.of());
-        SeatService service = new SeatService(repo, null, null);
+        when(repo.existsByCategoryId(category)).thenReturn(true);
+        SeatService service = new SeatService(repo, null, null, null);
 
         service.getSeatsByCategory(category, 3, 250);
 
@@ -48,6 +49,7 @@ class SeatListBoundsTest {
         assertThat(page.getValue().getPageNumber()).isEqualTo(3);
         assertThat(page.getValue().getPageSize()).isEqualTo(250);
         assertThat(page.getValue().getSort()).isEqualTo(Sort.by("sectionLabel", "seatNumber", "id"));
+        verify(repo).existsByCategoryId(category);
         verifyNoMoreInteractions(repo);
     }
 
@@ -56,13 +58,15 @@ class SeatListBoundsTest {
         SeatRepository repo = mock(SeatRepository.class);
         when(repo.findByCategoryIdAndStatus(eq(category), eq(Seat.SeatStatus.AVAILABLE), any(Pageable.class)))
                 .thenReturn(List.of());
-        SeatService service = new SeatService(repo, null, null);
+        when(repo.existsByCategoryId(category)).thenReturn(true);
+        SeatService service = new SeatService(repo, null, null, null);
 
         service.getAvailableSeatsPage(category, 0, 1000);
 
         ArgumentCaptor<Pageable> page = ArgumentCaptor.forClass(Pageable.class);
         verify(repo).findByCategoryIdAndStatus(eq(category), eq(Seat.SeatStatus.AVAILABLE), page.capture());
         assertThat(page.getValue().getPageSize()).isEqualTo(1000);
+        verify(repo).existsByCategoryId(category);
         verifyNoMoreInteractions(repo);
     }
 

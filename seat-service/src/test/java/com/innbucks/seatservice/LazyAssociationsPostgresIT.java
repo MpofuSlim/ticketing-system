@@ -6,7 +6,9 @@ import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
 import com.innbucks.seatservice.repository.SeatRepository;
+import com.innbucks.seatservice.dto.SectionSeatConfigDTO;
 import com.innbucks.seatservice.security.JwtUtil;
+import com.innbucks.seatservice.service.CategorySections;
 import com.innbucks.seatservice.service.SeatService;
 import com.innbucks.seatservice.testsupport.PostgresIntegrationTestBase;
 import io.jsonwebtoken.Jwts;
@@ -67,11 +69,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * is on in the {@code it} profile only).
  *
  * <p>The category listing is the one public {@code GET /events/{id}} fans out
- * to. It used to load every seat row of the event to count sections (plus one
- * category query per category, through the EAGER mapping); it now asks
- * Postgres for the per-section counts. Its response — section order included —
- * is unchanged, and its cost no longer depends on how many categories or seats
- * the event has.
+ * to. Its sections are one small row each (V15), so its cost depends neither
+ * on how many categories nor on how many seats the event has.
  */
 @AutoConfigureMockMvc
 class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
@@ -83,6 +82,7 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
     @Autowired private SeatCategoryRepository categoryRepository;
     @Autowired private SeatRepository seatRepository;
     @Autowired private SeatService seatService;
+    @Autowired private CategorySections categorySections;
     @Autowired private PlatformTransactionManager txManager;
     @Autowired private EntityManagerFactory emf;
     @Autowired private JdbcTemplate jdbc;
@@ -239,14 +239,68 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
                         .andExpect(jsonPath("$.data.sections[*].section", contains("STAND", "BOX", "LAWN")))
                         .andExpect(jsonPath("$.data.sections[*].seatCount", contains(5, 3, 2))));
 
-        // booking-service unreachable -> the seat-status fallback counts the
-        // seats table: categories, tiers and one count for all of them.
+        // booking-service unreachable -> the categories' own numbers:
+        // categories and tiers, nothing else.
         when(bookingServiceClient.fetchTicketTypes(any(), anyInt(), anyInt(), any())).thenReturn(Optional.empty());
         measure("GET /seat-categories/analytics (seat fallback)", get("/seat-categories/analytics")
                         .param("eventId", eventId.toString()).header("Authorization", bearer("SUPER_ADMIN")),
                 r -> r.andExpect(jsonPath("$.data.categories", hasSize(2)))
                         .andExpect(jsonPath("$.data.categories[0].seatStatusCounts.available").value(10)));
-        assertThat(measured.get("GET /seat-categories/analytics (seat fallback)")).isEqualTo(3);
+        assertThat(measured.get("GET /seat-categories/analytics (seat fallback)")).isEqualTo(2);
+    }
+
+    @Test
+    void theSeatsOfATicketTypeWithNoSeatRows_areNumberedFromItsSections_inTheSamePages() throws Exception {
+        UUID eventId = seedEvent(1);
+        UUID categoryId = categoryRepository.findByEventIdAndDeletedFalse(eventId).get(0).getId();
+        String withRows = seatNames(categoryId, "0", "1000");
+        jdbc.update("DELETE FROM seats");
+
+        // Section label, then number: the order the rows are listed in.
+        assertThat(seatNames(categoryId, "0", "1000")).isEqualTo(withRows)
+                .isEqualTo("BOX1 BOX2 BOX3 LAWN1 LAWN2 STAND1 STAND2 STAND3 STAND4 STAND5");
+        assertThat(seatNames(categoryId, "0", "4")).isEqualTo("BOX1 BOX2 BOX3 LAWN1");
+        assertThat(seatNames(categoryId, "1", "4")).isEqualTo("LAWN2 STAND1 STAND2 STAND3");
+        assertThat(seatNames(categoryId, "2", "4")).isEqualTo("STAND4 STAND5");
+        assertThat(seatNames(categoryId, "3", "4")).isEmpty();
+
+        String body = mvc.perform(get("/seats").param("categoryId", categoryId.toString()))
+                .andExpect(jsonPath("$.data[*].categoryName", everyItem(is("Category 1"))))
+                .andExpect(jsonPath("$.data[*].status", everyItem(is("AVAILABLE"))))
+                .andReturn().getResponse().getContentAsString();
+        String firstId = com.jayway.jsonpath.JsonPath.read(body, "$.data[0].id");
+        // Such a seat has no record to look up.
+        mvc.perform(get("/seats/" + firstId + "/lookup")).andExpect(status().isNotFound());
+
+        measure("GET /seats?categoryId (numbered)", get("/seats").param("categoryId", categoryId.toString()),
+                r -> r.andExpect(jsonPath("$.data", hasSize(10)))
+                        .andExpect(jsonPath("$.data[0].id").value(firstId)));
+        measure("GET /seats/available?categoryId (numbered)", get("/seats/available")
+                        .param("categoryId", categoryId.toString()),
+                r -> r.andExpect(jsonPath("$.data", hasSize(10))));
+        measure("GET /seats/available?categoryId&limit=3 (numbered)", get("/seats/available")
+                        .param("categoryId", categoryId.toString()).param("limit", "3"),
+                r -> r.andExpect(jsonPath("$.data", hasSize(3))));
+        // The seat rows, whether there are any, the category and its sections.
+        assertThat(measured.get("GET /seats?categoryId (numbered)")).isEqualTo(4);
+        assertThat(measured.get("GET /seats/available?categoryId (numbered)")).isEqualTo(4);
+
+        mvc.perform(get("/seats").param("categoryId", UUID.randomUUID().toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data", hasSize(0)));
+    }
+
+    /** One page of a category's seats as "BOX1 BOX2 …". */
+    private String seatNames(UUID categoryId, String page, String size) throws Exception {
+        String body = mvc.perform(get("/seats").param("categoryId", categoryId.toString())
+                        .param("page", page).param("size", size))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        List<String> labels = com.jayway.jsonpath.JsonPath.read(body, "$.data[*].sectionLabel");
+        List<Integer> numbers = com.jayway.jsonpath.JsonPath.read(body, "$.data[*].seatNumber");
+        List<String> names = new ArrayList<>();
+        for (int i = 0; i < labels.size(); i++) {
+            names.add(labels.get(i) + numbers.get(i));
+        }
+        return String.join(" ", names);
     }
 
     // ---- helpers -------------------------------------------------------------
@@ -272,7 +326,8 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
     /**
      * One event with {@code categories} categories of 10 seats each, in three
      * sections created in NON-alphabetical order (STAND 5, BOX 3, LAWN 2), the
-     * BOX section carrying an image.
+     * BOX section carrying an image: as V15 left the ones that existed, with
+     * section rows and the seat rows they already had.
      */
     private UUID seedEvent(int categories) {
         UUID eventId = UUID.randomUUID();
@@ -291,9 +346,19 @@ class LazyAssociationsPostgresIT extends PostgresIntegrationTestBase {
                 addSection(seats, category, "BOX", 3, "https://cdn.example.com/box.png");
                 addSection(seats, category, "LAWN", 2, null);
                 seatRepository.saveAll(seats);
+                categorySections.save(category.getId(), List.of(section("STAND", 5, null),
+                        section("BOX", 3, "https://cdn.example.com/box.png"), section("LAWN", 2, null)));
             }
         });
         return eventId;
+    }
+
+    private static SectionSeatConfigDTO section(String label, int seatCount, String imageUrl) {
+        SectionSeatConfigDTO section = new SectionSeatConfigDTO();
+        section.setSection(label);
+        section.setSeatCount(seatCount);
+        section.setImageUrl(imageUrl);
+        return section;
     }
 
     private static void addSection(List<Seat> seats, SeatCategory category, String label, int count, String image) {

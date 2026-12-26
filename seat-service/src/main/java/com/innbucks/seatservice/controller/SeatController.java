@@ -38,9 +38,9 @@ import java.util.UUID;
 @Tag(name = "Seats", description = "Seat discovery, locking, confirmation, and release operations.")
 public class SeatController {
 
-    // Hard cap on the GET /seats/available `limit` sample size. Booking-service
-    // only needs a handful of candidate seats; this keeps the response small and
-    // stops a hostile limit=999999 from forcing a large random sort server-side.
+    // Hard cap on the GET /seats/available `limit` sample size: it keeps the
+    // response small and stops a hostile limit=999999 from forcing a large
+    // random sort server-side.
     private static final int MAX_AVAILABLE_LIMIT = 1000;
 
     // TIC-183: both lists are public and used to return EVERY seat of a
@@ -56,7 +56,10 @@ public class SeatController {
     @GetMapping
     @Operation(summary = "List seats by category", description = "Returns one page of the seats of a seat category, "
             + "in section, then seat number order. `size` is at most 1000 (default 1000) and `page` at most 499. "
-            + "A page shorter than `size` is the last one.")
+            + "A page shorter than `size` is the last one. Tickets are sold by count or from the event's seating "
+            + "plan, never from this list, so it does not show what has been sold. A newer category keeps no record "
+            + "per seat: its seats are numbered from its sections, with ids that stay the same but can't be looked "
+            + "up or held.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -104,7 +107,8 @@ public class SeatController {
     }
 
     @GetMapping("/available")
-    @Operation(summary = "List available seats", description = "Returns only seats that are currently AVAILABLE for a category.")
+    @Operation(summary = "List available seats", description = "Returns only the seats of a category whose own record "
+            + "is AVAILABLE. Like `GET /seats`, it does not show what has been sold.")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
@@ -141,9 +145,8 @@ public class SeatController {
     })
     public ResponseEntity<ApiResult<List<SeatResponseDTO>>> getAvailableSeats(
             @Parameter(description = "Seat category UUID") @RequestParam UUID categoryId,
-            @Parameter(description = "Optional cap: return at most this many AVAILABLE seats, chosen at random "
-                    + "(1.." + "1000). Booking-service uses it to sample a few candidates instead of pulling the "
-                    + "entire pool of a large category. Omit to return every available seat, e.g. for a seat map.")
+            @Parameter(description = "Optional cap: return at most this many AVAILABLE seats (1.." + "1000), chosen "
+                    + "at random where seats have records of their own. Omit to page through every available seat.")
             @RequestParam(required = false) @Min(1) @Max(MAX_AVAILABLE_LIMIT) Integer limit,
             @Parameter(description = "Without `limit`: zero-based page (0.." + MAX_PAGE + "). Optional, default 0.")
             @RequestParam(defaultValue = "0") @Min(0) @Max(MAX_PAGE) int page,

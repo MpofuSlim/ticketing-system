@@ -14,6 +14,7 @@ import org.mockito.InOrder;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -48,7 +49,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         SeatCategory cat = category(10);
@@ -78,7 +79,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         SeatCategory cat = category(9); // previous owner already cost us 1
@@ -104,7 +105,7 @@ class SeatServiceTest {
     void lockSeat_rejectsWhenLockedAndNotYetExpired() {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), store);
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(9));
@@ -123,7 +124,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         SeatCategory cat = category(10);
@@ -146,7 +147,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         SeatCategory cat = category(0);
@@ -165,7 +166,7 @@ class SeatServiceTest {
     void lockSeat_rejectsWhenSeatAlreadyLocked() {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), store);
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(10));
@@ -184,7 +185,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         when(seatRepo.findByIdForUpdate(any())).thenReturn(Optional.empty());
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), store);
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(CategorySections.class), store);
 
         RuntimeException ex = assertThrows(RuntimeException.class,
                 () -> service.lockSeat(UUID.randomUUID(), "u@example.com"));
@@ -196,7 +197,7 @@ class SeatServiceTest {
     void confirmSeat_transitionsLockedToBooked_andClearsLock_whenOwnerMatches() {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), store);
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(9));
@@ -219,7 +220,7 @@ class SeatServiceTest {
         // a BOOKED seat, which nothing locks again, and expires with its TTL.
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), store);
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(9));
@@ -241,7 +242,7 @@ class SeatServiceTest {
     void confirmSeat_rejectsWhenLockBelongsToOtherUser() {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), store);
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(9));
@@ -259,7 +260,7 @@ class SeatServiceTest {
     void confirmSeat_rejectsWhenLockExpired() {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), store);
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(9));
@@ -275,7 +276,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         SeatCategory cat = category(9);
@@ -300,7 +301,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         SeatCategory cat = category(9);
@@ -324,7 +325,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(9));
@@ -345,7 +346,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(9));
@@ -367,7 +368,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         when(seatRepo.findByIdForUpdate(any())).thenReturn(Optional.empty());
 
@@ -378,7 +379,7 @@ class SeatServiceTest {
     void releaseSeat_rejectsWhenLockBelongsToOtherUser() {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), store);
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         Seat seat = availableSeat(seatId, category(9));
@@ -400,7 +401,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         SeatCategory cat = category(9);
@@ -426,7 +427,7 @@ class SeatServiceTest {
         SeatRepository seatRepo = mock(SeatRepository.class);
         SeatCategoryRepository catRepo = mock(SeatCategoryRepository.class);
         SeatLockStore store = mock(SeatLockStore.class);
-        SeatService service = new SeatService(seatRepo, catRepo, store);
+        SeatService service = new SeatService(seatRepo, catRepo, mock(CategorySections.class), store);
 
         UUID seatId = UUID.randomUUID();
         SeatCategory cat = category(8);
@@ -447,7 +448,8 @@ class SeatServiceTest {
         // The forward window (id >= random pivot) already yields the full `limit`,
         // so the wrap-around query must not run.
         SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(SeatLockStore.class));
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class),
+                mock(CategorySections.class), mock(SeatLockStore.class));
         UUID categoryId = UUID.randomUUID();
         SeatCategory cat = category(100);
         when(seatRepo.findAvailableFromPivot(eq(categoryId), any(UUID.class), any()))
@@ -467,7 +469,8 @@ class SeatServiceTest {
         // fewer than `limit`, so the service tops up by wrapping to the smallest
         // ids — callers must still get a full sample.
         SeatRepository seatRepo = mock(SeatRepository.class);
-        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class), mock(SeatLockStore.class));
+        SeatService service = new SeatService(seatRepo, mock(SeatCategoryRepository.class),
+                mock(CategorySections.class), mock(SeatLockStore.class));
         UUID categoryId = UUID.randomUUID();
         SeatCategory cat = category(100);
         when(seatRepo.findAvailableFromPivot(eq(categoryId), any(UUID.class), any()))
@@ -482,5 +485,86 @@ class SeatServiceTest {
 
         assertEquals(5, result.size());
         verify(seatRepo).findAvailableBeforePivot(eq(categoryId), any(UUID.class), any());
+    }
+
+    // ---- a category with no seat rows (made since V15): seats numbered from its sections ----
+
+    private final SeatRepository noRows = mock(SeatRepository.class);
+    private final SeatCategoryRepository categories = mock(SeatCategoryRepository.class);
+    private final CategorySections sections = mock(CategorySections.class);
+    private final SeatService numbering = new SeatService(noRows, categories, sections, mock(SeatLockStore.class));
+
+    /** STAND 5, BOX 3, LAWN 2, in the order the organizer listed them. */
+    private SeatCategory numbered() {
+        SeatCategory cat = category(10);
+        when(categories.findById(cat.getId())).thenReturn(Optional.of(cat));
+        when(sections.of(List.of(cat.getId()))).thenReturn(Map.of(cat.getId(), List.of(
+                CategorySections.section("STAND", 5, null), CategorySections.section("BOX", 3, null),
+                CategorySections.section("LAWN", 2, null))));
+        return cat;
+    }
+
+    private static List<String> names(List<SeatResponseDTO> seats) {
+        return seats.stream().map(s -> s.getSectionLabel() + s.getSeatNumber()).toList();
+    }
+
+    @Test
+    void numberedSeats_pageInSectionThenNumberOrder_withoutSkippingOrRepeatingOne() {
+        UUID id = numbered().getId();
+        List<String> all = List.of("BOX1", "BOX2", "BOX3", "LAWN1", "LAWN2",
+                "STAND1", "STAND2", "STAND3", "STAND4", "STAND5");
+
+        assertEquals(all, names(numbering.getSeatsByCategory(id, 0, 1000)));
+        for (int size = 1; size <= 11; size++) {
+            List<String> paged = new java.util.ArrayList<>();
+            for (int page = 0; page <= 10; page++) {
+                List<SeatResponseDTO> seats = numbering.getSeatsByCategory(id, page, size);
+                assertTrue(seats.size() <= size);
+                paged.addAll(names(seats));
+            }
+            assertEquals(all, paged, "pages of " + size);
+        }
+        assertEquals(all, names(numbering.getAvailableSeatsPage(id, 0, 1000)));
+    }
+
+    @Test
+    void numberedSeats_areAvailable_nameTheirCategory_andKeepTheirIds() {
+        SeatCategory cat = numbered();
+
+        List<SeatResponseDTO> first = numbering.getSeatsByCategory(cat.getId(), 0, 1000);
+        List<SeatResponseDTO> again = numbering.getSeatsByCategory(cat.getId(), 0, 1000);
+
+        assertTrue(first.stream().allMatch(s -> s.getStatus() == Seat.SeatStatus.AVAILABLE
+                && "VIP".equals(s.getCategoryName()) && cat.getId().equals(s.getCategoryId())));
+        assertEquals(first.stream().map(SeatResponseDTO::getId).toList(),
+                again.stream().map(SeatResponseDTO::getId).toList());
+        assertEquals(10, first.stream().map(SeatResponseDTO::getId).distinct().count());
+    }
+
+    @Test
+    void aSampleOfNumberedSeats_isAsManyAsAsked() {
+        UUID id = numbered().getId();
+
+        assertEquals(3, numbering.getAvailableSeats(id, 3).size());
+        assertEquals(10, numbering.getAvailableSeats(id, 1000).size());
+    }
+
+    @Test
+    void aCategoryWithSeatRows_isNeverNumbered_evenPastItsLastPage() {
+        UUID id = numbered().getId();
+        when(noRows.existsByCategoryId(id)).thenReturn(true);
+
+        assertTrue(numbering.getSeatsByCategory(id, 7, 1000).isEmpty());
+        assertTrue(numbering.getAvailableSeats(id, 5).isEmpty());
+        verify(sections, never()).of(any());
+    }
+
+    @Test
+    void aDeletedOrUnknownCategory_hasNoSeats() {
+        SeatCategory cat = numbered();
+        cat.setDeleted(true);
+
+        assertTrue(numbering.getSeatsByCategory(cat.getId(), 0, 1000).isEmpty());
+        assertTrue(numbering.getSeatsByCategory(UUID.randomUUID(), 0, 1000).isEmpty());
     }
 }

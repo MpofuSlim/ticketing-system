@@ -3,6 +3,7 @@ package com.innbucks.seatservice.service;
 import com.innbucks.seatservice.dto.SeatLockResponseDTO;
 import com.innbucks.seatservice.dto.SeatLookupResponseDTO;
 import com.innbucks.seatservice.dto.SeatResponseDTO;
+import com.innbucks.seatservice.dto.SectionSeatConfigDTO;
 import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.exception.ConflictException;
@@ -21,9 +22,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -35,6 +38,7 @@ public class SeatService {
 
     private final SeatRepository seatRepository;
     private final SeatCategoryRepository categoryRepository;
+    private final CategorySections categorySections;
     private final SeatLockStore seatLockStore;
 
     static final long LOCK_TTL_SECONDS = 300; // 5 minutes
@@ -62,20 +66,51 @@ public class SeatService {
      */
     public List<SeatResponseDTO> getSeatsByCategory(UUID categoryId, int page, int size) {
         log.debug("Fetching seats categoryId={} page={} size={}", categoryId, page, size);
-        return seatRepository.findByCategoryId(categoryId, PageRequest.of(page, size, LIST_ORDER))
-                .stream()
-                .map(this::toDTO)
-                .collect(Collectors.toList());
+        return listed(categoryId, seatRepository.findByCategoryId(categoryId, PageRequest.of(page, size, LIST_ORDER)),
+                (long) page * size, size);
     }
 
     /** One page of a category's AVAILABLE seats, in list order (TIC-183). */
     public List<SeatResponseDTO> getAvailableSeatsPage(UUID categoryId, int page, int size) {
         log.debug("Fetching available seats categoryId={} page={} size={}", categoryId, page, size);
-        return seatRepository
-                .findByCategoryIdAndStatus(categoryId, Seat.SeatStatus.AVAILABLE, PageRequest.of(page, size, LIST_ORDER))
-                .stream()
-                .map(this::toDTO)
-                .collect(Collectors.toList());
+        return listed(categoryId, seatRepository.findByCategoryIdAndStatus(categoryId, Seat.SeatStatus.AVAILABLE,
+                PageRequest.of(page, size, LIST_ORDER)), (long) page * size, size);
+    }
+
+    /**
+     * The seat rows found, or, for a category that has none (one made since
+     * V15), the same page numbered from its sections: 1 to the section's
+     * count, every one AVAILABLE, as the rows always read, because no sale
+     * ever touched them. Such a seat has a stable id and no record, so it
+     * can't be looked up or held.
+     */
+    private List<SeatResponseDTO> listed(UUID categoryId, List<Seat> rows, long skip, int size) {
+        if (!rows.isEmpty() || seatRepository.existsByCategoryId(categoryId)) {
+            return rows.stream().map(this::toDTO).collect(Collectors.toList());
+        }
+        SeatCategory category = categoryRepository.findById(categoryId).filter(c -> !c.isDeleted()).orElse(null);
+        List<SeatResponseDTO> seats = new ArrayList<>();
+        if (category == null) {
+            return seats;
+        }
+        List<SectionSeatConfigDTO> sections = new ArrayList<>(
+                categorySections.of(List.of(categoryId)).getOrDefault(categoryId, List.of()));
+        sections.sort(Comparator.comparing(SectionSeatConfigDTO::getSection));
+        for (SectionSeatConfigDTO section : sections) {
+            for (long number = skip + 1; number <= section.getSeatCount() && seats.size() < size; number++) {
+                seats.add(SeatResponseDTO.builder()
+                        .id(UUID.nameUUIDFromBytes((categoryId + ":" + section.getSection() + ":" + number)
+                                .getBytes(StandardCharsets.UTF_8)))
+                        .categoryId(categoryId)
+                        .categoryName(category.getName())
+                        .sectionLabel(section.getSection())
+                        .seatNumber((int) number)
+                        .status(Seat.SeatStatus.AVAILABLE)
+                        .build());
+            }
+            skip = Math.max(0, skip - section.getSeatCount());
+        }
+        return seats;
     }
 
     // Bounded, randomised variant. Returns at most `limit` AVAILABLE seats
@@ -102,9 +137,8 @@ public class SeatService {
             picked = new ArrayList<>(picked);
             picked.addAll(wrapped);
         }
-        return picked.stream()
-                .map(this::toDTO)
-                .collect(Collectors.toList());
+        // Numbered seats are alike, so any of them is as good a sample.
+        return listed(categoryId, picked, 0, limit);
     }
 
     // Authoritative lookup used by other services (e.g. booking-service) to

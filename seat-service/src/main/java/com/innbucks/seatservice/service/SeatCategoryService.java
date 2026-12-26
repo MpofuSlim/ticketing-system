@@ -50,14 +50,14 @@ public class SeatCategoryService {
 
     // Aggregate cap on top of the DTO's per-section @Max + sections @Size.
     // A request that passes bean validation can still ask for 100 sections ×
-    // 100,000 seats = 10 million. This cap rejects that before we materialise
-    // the seat rows. Half a million is more than any real venue's capacity.
+    // 100,000 seats = 10 million. Half a million is more than any real venue's
+    // capacity.
     public static final long MAX_TOTAL_SEATS_PER_CATEGORY = 500_000L;
 
     private final SeatCategoryRepository categoryRepository;
     /** Null only in the plain-{@code new} unit tests that predate price tiers: no tiers then. */
     private final SeatCategoryPriceTierRepository priceTierRepository;
-    private final SeatRepository seatRepository;
+    private final CategorySections categorySections;
     private final BookingServiceClient bookingServiceClient;
     private final ObjectProvider<EventServiceClient> eventClientProvider;
     /** Static category layout per event; see {@link #getCategoriesByEvent}. */
@@ -66,14 +66,14 @@ public class SeatCategoryService {
     @org.springframework.beans.factory.annotation.Autowired
     public SeatCategoryService(SeatCategoryRepository categoryRepository,
                                SeatCategoryPriceTierRepository priceTierRepository,
-                               SeatRepository seatRepository,
+                               CategorySections categorySections,
                                BookingServiceClient bookingServiceClient,
                                ObjectProvider<EventServiceClient> eventClientProvider,
                                @org.springframework.beans.factory.annotation.Qualifier(ReadCacheConfig.READ_CACHE_MANAGER)
                                org.springframework.cache.CacheManager cacheManager) {
         this.categoryRepository = categoryRepository;
         this.priceTierRepository = priceTierRepository;
-        this.seatRepository = seatRepository;
+        this.categorySections = categorySections;
         this.bookingServiceClient = bookingServiceClient;
         this.eventClientProvider = eventClientProvider;
         this.layoutCache = ReadThroughCache.of(cacheManager, ReadCacheConfig.CATEGORY_LAYOUT);
@@ -81,11 +81,11 @@ public class SeatCategoryService {
 
     /** No price tiers. */
     public SeatCategoryService(SeatCategoryRepository categoryRepository,
-                               SeatRepository seatRepository,
+                               CategorySections categorySections,
                                BookingServiceClient bookingServiceClient,
                                ObjectProvider<EventServiceClient> eventClientProvider,
                                org.springframework.cache.CacheManager cacheManager) {
-        this(categoryRepository, null, seatRepository, bookingServiceClient, eventClientProvider, cacheManager);
+        this(categoryRepository, null, categorySections, bookingServiceClient, eventClientProvider, cacheManager);
     }
 
     /**
@@ -123,10 +123,10 @@ public class SeatCategoryService {
 
     /** No layout cache and no price tiers: every listing reads Postgres. */
     public SeatCategoryService(SeatCategoryRepository categoryRepository,
-                               SeatRepository seatRepository,
+                               CategorySections categorySections,
                                BookingServiceClient bookingServiceClient,
                                ObjectProvider<EventServiceClient> eventClientProvider) {
-        this(categoryRepository, null, seatRepository, bookingServiceClient, eventClientProvider, null);
+        this(categoryRepository, null, categorySections, bookingServiceClient, eventClientProvider, null);
     }
 
     /**
@@ -212,6 +212,7 @@ public class SeatCategoryService {
             throw new ConflictException("Category '" + request.getName()
                     + "' already exists for this event");
         }
+        categorySections.requireRoom(request.getEventId(), request.getSections().size());
 
         // Defence-in-depth on top of @DecimalMin(inclusive=false) at the DTO:
         // the bean-validation guard only fires on @Valid-bound controller calls,
@@ -242,13 +243,17 @@ public class SeatCategoryService {
 
         // Prevent duplicated sections in one request, e.g. "A" and "a"
         Set<String> seenSections = new HashSet<>();
+        List<SectionSeatConfigDTO> sections = new ArrayList<>(request.getSections().size());
         for (SectionSeatConfigDTO sectionConfig : request.getSections()) {
-            String normalized = sectionConfig.getSection().trim().toUpperCase(Locale.ROOT);
-            if (!seenSections.add(normalized)) {
+            String label = HtmlSanitizer.stripAll(sectionConfig.getSection().trim().toUpperCase(Locale.ROOT));
+            if (!seenSections.add(label)) {
                 log.warn("Category creation rejected, duplicate section eventId={} name={} section={}",
-                        request.getEventId(), request.getName(), normalized);
-                throw new BadRequestException("Duplicate section '" + normalized + "' — you've listed it more than once. Please combine the entries.");
+                        request.getEventId(), request.getName(), label);
+                throw new BadRequestException("Duplicate section '" + label + "' — you've listed it more than once. Please combine the entries.");
             }
+            // Blank → null (no image); anything else must be an absolute http(s) URL.
+            sections.add(CategorySections.section(label, sectionConfig.getSeatCount(),
+                    validateAndNormalizeImageUrl(sectionConfig.getImageUrl())));
         }
 
         SeatCategory category = SeatCategory.builder()
@@ -271,25 +276,7 @@ public class SeatCategoryService {
                     null, null);
         }
 
-        // Auto-generate seats with per-section capacity, e.g. A1-A5, B1-B7, C1-C8
-        List<Seat> seats = new ArrayList<>();
-        for (SectionSeatConfigDTO sectionConfig : request.getSections()) {
-            String sectionLabel = HtmlSanitizer.stripAll(sectionConfig.getSection().trim().toUpperCase(Locale.ROOT));
-            // Optional per-section image, stamped on every seat in the section so
-            // the read paths can recover it by section. Blank → null (no image);
-            // non-blank is validated to an absolute http(s) URL at ingest.
-            String sectionImageUrl = validateAndNormalizeImageUrl(sectionConfig.getImageUrl());
-            for (int num = 1; num <= sectionConfig.getSeatCount(); num++) {
-                seats.add(Seat.builder()
-                        .category(category)
-                        .sectionLabel(sectionLabel)
-                        .sectionImageUrl(sectionImageUrl)
-                        .seatNumber(num)
-                        .status(Seat.SeatStatus.AVAILABLE)
-                        .build());
-            }
-        }
-        seatRepository.saveAll(seats);
+        categorySections.save(category.getId(), sections);
         layoutCache.evict(request.getEventId());
 
         log.info("Seat category created categoryId={} eventId={} name={} totalSeats={}",
@@ -374,8 +361,8 @@ public class SeatCategoryService {
      *       holds at the write; the guard stays fail-closed (403 when it cannot
      *       be verified) and keeps its place in the order of refusals;</li>
      *   <li>one write transaction re-reads the category (404 if it was deleted
-     *       meanwhile, as it would have been), validates, saves, and rebuilds the
-     *       sections from the seats table;</li>
+     *       meanwhile, as it would have been), validates, saves, and reads its
+     *       sections;</li>
      *   <li>the live count for the response is fetched after that commit. It
      *       decides nothing — it only renders {@code availableSeats}, and it
      *       already degraded to the stored mirror when booking-service was down.</li>
@@ -680,9 +667,10 @@ public class SeatCategoryService {
             categoryRepository.save(category);
             layoutCache.evict(category.getEventId());
 
-            // Return the same shape getCategoriesByEvent emits — sections rebuilt
-            // from the persisted seats (unchanged by this edit).
-            return new Edited(category, sectionsForCategory(categoryId), tiersOf(categoryId));
+            // Return the same shape getCategoriesByEvent emits (an edit never
+            // changes the sections).
+            return new Edited(category,
+                    categorySections.of(List.of(categoryId)).getOrDefault(categoryId, List.of()), tiersOf(categoryId));
         });
 
         // Live availability and tier counts for the response, after the commit
@@ -1060,32 +1048,6 @@ public class SeatCategoryService {
                 "Section image URL must be an absolute http(s) URL (e.g. https://cdn.example.com/section.png).");
     }
 
-    private List<SectionSeatConfigDTO> sectionsForCategory(UUID categoryId) {
-        return sectionsByCategory(List.of(categoryId)).getOrDefault(categoryId, List.of());
-    }
-
-    /**
-     * Per-category section layout (label, seat count, image), in creation
-     * order, from ONE grouped query — no seat row is loaded. A category with
-     * no seats is absent from the map. Counting here is what makes the public
-     * listing's cost independent of how many seats an event has; it used to
-     * load every one of them (up to 500,000 per category) to count them.
-     */
-    private Map<UUID, List<SectionSeatConfigDTO>> sectionsByCategory(List<UUID> categoryIds) {
-        Map<UUID, List<SectionSeatConfigDTO>> sections = new LinkedHashMap<>();
-        if (categoryIds.isEmpty()) {
-            return sections;
-        }
-        for (SeatRepository.SectionCount row : seatRepository.countSections(categoryIds)) {
-            SectionSeatConfigDTO dto = new SectionSeatConfigDTO();
-            dto.setSection(row.getSectionLabel());
-            dto.setSeatCount(row.getSeatCount() == null ? 0 : row.getSeatCount().intValue());
-            dto.setImageUrl(row.getImageUrl());
-            sections.computeIfAbsent(row.getCategoryId(), ignored -> new ArrayList<>()).add(dto);
-        }
-        return sections;
-    }
-
     /**
      * The event's live categories for the public listing.
      *
@@ -1094,8 +1056,8 @@ public class SeatCategoryService {
      * section breakdown — is
      * cached per event ({@code seats.cache.category-layout.ttl}, 60s) and
      * evicted by this pod's create / update / delete of a category in that
-     * event. Seats are generated once, at category creation, so section counts
-     * only move with those writes. AVAILABILITY is never cached: the
+     * event. Sections are written once, at category creation, so they only
+     * move with those writes. AVAILABILITY is never cached: the
      * booking-service active counts are asked on every call, and when
      * booking-service cannot answer, the stored mirror is read from Postgres
      * now (or taken from the rows this very call loaded) rather than from the
@@ -1126,7 +1088,7 @@ public class SeatCategoryService {
             List<SeatCategory> categories = categoryRepository.findByEventIdAndDeletedFalse(eventId);
             categories.forEach(c -> mirrorLoadedNow.put(c.getId(), c.getAvailableSeats()));
             List<UUID> ids = categories.stream().map(SeatCategory::getId).collect(Collectors.toList());
-            return EventLayout.of(categories, sectionsByCategory(ids), tiersByCategory(ids));
+            return EventLayout.of(categories, categorySections.of(ids), tiersByCategory(ids));
         });
         List<CreateCategoryResponseDTO> listing = liveListing(layout.categories(), mirrorLoadedNow,
                 anonymous ? eventId : null);
@@ -1182,7 +1144,7 @@ public class SeatCategoryService {
                 mirrorLoadedNow.put(category.getId(), category.getAvailableSeats());
                 ids.add(category.getId());
             }
-            Map<UUID, List<SectionSeatConfigDTO>> sections = sectionsByCategory(ids);
+            Map<UUID, List<SectionSeatConfigDTO>> sections = categorySections.of(ids);
             Map<UUID, List<SeatCategoryPriceTier>> tiers = tiersByCategory(ids);
             for (UUID eventId : missing) {
                 EventLayout layout = EventLayout.of(byEvent.getOrDefault(eventId, List.of()), sections, tiers);
@@ -1415,6 +1377,7 @@ public class SeatCategoryService {
         requireNotOnSeatingPlan(category);
         category.setDeleted(true);
         categoryRepository.save(category);
+        categorySections.dropSeatRows(categoryId);
         layoutCache.evict(category.getEventId());
         log.info("Seat category soft-deleted categoryId={} eventId={}", categoryId, category.getEventId());
     }

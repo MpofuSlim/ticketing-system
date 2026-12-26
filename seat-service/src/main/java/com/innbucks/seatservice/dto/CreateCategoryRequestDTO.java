@@ -48,7 +48,8 @@ public class CreateCategoryRequestDTO {
     private List<@Valid PriceTierRequestDTO> priceTiers;
 
     @Schema(description = "One entry per physical section. Total seats = sum of all seatCount values. "
-            + "At most 100 sections per request; sum of seatCount is further capped at 500,000 server-side.")
+            + "At most 100 sections per request, and 500,000 seats in all. An event can have at most 100 "
+            + "ticket types and 500 sections across them.")
     @NotEmpty(message = "At least one section is required")
     @Size(max = MAX_SECTIONS_PER_CATEGORY, message = "At most 100 sections per category")
     private List<@Valid SectionSeatConfigDTO> sections;

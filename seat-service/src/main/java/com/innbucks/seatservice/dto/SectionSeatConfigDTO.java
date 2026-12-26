@@ -20,7 +20,7 @@ public class SectionSeatConfigDTO {
     private String section;
 
     @Schema(example = "25",
-            description = "Number of seats to generate in this section. Must be between 1 and 100,000.")
+            description = "Number of seats in this section. Must be between 1 and 100,000.")
     @Min(value = 1, message = "Seat count must be at least 1")
     @Max(value = MAX_SEATS_PER_SECTION, message = "Seat count must be at most 100,000 per section")
     private int seatCount;

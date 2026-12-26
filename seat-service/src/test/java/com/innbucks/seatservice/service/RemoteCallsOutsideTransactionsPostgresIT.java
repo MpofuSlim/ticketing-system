@@ -6,10 +6,8 @@ import com.innbucks.seatservice.dto.CreateCategoryResponseDTO;
 import com.innbucks.seatservice.dto.EventAnalyticsDTO;
 import com.innbucks.seatservice.dto.EventLookupDTO;
 import com.innbucks.seatservice.dto.UpdateCategoryRequestDTO;
-import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import com.innbucks.seatservice.testsupport.PostgresIntegrationTestBase;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,7 +22,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -58,7 +55,7 @@ class RemoteCallsOutsideTransactionsPostgresIT extends PostgresIntegrationTestBa
     @Autowired private SeatCategoryAnalyticsService analyticsService;
     @Autowired private SeatCategoryService categoryService;
     @Autowired private SeatCategoryRepository categoryRepository;
-    @Autowired private SeatRepository seatRepository;
+    @Autowired private CategorySections sections;
     @Autowired private PlatformTransactionManager txManager;
     @Autowired private JdbcTemplate jdbc;
 
@@ -104,12 +101,11 @@ class RemoteCallsOutsideTransactionsPostgresIT extends PostgresIntegrationTestBa
     }
 
     @Test
-    void analyticsFallback_readsTheSeatsTable_afterBookingServiceFailedWithNoConnectionHeld() {
+    void analyticsFallback_readsTheCategorysOwnNumbers_afterBookingServiceFailedWithNoConnectionHeld() {
         UUID eventId = UUID.randomUUID();
         UUID half = seedCategory(eventId);
         seedCategory(eventId);
-        jdbc.update("UPDATE seats SET status = 'BOOKED' WHERE category_id = ? AND seat_number <= 2", half);
-        jdbc.update("UPDATE seats SET status = 'LOCKED' WHERE category_id = ? AND seat_number = 3", half);
+        jdbc.update("UPDATE seat_categories SET available_seats = 1 WHERE id = ?", half);
         when(bookingServiceClient.fetchTicketTypes(eq(eventId), anyInt(), anyInt(), any())).thenAnswer(inv -> {
             record("booking-service");
             return Optional.empty();
@@ -121,7 +117,7 @@ class RemoteCallsOutsideTransactionsPostgresIT extends PostgresIntegrationTestBa
         assertThat(result.isBookingServiceReachable()).isFalse();
         EventAnalyticsDTO.SeatStatusCounts seats = result.getCategories().stream()
                 .filter(c -> c.getCategory().getId().equals(half)).findFirst().orElseThrow().getSeatStatusCounts();
-        assertThat(seats).isEqualTo(new EventAnalyticsDTO.SeatStatusCounts(4, 1, 1, 2));
+        assertThat(seats).isEqualTo(new EventAnalyticsDTO.SeatStatusCounts(4, 1, 0, 3));
         assertThat(result.getTotals().getAvailableSeats()).isEqualTo(5);
         assertAllCallsOffTransaction(1);
     }
@@ -205,16 +201,7 @@ class RemoteCallsOutsideTransactionsPostgresIT extends PostgresIntegrationTestBa
                     .availableSeats(4)
                     .deleted(false)
                     .build());
-            List<Seat> seats = new ArrayList<>();
-            for (int n = 1; n <= 4; n++) {
-                seats.add(Seat.builder()
-                        .category(category)
-                        .sectionLabel("A")
-                        .seatNumber(n)
-                        .status(Seat.SeatStatus.AVAILABLE)
-                        .build());
-            }
-            seatRepository.saveAll(seats);
+            sections.save(category.getId(), List.of(CategorySections.section("A", 4, null)));
             return category.getId();
         });
     }

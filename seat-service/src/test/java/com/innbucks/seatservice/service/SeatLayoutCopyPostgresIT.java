@@ -3,6 +3,7 @@ package com.innbucks.seatservice.service;
 import com.innbucks.seatservice.client.BookingServiceClient;
 import com.innbucks.seatservice.client.EventServiceClient;
 import com.innbucks.seatservice.dto.CopiedLayoutDTO;
+import com.innbucks.seatservice.dto.SectionSeatConfigDTO;
 import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.entity.SeatCategoryAddOn;
@@ -27,6 +28,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -53,8 +55,15 @@ class SeatLayoutCopyPostgresIT extends PostgresIntegrationTestBase {
     @Autowired private SeatCategoryPriceTierRepository tierRepository;
     @Autowired private SeatCategoryAddOnRepository addOnRepository;
     @Autowired private SeatRepository seatRepository;
+    @Autowired private CategorySections sections;
     @Autowired private PlatformTransactionManager txManager;
     @Autowired private JdbcTemplate jdbc;
+
+    private static final String IMAGE_A = "https://cdn.example.com/a.png";
+    private static final List<SectionSeatConfigDTO> VIP_SECTIONS =
+            List.of(CategorySections.section("A", 3, IMAGE_A), CategorySections.section("B", 2, null));
+    private static final List<SectionSeatConfigDTO> GENERAL_SECTIONS =
+            List.of(CategorySections.section("FLOOR", 3, null));
 
     private TransactionTemplate tx;
     private final UUID template = UUID.randomUUID();
@@ -78,7 +87,12 @@ class SeatLayoutCopyPostgresIT extends PostgresIntegrationTestBase {
         jdbc.update("DELETE FROM seat_categories");
     }
 
+    /** A template made since V15: its sections, and no seat rows. */
     private void seedTemplate() {
+        seedTemplate(false);
+    }
+
+    private void seedTemplate(boolean madeByTheImageBefore) {
         tx.executeWithoutResult(s -> {
             SeatCategory vip = categoryRepository.save(SeatCategory.builder().eventId(template).name("VIP")
                     .description("Front rows").price(new BigDecimal("150.00")).totalSeats(5).availableSeats(5)
@@ -87,20 +101,25 @@ class SeatLayoutCopyPostgresIT extends PostgresIntegrationTestBase {
                     .price(new BigDecimal("50.00")).totalSeats(3).availableSeats(3).deleted(false).build());
             categoryRepository.save(SeatCategory.builder().eventId(template).name("Old")
                     .price(new BigDecimal("10.00")).totalSeats(2).availableSeats(2).deleted(true).build());
-            List<Seat> seats = new ArrayList<>();
-            for (int n = 1; n <= 3; n++) {
-                seats.add(Seat.builder().category(vip).sectionLabel("A").sectionImageUrl("https://cdn.example.com/a.png")
-                        .seatNumber(n).status(Seat.SeatStatus.AVAILABLE).build());
+            if (madeByTheImageBefore) {
+                List<Seat> seats = new ArrayList<>();
+                for (int n = 1; n <= 3; n++) {
+                    seats.add(Seat.builder().category(vip).sectionLabel("A").sectionImageUrl(IMAGE_A)
+                            .seatNumber(n).status(Seat.SeatStatus.AVAILABLE).build());
+                }
+                for (int n = 1; n <= 2; n++) {
+                    seats.add(Seat.builder().category(vip).sectionLabel("B").seatNumber(n)
+                            .status(Seat.SeatStatus.AVAILABLE).build());
+                }
+                for (int n = 1; n <= 3; n++) {
+                    seats.add(Seat.builder().category(general).sectionLabel("FLOOR").seatNumber(n)
+                            .status(Seat.SeatStatus.AVAILABLE).build());
+                }
+                seatRepository.saveAll(seats);
+            } else {
+                sections.save(vip.getId(), VIP_SECTIONS);
+                sections.save(general.getId(), GENERAL_SECTIONS);
             }
-            for (int n = 1; n <= 2; n++) {
-                seats.add(Seat.builder().category(vip).sectionLabel("B").seatNumber(n)
-                        .status(Seat.SeatStatus.AVAILABLE).build());
-            }
-            for (int n = 1; n <= 3; n++) {
-                seats.add(Seat.builder().category(general).sectionLabel("FLOOR").seatNumber(n)
-                        .status(Seat.SeatStatus.AVAILABLE).build());
-            }
-            seatRepository.saveAll(seats);
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
             tierRepository.save(SeatCategoryPriceTier.builder().categoryId(vip.getId()).position(0).name("Launch")
                     .price(new BigDecimal("90.00")).endsAt(now.minusDays(1)).build());
@@ -109,6 +128,12 @@ class SeatLayoutCopyPostgresIT extends PostgresIntegrationTestBase {
             addOnRepository.save(SeatCategoryAddOn.builder().categoryId(general.getId()).position(0)
                     .name("Parking pass").price(new BigDecimal("5.00")).maxQuantity(2).build());
         });
+    }
+
+    private int seatRowsOn(UUID eventId) {
+        return jdbc.queryForObject(
+                "SELECT COUNT(*) FROM seats s JOIN seat_categories c ON c.id = s.category_id WHERE c.event_id = ?",
+                Integer.class, eventId);
     }
 
     @Test
@@ -125,12 +150,9 @@ class SeatLayoutCopyPostgresIT extends PostgresIntegrationTestBase {
         SeatCategory vip = copies.stream().filter(c -> c.getName().equals("VIP")).findFirst().orElseThrow();
         SeatCategory general = copies.stream().filter(c -> c.getName().equals("General")).findFirst().orElseThrow();
         assertThat(vip.getAvailableSeats()).isEqualTo(5);
-        assertThat(seatRepository.countSections(List.of(vip.getId(), general.getId())))
-                .extracting(SeatRepository.SectionCount::getSectionLabel, SeatRepository.SectionCount::getSeatCount)
-                .containsExactlyInAnyOrder(
-                        org.assertj.core.groups.Tuple.tuple("A", 3L),
-                        org.assertj.core.groups.Tuple.tuple("B", 2L),
-                        org.assertj.core.groups.Tuple.tuple("FLOOR", 3L));
+        assertThat(sections.of(List.of(vip.getId(), general.getId())))
+                .containsOnly(Map.entry(vip.getId(), VIP_SECTIONS), Map.entry(general.getId(), GENERAL_SECTIONS));
+        assertThat(seatRowsOn(date)).as("no row per seat").isZero();
         assertThat(tierRepository.findByCategoryIdOrderByPositionAsc(vip.getId()))
                 .extracting(SeatCategoryPriceTier::getName).containsExactly("Early bird");
         assertThat(addOnRepository.findByCategoryIdOrderByPositionAsc(general.getId()))
@@ -175,10 +197,23 @@ class SeatLayoutCopyPostgresIT extends PostgresIntegrationTestBase {
             pool.shutdownNow();
         }
         assertThat(categoryRepository.findByEventIdAndDeletedFalse(date)).hasSize(2);
-        Integer seats = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM seats s JOIN seat_categories c ON c.id = s.category_id WHERE c.event_id = ?",
-                Integer.class, date);
+        Integer seats = jdbc.queryForObject("SELECT SUM(s.seat_count) FROM seat_category_sections s "
+                + "JOIN seat_categories c ON c.id = s.category_id WHERE c.event_id = ?", Integer.class, date);
         assertThat(seats).isEqualTo(8);
+    }
+
+    @Test
+    void aTemplateMadeByTheImageBefore_isCopiedFromItsSeatRows_withoutCopyingThem() {
+        seedTemplate(true);
+        UUID date = UUID.randomUUID();
+
+        assertThat(copyService.copy(template, date, 8).isCopied()).isTrue();
+
+        Map<UUID, List<SectionSeatConfigDTO>> copied = sections.of(categoryRepository
+                .findByEventIdAndDeletedFalse(date).stream().map(SeatCategory::getId).toList());
+        assertThat(copied.values()).containsExactlyInAnyOrder(VIP_SECTIONS, GENERAL_SECTIONS);
+        assertThat(seatRowsOn(date)).isZero();
+        assertThat(seatRowsOn(template)).isEqualTo(8);
     }
 
     @Test

@@ -4,7 +4,7 @@ import com.innbucks.seatservice.cache.ReadCacheConfig;
 import com.innbucks.seatservice.cache.ReadThroughCache;
 import com.innbucks.seatservice.dto.CopiedCategoryDTO;
 import com.innbucks.seatservice.dto.CopiedLayoutDTO;
-import com.innbucks.seatservice.entity.Seat;
+import com.innbucks.seatservice.dto.SectionSeatConfigDTO;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.entity.SeatCategoryAddOn;
 import com.innbucks.seatservice.entity.SeatCategoryPriceChange;
@@ -15,7 +15,6 @@ import com.innbucks.seatservice.repository.SeatCategoryAddOnRepository;
 import com.innbucks.seatservice.repository.SeatCategoryPriceChangeRepository;
 import com.innbucks.seatservice.repository.SeatCategoryPriceTierRepository;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.cache.CacheManager;
@@ -38,8 +37,8 @@ import java.util.UUID;
  * onto each new date (TIC-70).
  *
  * <p>What is copied, per live category of the source: its name, description,
- * full price and ticket count; its sections (label, image, seat count), as
- * fresh seats numbered from 1; its price tiers that have not ended, in order
+ * full price and ticket count; its sections (label, image, seat count);
+ * its price tiers that have not ended, in order
  * and with their times unchanged (tier times are instants, so a tier ending on
  * 8 September ends then on every date); its add-ons; and its fares (TIC-75). Each new category gets
  * a CREATED price-change row, as an organizer-made one does. Not copied: number
@@ -62,7 +61,7 @@ public class SeatLayoutCopyService {
     private final SeatCategoryRepository categoryRepository;
     private final SeatCategoryPriceTierRepository tierRepository;
     private final SeatCategoryAddOnRepository addOnRepository;
-    private final SeatRepository seatRepository;
+    private final CategorySections categorySections;
     private final SeatCategoryPriceChangeRepository priceChangeRepository;
     private final ReadThroughCache layoutCache;
     /** Decides which tiers have ended. Tests move it. */
@@ -71,13 +70,13 @@ public class SeatLayoutCopyService {
     public SeatLayoutCopyService(SeatCategoryRepository categoryRepository,
                                  SeatCategoryPriceTierRepository tierRepository,
                                  SeatCategoryAddOnRepository addOnRepository,
-                                 SeatRepository seatRepository,
+                                 CategorySections categorySections,
                                  SeatCategoryPriceChangeRepository priceChangeRepository,
                                  @Qualifier(ReadCacheConfig.READ_CACHE_MANAGER) CacheManager cacheManager) {
         this.categoryRepository = categoryRepository;
         this.tierRepository = tierRepository;
         this.addOnRepository = addOnRepository;
-        this.seatRepository = seatRepository;
+        this.categorySections = categorySections;
         this.priceChangeRepository = priceChangeRepository;
         this.layoutCache = ReadThroughCache.of(cacheManager, ReadCacheConfig.CATEGORY_LAYOUT);
     }
@@ -145,9 +144,7 @@ public class SeatLayoutCopyService {
             fareRepository.findByCategoryIdInOrderByCategoryIdAscPositionAsc(sourceIds)
                     .forEach(f -> fares.computeIfAbsent(f.getCategoryId(), k -> new ArrayList<>()).add(f));
         }
-        Map<UUID, List<SeatRepository.SectionCount>> sections = new LinkedHashMap<>();
-        seatRepository.countSections(sourceIds)
-                .forEach(s -> sections.computeIfAbsent(s.getCategoryId(), k -> new ArrayList<>()).add(s));
+        Map<UUID, List<SectionSeatConfigDTO>> sections = categorySections.of(sourceIds);
 
         List<SeatCategory> copies = new ArrayList<>(source.size());
         for (SeatCategory from : source) {
@@ -168,7 +165,6 @@ public class SeatLayoutCopyService {
 
         LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
         List<CopiedCategoryDTO> mapping = new ArrayList<>(source.size());
-        List<Seat> newSeats = new ArrayList<>();
         int tiersCopied = 0;
         int tiersSkipped = 0;
         for (int i = 0; i < source.size(); i++) {
@@ -227,18 +223,7 @@ public class SeatLayoutCopyService {
                 fareRepository.saveAll(newFares);
             }
 
-            for (SeatRepository.SectionCount section : sections.getOrDefault(from.getId(), List.of())) {
-                long count = section.getSeatCount() == null ? 0 : section.getSeatCount();
-                for (int number = 1; number <= count; number++) {
-                    newSeats.add(Seat.builder()
-                            .category(to)
-                            .sectionLabel(section.getSectionLabel())
-                            .sectionImageUrl(section.getImageUrl())
-                            .seatNumber(number)
-                            .status(Seat.SeatStatus.AVAILABLE)
-                            .build());
-                }
-            }
+            categorySections.save(to.getId(), sections.getOrDefault(from.getId(), List.of()));
 
             priceChangeRepository.save(SeatCategoryPriceChange.builder()
                     .categoryId(to.getId())
@@ -264,12 +249,9 @@ public class SeatLayoutCopyService {
                     .name(to.getName())
                     .build());
         }
-        if (!newSeats.isEmpty()) {
-            seatRepository.saveAll(newSeats);
-        }
         layoutCache.evict(targetEventId);
         log.info("Layout copied sourceEventId={} targetEventId={} categories={} seats={} tiers={} tiersEndedSkipped={}",
-                sourceEventId, targetEventId, copies.size(), newSeats.size(), tiersCopied, tiersSkipped);
+                sourceEventId, targetEventId, copies.size(), seats, tiersCopied, tiersSkipped);
         return CopiedLayoutDTO.builder().copied(true).categories(mapping).build();
     }
 

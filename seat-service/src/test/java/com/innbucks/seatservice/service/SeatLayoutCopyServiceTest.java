@@ -2,7 +2,7 @@ package com.innbucks.seatservice.service;
 
 import com.innbucks.seatservice.dto.CopiedCategoryDTO;
 import com.innbucks.seatservice.dto.CopiedLayoutDTO;
-import com.innbucks.seatservice.entity.Seat;
+import com.innbucks.seatservice.dto.SectionSeatConfigDTO;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.entity.SeatCategoryAddOn;
 import com.innbucks.seatservice.entity.SeatCategoryPriceChange;
@@ -13,7 +13,6 @@ import com.innbucks.seatservice.repository.SeatCategoryAddOnRepository;
 import com.innbucks.seatservice.repository.SeatCategoryPriceChangeRepository;
 import com.innbucks.seatservice.repository.SeatCategoryPriceTierRepository;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -24,6 +23,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,7 +49,7 @@ class SeatLayoutCopyServiceTest {
     private SeatCategoryRepository categories;
     private SeatCategoryPriceTierRepository tiers;
     private SeatCategoryAddOnRepository addOns;
-    private SeatRepository seats;
+    private CategorySections sections;
     private SeatCategoryPriceChangeRepository changes;
     private SeatLayoutCopyService service;
 
@@ -61,9 +61,9 @@ class SeatLayoutCopyServiceTest {
         categories = mock(SeatCategoryRepository.class);
         tiers = mock(SeatCategoryPriceTierRepository.class);
         addOns = mock(SeatCategoryAddOnRepository.class);
-        seats = mock(SeatRepository.class);
+        sections = mock(CategorySections.class);
         changes = mock(SeatCategoryPriceChangeRepository.class);
-        service = new SeatLayoutCopyService(categories, tiers, addOns, seats, changes, null);
+        service = new SeatLayoutCopyService(categories, tiers, addOns, sections, changes, null);
         service.setClock(Clock.fixed(NOW.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
         // Saving gives each new category an id, as the database would.
         when(categories.saveAllAndFlush(anyList())).thenAnswer(inv -> {
@@ -75,7 +75,6 @@ class SeatLayoutCopyServiceTest {
         when(addOns.saveAll(anyList())).thenAnswer(inv -> inv.getArgument(0));
         when(tiers.findByCategoryIdInOrderByCategoryIdAscPositionAsc(anyCollection())).thenReturn(List.of());
         when(addOns.findByCategoryIdInOrderByCategoryIdAscPositionAsc(anyCollection())).thenReturn(List.of());
-        when(seats.countSections(anyCollection())).thenReturn(List.of());
     }
 
     private static SeatCategory category(UUID eventId, String name, String price, int tickets, int minutesOld) {
@@ -92,13 +91,8 @@ class SeatLayoutCopyServiceTest {
                 .build();
     }
 
-    private static SeatRepository.SectionCount section(UUID categoryId, String label, long count, String image) {
-        return new SeatRepository.SectionCount() {
-            @Override public UUID getCategoryId() { return categoryId; }
-            @Override public String getSectionLabel() { return label; }
-            @Override public Long getSeatCount() { return count; }
-            @Override public String getImageUrl() { return image; }
-        };
+    private static SectionSeatConfigDTO section(String label, int count, String image) {
+        return CategorySections.section(label, count, image);
     }
 
     @Test
@@ -120,10 +114,11 @@ class SeatLayoutCopyServiceTest {
         when(addOns.findByCategoryIdInOrderByCategoryIdAscPositionAsc(anyCollection())).thenReturn(List.of(
                 SeatCategoryAddOn.builder().categoryId(general.getId()).position(0).name("Parking pass")
                         .description("Car park B").price(new BigDecimal("5.00")).maxQuantity(2).build()));
-        when(seats.countSections(anyCollection())).thenReturn(List.of(
-                section(vip.getId(), "A", 3, "https://cdn.example.com/a.png"),
-                section(vip.getId(), "B", 2, null),
-                section(general.getId(), "FLOOR", 3, null)));
+        List<SectionSeatConfigDTO> vipSections = List.of(
+                section("A", 3, "https://cdn.example.com/a.png"), section("B", 2, null));
+        List<SectionSeatConfigDTO> generalSections = List.of(section("FLOOR", 3, null));
+        when(sections.of(List.of(general.getId(), vip.getId())))
+                .thenReturn(Map.of(vip.getId(), vipSections, general.getId(), generalSections));
 
         CopiedLayoutDTO result = service.copy(template, date, 8);
 
@@ -171,18 +166,8 @@ class SeatLayoutCopyServiceTest {
             assertThat(a.getPrice()).isEqualByComparingTo("5.00");
         });
 
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<List<Seat>> savedSeats = ArgumentCaptor.forClass(List.class);
-        verify(seats).saveAll(savedSeats.capture());
-        List<Seat> newSeats = savedSeats.getValue();
-        assertThat(newSeats).hasSize(8);
-        assertThat(newSeats).filteredOn(s -> "A".equals(s.getSectionLabel()))
-                .extracting(Seat::getSeatNumber).containsExactly(1, 2, 3);
-        assertThat(newSeats).filteredOn(s -> "A".equals(s.getSectionLabel()))
-                .allSatisfy(s -> assertThat(s.getSectionImageUrl()).isEqualTo("https://cdn.example.com/a.png"));
-        assertThat(newSeats).filteredOn(s -> "FLOOR".equals(s.getSectionLabel()))
-                .allSatisfy(s -> assertThat(s.getCategory()).isSameAs(copies.get(0)));
-        assertThat(newSeats).allSatisfy(s -> assertThat(s.getStatus()).isEqualTo(Seat.SeatStatus.AVAILABLE));
+        verify(sections).save(copies.get(0).getId(), generalSections);
+        verify(sections).save(copies.get(1).getId(), vipSections);
 
         ArgumentCaptor<SeatCategoryPriceChange> change = ArgumentCaptor.forClass(SeatCategoryPriceChange.class);
         verify(changes, org.mockito.Mockito.times(2)).save(change.capture());
@@ -221,7 +206,7 @@ class SeatLayoutCopyServiceTest {
             assertThat(c.getCategoryId()).isEqualTo(copiedVip.getId());
         });
         verify(categories, never()).saveAllAndFlush(anyList());
-        verify(seats, never()).saveAll(anyList());
+        verify(sections, never()).save(any(), anyList());
         verify(changes, never()).save(any());
     }
 

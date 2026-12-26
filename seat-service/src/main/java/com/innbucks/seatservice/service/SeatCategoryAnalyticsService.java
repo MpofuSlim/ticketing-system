@@ -4,12 +4,10 @@ import com.innbucks.seatservice.client.BookingServiceClient;
 import com.innbucks.seatservice.client.BookingServiceClient.TicketTypeBookings;
 import com.innbucks.seatservice.client.EventServiceClient;
 import com.innbucks.seatservice.dto.EventAnalyticsDTO;
-import com.innbucks.seatservice.entity.Seat;
 import com.innbucks.seatservice.entity.SeatCategory;
 import com.innbucks.seatservice.entity.SeatCategoryPriceTier;
 import com.innbucks.seatservice.repository.SeatCategoryPriceTierRepository;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -23,7 +21,6 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,9 +37,9 @@ import java.util.stream.Collectors;
  * the event-service ownership lookup and the booking-service one for the
  * event's bookings — each held a pooled connection for as long as the
  * other service took to answer (up to the client's read timeout). Both now run
- * first, with no transaction; seat-service's own reads (the categories, and the
- * seat-table fallback when booking-service is down) then run in ONE short
- * read-only transaction. Nothing here writes, and the categories and the
+ * first, with no transaction; seat-service's own reads (the categories and
+ * their price tiers) then run in ONE short read-only transaction. Nothing here
+ * writes, and the categories and the
  * bookings are read from two databases that were never one snapshot, so the
  * order of the two reads changes nothing in the answer.
  *
@@ -63,7 +60,6 @@ public class SeatCategoryAnalyticsService {
             new TicketTypeBookings(null, 0, 0, 0, 0, 0, 0, null, List.of(), List.of());
 
     private final SeatCategoryRepository categoryRepository;
-    private final SeatRepository seatRepository;
     private final BookingServiceClient bookingServiceClient;
     private final ObjectProvider<EventServiceClient> eventClientProvider;
 
@@ -122,15 +118,12 @@ public class SeatCategoryAnalyticsService {
                 .filter(t -> t.categoryId() != null)
                 .collect(Collectors.toMap(TicketTypeBookings::categoryId, Function.identity(), (a, b) -> a));
 
-        // seat-service's own reads, in one short read-only transaction: the
-        // categories, and, only when booking-service was unreachable, their
-        // seats counted per status.
-        record LocalReads(List<SeatCategory> categories, Map<UUID, Map<Seat.SeatStatus, Long>> seats,
-                          Map<UUID, List<CategoryPricing.Tier>> tiers) {
+        // seat-service's own reads, in one short read-only transaction.
+        record LocalReads(List<SeatCategory> categories, Map<UUID, List<CategoryPricing.Tier>> tiers) {
         }
         LocalReads local = TransactionPhases.inTransaction(readTx, () -> {
             List<SeatCategory> found = categoryRepository.findByEventIdAndDeletedFalse(eventId);
-            return new LocalReads(found, reachable ? Map.of() : seatsByStatus(found), tiersOf(found));
+            return new LocalReads(found, tiersOf(found));
         });
         List<SeatCategory> categories = local.categories();
         List<EventAnalyticsDTO.CategoryAnalytics> blocks = new ArrayList<>(categories.size());
@@ -139,7 +132,7 @@ public class SeatCategoryAnalyticsService {
             blocks.add(EventAnalyticsDTO.CategoryAnalytics.builder()
                     .category(toCategoryInfo(category))
                     .seatStatusCounts(reachable ? seatStatusCounts(category, bookings)
-                            : storedSeatStatusCounts(local.seats().getOrDefault(category.getId(), Map.of())))
+                            : storedSeatStatusCounts(category))
                     .bookings(bookingStats(bookings, category, safePage, safeSize))
                     .build());
         }
@@ -288,9 +281,8 @@ public class SeatCategoryAnalyticsService {
     }
 
     /**
-     * What is booked and held as booking-service counts it, and not the seats
-     * table's copy, which drifts when a seat's status isn't flipped on confirm
-     * or cancel. An infant on a lap takes no seat.
+     * What is booked and held as booking-service counts it. An infant on a lap
+     * takes no seat.
      */
     private static EventAnalyticsDTO.SeatStatusCounts seatStatusCounts(SeatCategory category,
                                                                        TicketTypeBookings bookings) {
@@ -305,29 +297,16 @@ public class SeatCategoryAnalyticsService {
                 .build();
     }
 
-    /** The fallback when booking-service could not be asked: the seats table's own statuses. */
-    private static EventAnalyticsDTO.SeatStatusCounts storedSeatStatusCounts(Map<Seat.SeatStatus, Long> seats) {
-        long available = seats.getOrDefault(Seat.SeatStatus.AVAILABLE, 0L);
-        long locked = seats.getOrDefault(Seat.SeatStatus.LOCKED, 0L);
-        long booked = seats.getOrDefault(Seat.SeatStatus.BOOKED, 0L);
+    /** The fallback when booking-service could not be asked: the ticket type's own two numbers. */
+    private static EventAnalyticsDTO.SeatStatusCounts storedSeatStatusCounts(SeatCategory category) {
+        long total = category.getTotalSeats() == null ? 0 : category.getTotalSeats();
+        long available = category.getAvailableSeats() == null ? total : category.getAvailableSeats();
         return EventAnalyticsDTO.SeatStatusCounts.builder()
-                .total(available + locked + booked)
+                .total(total)
                 .available(available)
-                .locked(locked)
-                .booked(booked)
+                .locked(0L)
+                .booked(total - available)
                 .build();
-    }
-
-    private Map<UUID, Map<Seat.SeatStatus, Long>> seatsByStatus(List<SeatCategory> categories) {
-        Map<UUID, Map<Seat.SeatStatus, Long>> seats = new HashMap<>();
-        if (!categories.isEmpty()) {
-            for (SeatRepository.StatusCount c : seatRepository.countStatuses(
-                    categories.stream().map(SeatCategory::getId).toList())) {
-                seats.computeIfAbsent(c.getCategoryId(), k -> new EnumMap<>(Seat.SeatStatus.class))
-                        .put(c.getStatus(), c.getSeatCount());
-            }
-        }
-        return seats;
     }
 
     /**

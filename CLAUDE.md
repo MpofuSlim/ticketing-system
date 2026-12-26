@@ -5128,10 +5128,9 @@ query per category under every seat query.
   `hashCode` initialise the lazy side, or throw outside a session, and the two
   sides recurse into each other.
 - **Count, don't load.** seat-service's category listing (every public
-  `GET /events/{id}` reaches it) loaded every seat of the event to count
-  sections; `SeatRepository.countSections` groups in Postgres. Sections come
-  back in CREATION order (`MIN(created_at)`) — the old order was whatever plan
-  Postgres picked, and differed between the listing and the update response.
+  `GET /events/{id}` reaches it) once loaded every seat of the event to count
+  sections. Since V15 it reads one row per section, in the order the organizer
+  listed them ("A ticket type keeps a row per section").
 - **Pinned by** `LazyAssociationsPostgresIT` in both modules: every read path
   driven through MockMvc with a real JWT against real Postgres (a lazy-load
   regression fails it), with statement counts from Hibernate `Statistics`
@@ -5209,7 +5208,59 @@ sessions, statements recorded per thread by the `it`-profile `SqlRecorder`).
 (403 for every other session).** The per-seat hold predates seating plans; no
 client and no sibling service calls it (booking-service sells seats from its
 own plan stock, TIC-40). Open to any session, it let anyone mark legacy seats
-BOOKED. Pinned by `LazyAssociationsPostgresIT` (a CUSTOMER is refused).
+BOOKED. A ticket type made since V15 has no seat records to hold (next section):
+404. Pinned by `LazyAssociationsPostgresIT` (a CUSTOMER is refused).
+
+## A ticket type keeps a row per section, never a row per seat (seat-service V15, 2026-12-26)
+
+**Creating a ticket type writes one small row per section
+(`seat_category_sections`: label, seat count, image, in the order the organizer
+listed them) and none in `seats`. So 500,000 seats cost what five do, and so
+does the copy a series puts on each of its dates.** From the full review,
+2026-12-26, batch 3; no ticket (owner: the review batches run without tickets).
+It used to build and store one row per seat, though no sale has read those rows
+since booking-service took over the stock: it counts a ticket type from its
+`totalSeats`, or sells from the event's seating plan.
+
+- **`CategorySections` is the one way to them:** `of(ids)` (one query for any
+  number of ticket types), `save`, `requireRoom`, `dropSeatRows`. A ticket type
+  with no section rows was made by the image before V15 while this one was
+  rolling out: its sections are counted from its seat rows, as they were then.
+- **An event has at most 100 ticket types on sale and 500 sections across them**
+  (`409`, with the numbers in the message), beside the 100 sections and 500,000
+  seats of one ticket type. Deleted ones don't count. Two creates at the same
+  instant can each see room, so it can be passed by one; harmless, the limit
+  bounds cost. A series copy is not asked: its template already was.
+- **V15 gives every ticket type its sections, in the order they were listed, and
+  removes the seat rows of deleted ones.** The rows of the ticket types on sale
+  stay, because the image before this one lists their sections from them.
+  Deleting a ticket type now drops its rows too.
+- **`GET /seats` and `GET /seats/available` keep answering.** A category with seat
+  rows answers as before. One with none is numbered from its sections: the same
+  pages, the same order, every seat AVAILABLE (which is what the rows always
+  said), and an id made from the category, section and number. Such a seat has
+  no record, so `/seats/{id}/lookup` and the closed hold are 404 for it. No
+  service, guide or document of ours calls any of these. When both hosts' access
+  logs show no caller, delete the endpoints, the hold with its reaper, and then
+  the `seats` table.
+- **Analytics while booking-service can't be asked** show the ticket type's own
+  total and remaining numbers instead of counting seat rows.
+- **Never write a row per seat again**, and never add a read or a write whose
+  cost grows with how many seats there are.
+- **Booking is untouched:** `GET /seat-categories/{id}`, which it reads on every
+  booking, never read the seat rows.
+- **Deploy:** seat-service alone. V15 is one new table, its backfill (one grouped
+  read of `seats`) and one `DELETE`.
+- **Rollback:** run `scripts/restore-seat-rows.sql` on the cell (its header has
+  the command), then `set image` to the previous pin. It gives the ticket types
+  made since V15 the seat rows that image lists sections from, and event-service
+  adds those sections up before it lets an event's capacity go down. Without it
+  those ticket types still sell, but show no sections there.
+- Pinned by `CategorySectionsTest`, `CategorySectionsPostgresIT` (half a million
+  seats cost the statements of five; the limits; a delete; a ticket type from the
+  image before), `SeatCategorySectionsMigrationPostgresIT` (the backfill, and the
+  rollback script itself), `SeatLayoutCopyPostgresIT`, and the numbered seats in
+  `SeatServiceTest` and `LazyAssociationsPostgresIT`.
 
 ## Event search and banners are bounded (event-service, TIC-186)
 
@@ -5338,11 +5389,13 @@ each module keeps its own `cache/` package; change them together.
 anonymous, and they used to load and return EVERY seat of a category: a
 category may hold 500,000, so a few dozen parallel calls on a big one could run
 seat-service out of memory, after which nobody could book (booking-service reads
-a category's price there). Found in the bot-attack review, 2026-12-16.
+a category's price there). Found in the bot-attack review, 2026-12-16. Since V15
+the seats of a newer category are numbered from its sections, in the same pages
+("A ticket type keeps a row per section").
 
 - A page shorter than `size` is the last one. A category of up to 1000 seats
   answers exactly as before, apart from the order (it had none).
-- `GET /seats/available?limit=` (booking-service's random sample) is unchanged.
+- `GET /seats/available?limit=` still answers a random sample of the seat rows.
 - Never add a read that loads a whole category for a caller, anonymous or not:
   push the limit into the query (a `Pageable`), as these two do.
 - Pinned by `SeatListBoundsTest`.
@@ -6701,6 +6754,7 @@ profiles pin it `false`; the series ITs switch it on.
      (`POST /seat-categories/internal/copy`: the internal trio, covered by
      `seat-internal-deny`). Idempotent there: an advisory lock on the target,
      nothing copied when it already has a category, the answer mapped by name.
+     Its cost is the template's ticket types and sections, not its seats (V15).
      Tiers that have ended are not copied; tier times are instants, so an
      early bird ending 8 September ends then for every date.
   3. A transaction locks the date, copies the booking questions with their

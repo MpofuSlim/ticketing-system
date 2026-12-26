@@ -21,7 +21,6 @@ import com.innbucks.seatservice.exception.BadRequestException;
 import com.innbucks.seatservice.repository.SeatCategoryPriceChangeRepository;
 import com.innbucks.seatservice.repository.SeatCategoryPriceTierRepository;
 import com.innbucks.seatservice.repository.SeatCategoryRepository;
-import com.innbucks.seatservice.repository.SeatRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -69,7 +68,7 @@ class SeatCategoryPriceTierTest {
 
     private SeatCategoryRepository catRepo;
     private SeatCategoryPriceTierRepository tierRepo;
-    private SeatRepository seatRepo;
+    private CategorySections sections;
     private BookingServiceClient bookings;
     private ObjectProvider<EventServiceClient> provider;
     private SeatCategory vip;
@@ -79,7 +78,7 @@ class SeatCategoryPriceTierTest {
     void setUp() {
         catRepo = mock(SeatCategoryRepository.class);
         tierRepo = fakeTierRepository();
-        seatRepo = mock(SeatRepository.class);
+        sections = mock(CategorySections.class);
         bookings = mock(BookingServiceClient.class);
         EventServiceClient events = mock(EventServiceClient.class);
         provider = mock(ObjectProvider.class);
@@ -138,11 +137,11 @@ class SeatCategoryPriceTierTest {
     }
 
     private SeatCategoryService service() {
-        return withClock(new SeatCategoryService(catRepo, tierRepo, seatRepo, bookings, provider, null));
+        return withClock(new SeatCategoryService(catRepo, tierRepo, sections, bookings, provider, null));
     }
 
     private SeatCategoryService cachedService() {
-        return withClock(new SeatCategoryService(catRepo, tierRepo, seatRepo, bookings, provider,
+        return withClock(new SeatCategoryService(catRepo, tierRepo, sections, bookings, provider,
                 new ReadCacheConfig().readCacheManager(new ReadCacheProperties())));
     }
 
@@ -265,7 +264,7 @@ class SeatCategoryPriceTierTest {
                 () -> service.createCategory(createRequest(tier(null, "Early bird", "100.00", null, 0))));
 
         verify(catRepo, never()).save(any());
-        verify(seatRepo, never()).saveAll(any());
+        verify(sections, never()).save(any(), any());
         assertTrue(store.isEmpty());
     }
 

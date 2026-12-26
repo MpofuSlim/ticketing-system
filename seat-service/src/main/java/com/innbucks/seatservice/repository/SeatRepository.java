@@ -6,6 +6,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -15,6 +16,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+/**
+ * The seat rows of ticket types made before V15. A ticket type made since has
+ * none: its seats are numbered from its sections
+ * ({@link com.innbucks.seatservice.service.CategorySections}).
+ */
 public interface SeatRepository extends JpaRepository<Seat, UUID> {
 
     // Seat.category is LAZY and open-in-view is off. The finders SeatService
@@ -33,11 +39,17 @@ public interface SeatRepository extends JpaRepository<Seat, UUID> {
     @EntityGraph(attributePaths = "category")
     Optional<Seat> findWithCategoryById(UUID id);
 
+    boolean existsByCategoryId(UUID categoryId);
+
+    /** One statement, no row loaded. */
+    @Modifying
+    @Query("DELETE FROM Seat s WHERE s.category.id = :categoryId")
+    int deleteByCategoryId(@Param("categoryId") UUID categoryId);
+
     /**
-     * Seats per section for the given categories, without loading a seat row:
-     * the public category listing (every {@code GET /events/{id}} reaches it)
-     * used to load every seat of the event just to count them. Sections come
-     * back per category in the order they were CREATED (the order the
+     * Seats per section for the given categories, without loading a seat row,
+     * for a category that has seat rows and no section rows (V15). Sections
+     * come back per category in the order they were CREATED (the order the
      * organizer listed them; seats are stamped in that order at creation),
      * label as the tie-break. Every seat in a section carries the same image
      * (stamped at creation), so MAX picks it — NULL only when the section has
@@ -55,17 +67,6 @@ public interface SeatRepository extends JpaRepository<Seat, UUID> {
         String getSectionLabel();
         Long getSeatCount();
         String getImageUrl();
-    }
-
-    /** Seats per category and status, counted in Postgres; a pair with none is absent. */
-    @Query("SELECT s.category.id AS categoryId, s.status AS status, COUNT(s) AS seatCount "
-            + "FROM Seat s WHERE s.category.id IN :categoryIds GROUP BY s.category.id, s.status")
-    List<StatusCount> countStatuses(@Param("categoryIds") Collection<UUID> categoryIds);
-
-    interface StatusCount {
-        UUID getCategoryId();
-        Seat.SeatStatus getStatus();
-        Long getSeatCount();
     }
 
     // Indexed random sampling of AVAILABLE seats (see SeatService.getAvailableSeats(id,limit)

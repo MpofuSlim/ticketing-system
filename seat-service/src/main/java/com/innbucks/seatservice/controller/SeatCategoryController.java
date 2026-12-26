@@ -340,6 +340,39 @@ public class SeatCategoryController {
                                               "data": { "priceTiers[0].price": "Tier price must be greater than 0" }
                                             }
                                             """)
+                            })),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409",
+                    description = "The event has no room for it, or already has a category of that name",
+                    content = @Content(mediaType = "application/json",
+                            examples = {
+                                    @ExampleObject(name = "More seats than the event's capacity", value = """
+                                            {
+                                              "code": "409 CONFLICT",
+                                              "message": "This event's seat categories already account for 80 of 100 seats. Adding 30 more would exceed the event's capacity by 10. Raise the event's capacity or reduce this category.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Name already used", value = """
+                                            {
+                                              "code": "409 CONFLICT",
+                                              "message": "Category 'VIP' already exists for this event",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Too many ticket types", value = """
+                                            {
+                                              "code": "409 CONFLICT",
+                                              "message": "This event already has 100 ticket types, and an event can have at most 100.",
+                                              "data": null
+                                            }
+                                            """),
+                                    @ExampleObject(name = "Too many sections", value = """
+                                            {
+                                              "code": "409 CONFLICT",
+                                              "message": "This event's ticket types already have 480 sections. Adding 30 more would pass the most an event can have, which is 500.",
+                                              "data": null
+                                            }
+                                            """)
                             }))
     })
     public ResponseEntity<ApiResult<CreateCategoryResponseDTO>> createCategory(
@@ -364,9 +397,9 @@ public class SeatCategoryController {
     @Operation(summary = "Update category",
             description = "Updates a seat category's name, description, and price. The seat layout "
                     + "(sections / total seats) and the owning event are immutable here — changing them "
-                    + "would collide with already-generated seats and live bookings. Requires the owning "
+                    + "would collide with live bookings. Requires the owning "
                     + "EVENT_ORGANIZER or SUPER_ADMIN. Returns the updated category in the same shape as the "
-                    + "list endpoint (sections rebuilt from persisted seats, live availableSeats).")
+                    + "list endpoint (its sections, live availableSeats).")
     @ApiResponses({
             @io.swagger.v3.oas.annotations.responses.ApiResponse(
                     responseCode = "200",
