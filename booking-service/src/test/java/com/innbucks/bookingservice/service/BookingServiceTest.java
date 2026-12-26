@@ -22,6 +22,7 @@ import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
 import com.innbucks.bookingservice.repository.PromoCodeRepository;
+import com.innbucks.bookingservice.security.Buyer;
 import com.innbucks.bookingservice.testsupport.OnSaleEvents;
 import com.innbucks.common.ticket.TicketNumbers;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -37,6 +38,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -52,6 +54,15 @@ class BookingServiceTest {
 
     private static final BigDecimal DEFAULT_PRICE = new BigDecimal("10.00");
     private static final int DEFAULT_TOTAL_SEATS = 1000;
+
+    /** The number a booking is on, and a signed-in customer on it. */
+    private static final String OWNER_PHONE = "+263782606983";
+    private static final Buyer OWNER = onPhone(OWNER_PHONE);
+    private static final Buyer SOMEONE_ELSE = onPhone("+263770000000");
+
+    private static Buyer onPhone(String phoneE164) {
+        return new Buyer(phoneE164, Set.of(phoneE164));
+    }
 
     /**
      * Holds a request plus the category capacity/price it resolves to (GA
@@ -458,7 +469,7 @@ class BookingServiceTest {
                 .attendeeName("Tendai Ncube").attendeeEmail("tendai@example.com").attendeePhone("+263772000000")
                 .build();
         Booking confirmed = Booking.builder().id(id).eventId(UUID.randomUUID())
-                .userEmail("alice@example.com").customerName("Alice Moyo")
+                .userEmail("alice@example.com").phoneNumber(OWNER_PHONE).customerName("Alice Moyo")
                 .status(Booking.BookingStatus.CONFIRMED).totalAmount(new BigDecimal("50.00"))
                 .items(List.of(item)).build();
         when(repo.findByIdWithItems(id)).thenReturn(Optional.of(confirmed));
@@ -469,7 +480,7 @@ class BookingServiceTest {
         assertNull(publicView.getItems().get(0).getAttendeePhone());
 
         // The owner's authenticated view has the full record.
-        var ownerView = service.getBookingById(id, "alice@example.com");
+        var ownerView = service.getBookingById(id, OWNER, false);
         assertEquals("Alice Moyo", ownerView.getCustomerName());
         assertEquals("Tendai Ncube", ownerView.getItems().get(0).getAttendeeName());
         assertEquals("tendai@example.com", ownerView.getItems().get(0).getAttendeeEmail());
@@ -899,13 +910,61 @@ class BookingServiceTest {
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
         UUID id = UUID.randomUUID();
-        Booking booking = Booking.builder().id(id).userEmail("owner@example.com")
+        Booking booking = Booking.builder().id(id).userEmail("owner@example.com").phoneNumber(OWNER_PHONE)
                 .status(Booking.BookingStatus.PENDING).totalAmount(BigDecimal.TEN).build();
         when(bookingRepo.findByIdWithItems(id)).thenReturn(Optional.of(booking));
 
         RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.getBookingById(id, "intruder@example.com"));
+                () -> service.getBookingById(id, SOMEONE_ELSE, false));
         assertEquals("Access denied", ex.getMessage());
+    }
+
+    @Test
+    void aBookingsEmail_neverMakesItTheCallersOwn_onAnyReadOrWrite() {
+        // The email on a booking is typed by the buyer or the seller, and the
+        // one on an account may never have been checked. Two that match say
+        // nothing about whose booking it is; the phone does.
+        BookingRepository bookingRepo = mock(BookingRepository.class);
+        BookingService service = newService(bookingRepo,
+                mock(BookingItemRepository.class), mock(SeatServiceClient.class));
+        Booking booking = confirmedBooking("shared@example.com", OWNER_PHONE);
+        when(bookingRepo.findByIdWithItems(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepo.lockById(booking.getId())).thenReturn(Optional.of(booking));
+        when(bookingRepo.findByConfirmationNumberWithItems(booking.getConfirmationNumber()))
+                .thenReturn(Optional.of(booking));
+        Buyer sameEmail = new Buyer("+263770000000", Set.of("+263770000000", "shared@example.com"));
+
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.getBookingById(booking.getId(), sameEmail, false));
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> service.cancelBooking(booking.getId(), sameEmail, false));
+        assertThrows(com.innbucks.bookingservice.exception.NotFoundException.class,
+                () -> service.getByConfirmationNumber(booking.getConfirmationNumber(), sameEmail, false, null));
+        assertEquals(Booking.BookingStatus.CONFIRMED, booking.getStatus());
+        verify(bookingRepo, never()).save(any());
+    }
+
+    @Test
+    void getMyBookings_asksForTheProvenPhoneAndTheSignInNamesTogether_neverTheEmailAlone() {
+        BookingRepository bookingRepo = mock(BookingRepository.class);
+        BookingService service = newService(bookingRepo,
+                mock(BookingItemRepository.class), mock(SeatServiceClient.class));
+        Buyer caller = new Buyer(OWNER_PHONE, Set.of(OWNER_PHONE, "alice@example.com"));
+        when(bookingRepo.findByPhoneNumberAndUserEmailIn(OWNER_PHONE, caller.signInNames()))
+                .thenReturn(List.of(confirmedBooking("alice@example.com", OWNER_PHONE)));
+
+        assertEquals(1, service.getMyBookings(caller).size());
+    }
+
+    @Test
+    void getMyBookings_forASessionNoPhoneProved_isEmpty_andReadsNothing() {
+        BookingRepository bookingRepo = mock(BookingRepository.class);
+        BookingService service = newService(bookingRepo,
+                mock(BookingItemRepository.class), mock(SeatServiceClient.class));
+
+        assertTrue(service.getMyBookings(Buyer.NOBODY).isEmpty());
+
+        verifyNoInteractions(bookingRepo);
     }
 
     @Test
@@ -916,7 +975,7 @@ class BookingServiceTest {
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
         RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.getBookingById(UUID.randomUUID(), "u@example.com"));
+                () -> service.getBookingById(UUID.randomUUID(), OWNER, false));
         assertEquals("Booking not found", ex.getMessage());
     }
 
@@ -931,27 +990,29 @@ class BookingServiceTest {
         // NotFoundException -> 404; a bare RuntimeException falls to the
         // catch-all -> 500. Internal S2S callers + Swagger expect 404.
         assertThrows(com.innbucks.bookingservice.exception.NotFoundException.class,
-                () -> service.getBookingById(UUID.randomUUID(), "u@example.com"));
+                () -> service.getBookingById(UUID.randomUUID(), OWNER, false));
     }
 
     @Test
-    void getBookingById_guestBookingWithNullEmail_deniesNonAdminWithoutNpe() {
+    void getBookingById_aBookingWithNoPhone_isNobodys_andDeniesWithoutNpe() {
         BookingRepository bookingRepo = mock(BookingRepository.class);
         BookingService service = newService(bookingRepo,
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
         UUID id = UUID.randomUUID();
-        // Guest checkout leaves userEmail null. A logged-in non-admin requesting
-        // such a booking must get a clean 403, NOT a NullPointerException -> 500
-        // from booking.getUserEmail().equals(...).
-        Booking booking = Booking.builder().id(id).userEmail(null)
+        // An old row may hold neither an email nor a phone. It is a clean 403,
+        // NOT a NullPointerException -> 500, for a caller with a proven phone
+        // and for one without: no phone on either side is not a match.
+        Booking booking = Booking.builder().id(id).userEmail(null).phoneNumber(null)
                 .status(Booking.BookingStatus.PENDING).totalAmount(BigDecimal.TEN).build();
         when(bookingRepo.findByIdWithItems(id)).thenReturn(Optional.of(booking));
 
-        org.springframework.security.access.AccessDeniedException ex = assertThrows(
-                org.springframework.security.access.AccessDeniedException.class,
-                () -> service.getBookingById(id, "someone@example.com"));
-        assertEquals("Access denied", ex.getMessage());
+        for (Buyer caller : List.of(OWNER, Buyer.NOBODY)) {
+            org.springframework.security.access.AccessDeniedException ex = assertThrows(
+                    org.springframework.security.access.AccessDeniedException.class,
+                    () -> service.getBookingById(id, caller, false));
+            assertEquals("Access denied", ex.getMessage());
+        }
     }
 
     @Test
@@ -961,11 +1022,11 @@ class BookingServiceTest {
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
         UUID id = UUID.randomUUID();
-        Booking booking = Booking.builder().id(id).userEmail("owner@example.com")
+        Booking booking = Booking.builder().id(id).userEmail("owner@example.com").phoneNumber(OWNER_PHONE)
                 .status(Booking.BookingStatus.PENDING).totalAmount(BigDecimal.TEN).build();
         when(bookingRepo.lockById(id)).thenReturn(Optional.of(booking));
 
-        service.cancelBooking(id, "owner@example.com");
+        service.cancelBooking(id, OWNER, false);
 
         assertEquals(Booking.BookingStatus.CANCELLED, booking.getStatus());
         verify(bookingRepo).save(booking);
@@ -978,12 +1039,12 @@ class BookingServiceTest {
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
         UUID id = UUID.randomUUID();
-        Booking booking = Booking.builder().id(id).userEmail("owner@example.com")
+        Booking booking = Booking.builder().id(id).userEmail("owner@example.com").phoneNumber(OWNER_PHONE)
                 .status(Booking.BookingStatus.CONFIRMED).totalAmount(BigDecimal.TEN).build();
         when(bookingRepo.lockById(id)).thenReturn(Optional.of(booking));
 
         RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.cancelBooking(id, "owner@example.com"));
+                () -> service.cancelBooking(id, OWNER, false));
         assertTrue(ex.getMessage().contains("confirmed"));
         verify(bookingRepo, never()).save(any());
     }
@@ -995,12 +1056,12 @@ class BookingServiceTest {
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
         UUID id = UUID.randomUUID();
-        Booking booking = Booking.builder().id(id).userEmail("owner@example.com")
+        Booking booking = Booking.builder().id(id).userEmail("owner@example.com").phoneNumber(OWNER_PHONE)
                 .status(Booking.BookingStatus.CANCELLED).totalAmount(BigDecimal.TEN).build();
         when(bookingRepo.lockById(id)).thenReturn(Optional.of(booking));
 
         RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.cancelBooking(id, "owner@example.com"));
+                () -> service.cancelBooking(id, OWNER, false));
         assertTrue(ex.getMessage().contains("already cancelled"));
     }
 
@@ -1011,13 +1072,14 @@ class BookingServiceTest {
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
         UUID id = UUID.randomUUID();
-        Booking booking = Booking.builder().id(id).userEmail("owner@example.com")
+        Booking booking = Booking.builder().id(id).userEmail("owner@example.com").phoneNumber(OWNER_PHONE)
                 .status(Booking.BookingStatus.PENDING).totalAmount(BigDecimal.TEN).build();
         when(bookingRepo.lockById(id)).thenReturn(Optional.of(booking));
 
         RuntimeException ex = assertThrows(RuntimeException.class,
-                () -> service.cancelBooking(id, "other@example.com"));
+                () -> service.cancelBooking(id, SOMEONE_ELSE, false));
         assertEquals("Access denied", ex.getMessage());
+        assertEquals(Booking.BookingStatus.PENDING, booking.getStatus());
     }
 
     @Test
@@ -1319,11 +1381,11 @@ class BookingServiceTest {
         when(bookingRepo.lockById(confirmId)).thenReturn(Optional.of(Booking.builder().id(confirmId)
                 .status(Booking.BookingStatus.PENDING).totalAmount(BigDecimal.TEN).build()));
         when(bookingRepo.lockById(cancelId)).thenReturn(Optional.of(Booking.builder().id(cancelId)
-                .userEmail("u@example.com").status(Booking.BookingStatus.PENDING)
+                .phoneNumber(OWNER_PHONE).status(Booking.BookingStatus.PENDING)
                 .totalAmount(BigDecimal.TEN).build()));
 
         service.confirmBooking(confirmId);
-        service.cancelBooking(cancelId, "u@example.com");
+        service.cancelBooking(cancelId, OWNER, false);
 
         verify(bookingRepo).lockById(confirmId);
         verify(bookingRepo).lockById(cancelId);
@@ -1432,13 +1494,13 @@ class BookingServiceTest {
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
 
         UUID id = UUID.randomUUID();
-        Booking booking = Booking.builder().id(id).userEmail("u@example.com")
+        Booking booking = Booking.builder().id(id).phoneNumber(OWNER_PHONE)
                 .status(Booking.BookingStatus.PENDING).totalAmount(BigDecimal.TEN)
                 .expiresAt(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(3))
                 .build();
         when(bookingRepo.lockById(id)).thenReturn(Optional.of(booking));
 
-        service.cancelBooking(id, "u@example.com");
+        service.cancelBooking(id, OWNER, false);
 
         assertEquals(Booking.BookingStatus.CANCELLED, booking.getStatus());
         assertNull(booking.getExpiresAt());
@@ -1542,15 +1604,14 @@ class BookingServiceTest {
     }
 
     @Test
-    void getByConfirmationNumber_owner_byEmail_returnsFullBookingWithQr() {
+    void getByConfirmationNumber_owner_returnsFullBookingWithQr() {
         BookingRepository bookingRepo = mock(BookingRepository.class);
         BookingService service = newService(bookingRepo,
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
         when(bookingRepo.findByConfirmationNumberWithItems("INN-20260502-AB12CD"))
                 .thenReturn(Optional.of(confirmedBooking("alice@example.com", "+263782606983")));
 
-        BookingResponseDTO dto = service.getByConfirmationNumber(
-                "INN-20260502-AB12CD", "alice@example.com", null, false);
+        BookingResponseDTO dto = service.getByConfirmationNumber("INN-20260502-AB12CD", OWNER, false, null);
 
         assertEquals("INN-20260502-AB12CD", dto.getConfirmationNumber());
         assertEquals(1, dto.getItems().size());
@@ -1559,17 +1620,16 @@ class BookingServiceTest {
     }
 
     @Test
-    void getByConfirmationNumber_owner_byPhone_returnsBooking_forGuestWithNoEmail() {
-        // Guest booking: no email on the booking, ownership proven by the phone
-        // claim. The controller passes the caller phone already in E.164.
+    void getByConfirmationNumber_owner_returnsABookingMadeWithNoEmail() {
+        // Bought as a guest, with no email on the booking: the number it was
+        // bought on is the caller's.
         BookingRepository bookingRepo = mock(BookingRepository.class);
         BookingService service = newService(bookingRepo,
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class));
         when(bookingRepo.findByConfirmationNumberWithItems("INN-20260502-AB12CD"))
                 .thenReturn(Optional.of(confirmedBooking(null, "+263782606983")));
 
-        BookingResponseDTO dto = service.getByConfirmationNumber(
-                "INN-20260502-AB12CD", null, "+263782606983", false);
+        BookingResponseDTO dto = service.getByConfirmationNumber("INN-20260502-AB12CD", OWNER, false, null);
 
         assertEquals("INN-20260502-AB12CD", dto.getConfirmationNumber());
     }
@@ -1582,11 +1642,10 @@ class BookingServiceTest {
         when(bookingRepo.findByConfirmationNumberWithItems("INN-20260502-AB12CD"))
                 .thenReturn(Optional.of(confirmedBooking("alice@example.com", "+263782606983")));
 
-        // Different email AND different phone -> not the owner. 404, so the
-        // caller can't even tell the confirmation number is real.
+        // Another phone -> not the owner. 404, so the caller can't even tell
+        // the confirmation number is real.
         assertThrows(com.innbucks.bookingservice.exception.NotFoundException.class,
-                () -> service.getByConfirmationNumber(
-                        "INN-20260502-AB12CD", "mallory@example.com", "+263770000000", false));
+                () -> service.getByConfirmationNumber("INN-20260502-AB12CD", SOMEONE_ELSE, false, null));
     }
 
     @Test
@@ -1597,9 +1656,9 @@ class BookingServiceTest {
         when(bookingRepo.findByConfirmationNumberWithItems("INN-20260502-AB12CD"))
                 .thenReturn(Optional.of(confirmedBooking("alice@example.com", "+263782606983")));
 
-        // Admin identity matches neither email nor phone, but isAdmin=true wins.
+        // Staff own nothing here (a password session), but isAdmin=true wins.
         BookingResponseDTO dto = service.getByConfirmationNumber(
-                "INN-20260502-AB12CD", "support@innbucks.com", null, true);
+                "INN-20260502-AB12CD", Buyer.NOBODY, true, null);
 
         assertEquals("INN-20260502-AB12CD", dto.getConfirmationNumber());
     }
@@ -1623,7 +1682,7 @@ class BookingServiceTest {
                 .thenReturn(Optional.of(confirmedBookingOwnedBy(ORGANIZER)));
 
         BookingResponseDTO dto = service.getByConfirmationNumber(
-                "INN-20260502-AB12CD", "org@example.com", null, false, ORGANIZER);
+                "INN-20260502-AB12CD", Buyer.NOBODY, false, ORGANIZER);
 
         assertEquals("INN-20260502-AB12CD", dto.getConfirmationNumber());
     }
@@ -1639,7 +1698,7 @@ class BookingServiceTest {
         // The same 404 a non-owner customer gets: no "exists, not yours" answer.
         assertThrows(com.innbucks.bookingservice.exception.NotFoundException.class,
                 () -> service.getByConfirmationNumber(
-                        "INN-20260502-AB12CD", "org@example.com", null, false, ORGANIZER));
+                        "INN-20260502-AB12CD", Buyer.NOBODY, false, ORGANIZER));
     }
 
     @Test
@@ -1653,7 +1712,7 @@ class BookingServiceTest {
         // A row with no tenantUserUuid belongs to nobody: fails closed.
         assertThrows(com.innbucks.bookingservice.exception.NotFoundException.class,
                 () -> service.getByConfirmationNumber(
-                        "INN-20260502-AB12CD", "org@example.com", null, false, ORGANIZER));
+                        "INN-20260502-AB12CD", Buyer.NOBODY, false, ORGANIZER));
     }
 
     @Test
@@ -1693,7 +1752,7 @@ class BookingServiceTest {
                 .thenReturn(Optional.empty());
 
         assertThrows(com.innbucks.bookingservice.exception.NotFoundException.class,
-                () -> service.getByConfirmationNumber("INN-UNKNOWN", "alice@example.com", null, false));
+                () -> service.getByConfirmationNumber("INN-UNKNOWN", OWNER, false, null));
     }
 
     @Test
@@ -1810,12 +1869,12 @@ class BookingServiceTest {
                 mock(BookingItemRepository.class), mock(SeatServiceClient.class), publisher);
 
         UUID id = UUID.randomUUID();
-        Booking booking = Booking.builder().id(id).userEmail("u@example.com")
+        Booking booking = Booking.builder().id(id).phoneNumber(OWNER_PHONE)
                 .confirmationNumber("INN-X").status(Booking.BookingStatus.PENDING)
                 .totalAmount(BigDecimal.TEN).build();
         when(bookingRepo.lockById(id)).thenReturn(Optional.of(booking));
 
-        service.cancelBooking(id, "u@example.com");
+        service.cancelBooking(id, OWNER, false);
 
         ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
         verify(publisher).publishEvent(captor.capture());

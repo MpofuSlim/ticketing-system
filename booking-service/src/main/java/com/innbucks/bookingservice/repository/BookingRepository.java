@@ -10,13 +10,19 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface BookingRepository extends JpaRepository<Booking, UUID> {
 
-    List<Booking> findByUserEmail(String userEmail);
+    /**
+     * The bookings made in the app on the caller's proven phone
+     * ({@code security/Buyer}). Never by the email alone: it is typed, and
+     * nothing says it is the caller's.
+     */
+    List<Booking> findByPhoneNumberAndUserEmailIn(String phoneNumber, Collection<String> signInNames);
 
     Optional<Booking> findByConfirmationNumber(String confirmationNumber);
 

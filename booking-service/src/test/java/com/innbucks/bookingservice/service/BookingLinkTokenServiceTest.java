@@ -8,6 +8,7 @@ import com.innbucks.bookingservice.exception.NotFoundException;
 import com.innbucks.bookingservice.repository.BookingItemRepository;
 import com.innbucks.bookingservice.repository.BookingRepository;
 import com.innbucks.bookingservice.repository.CategoryInventoryRepository;
+import com.innbucks.bookingservice.security.Buyer;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -16,6 +17,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,6 +36,7 @@ import static org.mockito.Mockito.when;
 class BookingLinkTokenServiceTest {
 
     private static final String TOKEN = "0123456789abcdef0123456789abcdef";
+    private static final Buyer BUYER = new Buyer("+263772000111", Set.of("+263772000111", "alice@example.com"));
 
     private final BookingRepository bookingRepo = mock(BookingRepository.class);
     private final BookingItemRepository itemRepo = mock(BookingItemRepository.class);
@@ -74,9 +77,10 @@ class BookingLinkTokenServiceTest {
     @Test
     void theBuyersOwnList_carriesTheViewToken() {
         Booking booking = booking(LocalDateTime.of(2026, 11, 3, 8, 0));
-        when(bookingRepo.findByUserEmail("alice@example.com")).thenReturn(List.of(booking));
+        when(bookingRepo.findByPhoneNumberAndUserEmailIn(BUYER.phoneE164(), BUYER.signInNames()))
+                .thenReturn(List.of(booking));
 
-        assertThat(service(IdLinkPolicy.OPEN).getMyBookings("alice@example.com"))
+        assertThat(service(IdLinkPolicy.OPEN).getMyBookings(BUYER))
                 .singleElement()
                 .satisfies(dto -> assertThat(dto.getViewToken()).isEqualTo(TOKEN));
     }
@@ -89,8 +93,8 @@ class BookingLinkTokenServiceTest {
 
         // Only the create response and GET /bookings/my carry it: a by-id read
         // is also how staff, cancel and reverse answers are built.
-        assertThat(service.getBookingById(booking.getId(), "alice@example.com", false).getViewToken()).isNull();
-        assertThat(service.getBookingById(booking.getId(), "admin@innbucks.co.zw", true).getViewToken()).isNull();
+        assertThat(service.getBookingById(booking.getId(), BUYER, false).getViewToken()).isNull();
+        assertThat(service.getBookingById(booking.getId(), Buyer.NOBODY, true).getViewToken()).isNull();
         assertThat(service.getBookingForService(booking.getId()).getViewToken()).isNull();
     }
 

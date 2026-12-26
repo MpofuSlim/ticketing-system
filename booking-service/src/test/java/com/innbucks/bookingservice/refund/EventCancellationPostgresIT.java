@@ -152,10 +152,14 @@ class EventCancellationPostgresIT extends BookingStockPostgresTestBase {
                         .endDateTime(LocalDateTime.now(ZoneOffset.UTC).plusDays(20).plusHours(4)).build()));
     }
 
-    private org.springframework.test.web.servlet.ResultActions askRefund(UUID bookingId, String subject)
-            throws Exception {
+    private org.springframework.test.web.servlet.ResultActions askRefund(UUID bookingId, String subject,
+                                                                         String phone) throws Exception {
         return mvc.perform(post("/bookings/" + bookingId + "/postponement-refund")
-                .header("Authorization", bearer(subject, List.of("CUSTOMER"), Map.of())));
+                .header("Authorization", appSession(subject, phone)));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions askRefund(UUID bookingId) throws Exception {
+        return askRefund(bookingId, "buyer@example.com", BUYER_PHONE);
     }
 
     @Test
@@ -166,12 +170,14 @@ class EventCancellationPostgresIT extends BookingStockPostgresTestBase {
         postponed(LocalDateTime.now(ZoneOffset.UTC).minusHours(1), LocalDateTime.now(ZoneOffset.UTC).plusDays(5));
         int before = remaining(category);
 
-        askRefund(paid.getId(), "stranger@example.com").andExpect(status().isNotFound());
-        askRefund(paid.getId(), "buyer@example.com").andExpect(status().isOk())
+        askRefund(paid.getId(), "stranger@example.com", "+263772999888").andExpect(status().isNotFound());
+        // The email on the booking, on another phone: typed, so it is no proof.
+        askRefund(paid.getId(), "buyer@example.com", "+263772999888").andExpect(status().isNotFound());
+        askRefund(paid.getId()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("CANCELLED"))
                 .andExpect(jsonPath("$.data.amount").value(10.00))
                 .andExpect(jsonPath("$.data.refundedBy").value("INNBUCKS"));
-        askRefund(paid.getId(), "buyer@example.com").andExpect(status().isOk());
+        askRefund(paid.getId()).andExpect(status().isOk());
 
         assertThat(cancelReasonOf(paid.getId())).isEqualTo("POSTPONEMENT_REFUND");
         assertThat(refundOf(paid.getId())).containsEntry("reason", "EVENT_POSTPONED");
@@ -185,15 +191,15 @@ class EventCancellationPostgresIT extends BookingStockPostgresTestBase {
                 LocalDateTime.now(ZoneOffset.UTC).minusDays(3), paid.getId());
 
         postponed(LocalDateTime.now(ZoneOffset.UTC).minusDays(2), LocalDateTime.now(ZoneOffset.UTC).minusHours(1));
-        askRefund(paid.getId(), "buyer@example.com").andExpect(status().isConflict())
+        askRefund(paid.getId()).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.data.errorCode").value("REFUND_WINDOW_CLOSED"));
 
         postponed(LocalDateTime.now(ZoneOffset.UTC).minusDays(2), null);
-        askRefund(paid.getId(), "buyer@example.com").andExpect(status().isConflict())
+        askRefund(paid.getId()).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.data.errorCode").value("NO_REFUND_OFFERED"));
 
         postponed(LocalDateTime.now(ZoneOffset.UTC).minusDays(4), LocalDateTime.now(ZoneOffset.UTC).plusDays(4));
-        askRefund(paid.getId(), "buyer@example.com").andExpect(status().isConflict())
+        askRefund(paid.getId()).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.data.errorCode").value("BOUGHT_AFTER_POSTPONEMENT"));
 
         assertThat(statusOf(paid.getId())).isEqualTo("CONFIRMED");

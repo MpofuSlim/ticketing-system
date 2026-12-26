@@ -248,7 +248,7 @@ class BookingErrorExamplesPostgresIT extends BookingStockPostgresTestBase {
                 LocalDateTime.now(ZoneOffset.UTC).plusMinutes(10), category);
 
         mvc.perform(patch("/bookings/" + hold.getId() + "/cancel")
-                        .header("Authorization", bearer("someone-else@example.com", List.of("CUSTOMER"), Map.of())))
+                        .header("Authorization", appSession("someone-else@example.com", "+263772999888")))
                 .andExpect(status().isForbidden())
                 .andExpect(content().json(EXAMPLE_FORBIDDEN, JsonCompareMode.STRICT));
 
@@ -264,7 +264,7 @@ class BookingErrorExamplesPostgresIT extends BookingStockPostgresTestBase {
                 LocalDateTime.now(ZoneOffset.UTC).plusSeconds(742), hold.getId());
 
         MvcResult result = mvc.perform(patch("/bookings/" + hold.getId() + "/cancel")
-                        .header("Authorization", bearer("buyer@example.com", List.of("CUSTOMER"), Map.of())))
+                        .header("Authorization", appSession("buyer@example.com", BUYER_PHONE)))
                 .andExpect(status().isConflict())
                 .andReturn();
 

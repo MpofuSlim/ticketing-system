@@ -76,6 +76,9 @@ public abstract class BookingStockPostgresTestBase extends PostgresIntegrationTe
 
     protected static final String SWEEP_LOCK = "BookingExpirationService.expirePending";
 
+    /** The phone {@link #seedBooking} puts its bookings on. */
+    protected static final String BUYER_PHONE = "+263771234567";
+
     @MockitoBean protected WhatsAppNotificationClient whatsApp;
     @MockitoBean protected EmailNotificationClient email;
     @MockitoBean protected SmsNotificationClient sms;
@@ -221,7 +224,7 @@ public abstract class BookingStockPostgresTestBase extends PostgresIntegrationTe
             BigDecimal total = new BigDecimal("10.00").multiply(BigDecimal.valueOf(categories.length));
             Booking booking = Booking.builder()
                     .userEmail("buyer@example.com")
-                    .phoneNumber("+263771234567")
+                    .phoneNumber(BUYER_PHONE)
                     .customerName("Rufaro Moyo")
                     .eventId(UUID.randomUUID())
                     .confirmationNumber("INN-IT-" + UUID.randomUUID().toString().substring(0, 13).toUpperCase())
@@ -264,6 +267,11 @@ public abstract class BookingStockPostgresTestBase extends PostgresIntegrationTe
 
     protected double expirySkipped() {
         return meterRegistry.get(BookingMetrics.EXPIRY_SKIPPED).counter().count();
+    }
+
+    /** A Super app session on {@code phone}: a phone proved it, so the bookings on that number are its own. */
+    protected String appSession(String subject, String phone) {
+        return bearer(subject, List.of("CUSTOMER"), Map.of("phoneNumber", phone, "phoneProof", true));
     }
 
     protected String bearer(String subject, List<String> roles, Map<String, Object> extraClaims) {
